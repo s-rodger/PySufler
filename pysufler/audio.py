@@ -17,6 +17,30 @@ SAMPLE_RATE = 16000
 CHANNELS = 1
 
 
+class _AudioBuffer:
+    """Fixed-capacity PCM in RAM. Audio is never written to disk."""
+
+    def __init__(self, max_seconds):
+        self.data = np.empty((int(max_seconds * SAMPLE_RATE), 1), dtype=np.int16)
+        self.samples = self.cursor = 0
+
+    def append(self, chunk):
+        if chunk.size:
+            mono = np.asarray(chunk, dtype=np.int16).reshape(len(chunk), -1)
+            if mono.shape[1] > 1:
+                mono = mono.astype(np.int32).mean(axis=1).astype(np.int16)
+            count = min(len(chunk), len(self.data) - self.samples)
+            self.data[self.samples:self.samples + count] = mono[:count].reshape(-1, 1)
+            self.samples += count
+        return self.samples >= len(self.data)
+
+    def read(self, start, count):
+        return self.data[start:min(start + count, self.samples)].copy()
+
+    def close(self):
+        self.data = np.empty((0, 1), dtype=np.int16)
+
+
 class AudioCapture:
     def __init__(self, on_status=lambda text: None):
         self.on_status = on_status
@@ -34,10 +58,33 @@ class AudioCapture:
         self.mic_signal_at = self.sys_signal_at = 0.0
         self.audio_level = 0.0
         self.mic_level = self.sys_level = 0.0
+        self._mic_buffer = self._sys_buffer = None
+        self.on_limit = lambda: None
+        self._limit_event = threading.Event()
+        self._limit_lock = threading.Lock()
+
+    @property
+    def max_seconds(self):
+        return max(10, min(3600, self.settings.get("stt_buffer_seconds", 120)))
+
+    @property
+    def limit_reached(self):
+        return self._limit_event.is_set()
+
+    def _buffer_full(self):
+        with self._limit_lock:
+            if self._limit_event.is_set():
+                return
+            self._limit_event.set()
+            self.stop_event.set()
+        self.on_status("Достигнут лимит записи; захват остановлен. Продолжение не записано.")
+        self.on_limit()
 
     def start(self, settings, stop_event):
         self.close()
+        self.discard_audio()
         self.settings = dict(settings)
+        self._limit_event.clear()
         self.stop_event = stop_event
         self.frames, self.system_frames = [], []
         self.full_frames, self.full_system_frames = [], []
@@ -74,14 +121,19 @@ class AudioCapture:
             raise RuntimeError("Не удалось начать запись. Проверьте выбранные аудиоустройства.")
 
     def audio_callback(self, indata, frames, time_info, status):
+        if self.limit_reached:
+            return
         if indata.size and np.max(np.abs(indata.astype(np.int32))) > 120:
             self.mic_signal_at = time.monotonic()
         if status:
             self.on_status("Предупреждение аудиопотока")
         self._update_audio_level(indata)
         with self.frames_lock:
-            self.frames.append(indata.copy())
-            self.full_frames.append(indata.copy())
+            if self._mic_buffer is None:
+                self._mic_buffer = _AudioBuffer(self.max_seconds)
+            full = self._mic_buffer.append(indata)
+        if full:
+            self._buffer_full()
 
     def start_system_audio(self):
         if pyaudio is None:
@@ -126,8 +178,11 @@ class AudioCapture:
                         self.on_status("Системный звук: запись идёт")
                 self._update_audio_level(chunk, "sys")
                 with self.system_frames_lock:
-                    self.system_frames.append(chunk.copy())
-                    self.full_system_frames.append(chunk.copy())
+                    if self._sys_buffer is None:
+                        self._sys_buffer = _AudioBuffer(self.max_seconds)
+                    full = self._sys_buffer.append(chunk)
+                if full:
+                    self._buffer_full()
             except Exception:
                 self.system_audio_active = False
                 self.on_status("Звук системы недоступен: ошибка захвата")
@@ -166,17 +221,50 @@ class AudioCapture:
         setattr(self, source + "_level", min(1.0, rms * 9.0))
 
     def take_frames(self, final=False):
+        """Legacy contract; live reads at most chunk_seconds from bounded RAM."""
+        count = int(SAMPLE_RATE * max(1, min(120, self.settings.get("chunk_seconds", 8), self.settings.get("stt_buffer_seconds", 120))))
+        def take(buffer):
+            if buffer is None:
+                return []
+            if not final and buffer.cursor >= buffer.samples:
+                return []
+            start = 0 if final else max(0, buffer.cursor - min(SAMPLE_RATE // 2, count // 4))
+            data = buffer.read(start, buffer.samples if final else count)
+            buffer.cursor = start + len(data)
+            if final:
+                buffer.close()
+            return [data] if len(data) else []
         with self.frames_lock:
-            mic = list(self.full_frames if final else self.frames)
+            mic = take(self._mic_buffer)
             self.frames = []
             if final:
                 self.full_frames = []
+                self._mic_buffer = None
         with self.system_frames_lock:
-            system = list(self.full_system_frames if final else self.system_frames)
+            system = take(self._sys_buffer)
             self.system_frames = []
             if final:
                 self.full_system_frames = []
+                self._sys_buffer = None
         return mic, system
+
+    def final_chunks(self, settings):
+        """Detach stopped capture now; iterator owns RAM until closed by caller.
+
+        Final inference reads *all* segments, independent of the live cursor.
+        Chunks overlap by up to 0.5 seconds to keep words at boundaries.
+        """
+        with self.frames_lock, self.system_frames_lock:
+            mic, system = self._mic_buffer, self._sys_buffer
+            self._mic_buffer = self._sys_buffer = None
+        return _FinalChunks(mic, system, settings)
+
+    def discard_audio(self):
+        with self.frames_lock, self.system_frames_lock:
+            for buffer in (self._mic_buffer, self._sys_buffer):
+                if buffer is not None:
+                    buffer.close()
+            self._mic_buffer = self._sys_buffer = None
 
     @staticmethod
     def mix_frames(settings, frames, system_frames):
@@ -188,3 +276,34 @@ class AudioCapture:
         if system_frames and system_enabled:
             tracks.append(np.concatenate(system_frames, axis=0))
         return mix_audio_tracks(tracks) if tracks else None
+
+
+class _FinalChunks:
+    def __init__(self, mic, system, settings):
+        self.mic, self.system, self.settings = mic, system, dict(settings)
+        self.count = int(SAMPLE_RATE * max(1, min(120, settings.get("chunk_seconds", 8), settings.get("stt_buffer_seconds", 120))))
+        self.overlap = min(SAMPLE_RATE // 2, self.count // 4)
+        self.offset = 0
+        self.length = max((buffer.samples for buffer in (mic, system) if buffer is not None), default=0)
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self.offset >= self.length:
+            self.close()
+            raise StopIteration
+        tracks = [[buffer.read(self.offset, self.count)] if buffer is not None else []
+                  for buffer in (self.mic, self.system)]
+        end = self.offset + self.count
+        self.offset = self.length if end >= self.length else end - self.overlap
+        return AudioCapture.mix_frames(self.settings, *tracks)
+
+    def close(self):
+        for buffer in (self.mic, self.system):
+            if buffer is not None:
+                buffer.close()
+        self.mic = self.system = None
+
+    def __del__(self):
+        self.close()

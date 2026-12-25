@@ -2,12 +2,13 @@
 
 import threading
 import time
+import inspect
 
 from meeting_helper import ConversationHistory, save_history_entry
 from .answers import AnswerService
 from .audio import AudioCapture
 from .providers import connection_identity
-from .transcription import TranscriptionService, merge_transcription_chunks, _clean_live_transcription_text
+from .transcription import TranscriptionService, merge_transcription_chunks, merge_segment_text, _clean_live_transcription_text
 from .streaming import CancellationToken, GenerationCancelled
 
 
@@ -34,6 +35,12 @@ class SessionController:
         self._closed = False
         self.answer_serial = 0
         self._answer_token = None
+        self._stt_tokens = set()
+        self._live_token = None
+        self._stt_stopping = False
+        self._stt_limit_reached = False
+        if isinstance(self.audio, AudioCapture):
+            self.audio.on_limit = self._capture_limit
 
     def is_current(self, generation):
         return not self._closed and generation == self.generation
@@ -41,10 +48,19 @@ class SessionController:
     def _capture_status(self, text):
         self.on_status(self.generation, text)
 
+    def _capture_limit(self):
+        # PortAudio must be stopped outside its callback/reader thread.
+        generation = self.generation
+        self._spawn(self._stop_at_limit, generation)
+
+    def _stop_at_limit(self, generation):
+        self.stop_recording(_generation=generation, _limit=True)
+
     def configure(self, settings):
         if self.audio.running:
             raise RuntimeError("Остановите запись перед изменением настроек")
         with self._lock:
+            self.cancel_transcription()
             self.cancel_answer(notify=False)
             connection_changed = connection_identity(settings) != connection_identity(self.settings)
             if connection_changed:
@@ -61,17 +77,40 @@ class SessionController:
         self.stop_event = threading.Event()
         self._live_stop = threading.Event()
         self._preview = ""
+        self._stt_stopping = False
+        self._stt_limit_reached = False
         status = self.audio.start(self.settings, self.stop_event)
-        if self.settings.get("live_transcription", False):
+        if self._stt_live_enabled():
             self._spawn(self._live_worker, self.generation, dict(self.settings), self._live_stop)
         return status
 
-    def stop_recording(self):
+    def stop_recording(self, *, _generation=None, _limit=False):
+        with self._lock:
+            if _generation is not None and not self.is_current(_generation):
+                return
+            if _limit:
+                self._stt_limit_reached = True
+            if self._stt_stopping:
+                return
+            self._stt_stopping = True
         self.stop_event.set()
         self._live_stop.set()
-        self.audio.close()
-        frames, system_frames = self.audio.take_frames(final=True)
+        with self._lock:
+            if self._live_token is not None:
+                self._live_token.cancel()
+        try:
+            self.audio.close()
+        except Exception:
+            with self._lock:
+                self._stt_stopping = False
+            raise
         settings, generation = dict(self.settings), self.generation
+        if callable(getattr(type(self.audio), "final_chunks", None)):
+            chunks = self.audio.final_chunks(settings)
+            self.on_status(generation, "Распознаю...")
+            self._spawn(self._final_chunks_worker, generation, settings, chunks)
+            return
+        frames, system_frames = self.audio.take_frames(final=True)
         audio = self.audio.mix_frames(settings, frames, system_frames)
         if audio is None:
             self.on_status(generation, "Ничего не распознано")
@@ -89,9 +128,43 @@ class SessionController:
         thread = threading.Thread(target=run, daemon=True)
         with self._lock:
             self._workers.add(thread)
-        thread.start()
+            thread.start()
+
+    def _stt_live_enabled(self):
+        return self.settings.get("stt_processing_mode", "live" if self.settings.get("live_transcription", False) else "final") == "live"
+
+    def cancel_transcription(self):
+        """Cancel STT only; safe for clear/configure/close and independent of LLM."""
+        with self._lock:
+            for token in tuple(self._stt_tokens):
+                token.cancel()
+
+    def _stt_call(self, method, settings, audio, token):
+        token.check()
+        # Older adapters/fakes implement only (settings, audio). Do not retry on
+        # TypeError: that could send the same audio to the server twice.
+        parameters = inspect.signature(method).parameters
+        kwargs = {"token": token} if "token" in parameters else {}
+        value = method(settings, audio, **kwargs)
+        token.check()
+        return value
 
     def _live_worker(self, generation, settings, stop_event):
+        token = CancellationToken()
+        with self._lock:
+            if stop_event.is_set() or not self.is_current(generation):
+                return
+            self._stt_tokens.add(token)
+            self._live_token = token
+        try:
+            self._live_chunks(generation, settings, stop_event, token)
+        finally:
+            with self._lock:
+                self._stt_tokens.discard(token)
+                if self._live_token is token:
+                    self._live_token = None
+
+    def _live_chunks(self, generation, settings, stop_event, token):
         while not stop_event.wait(max(1, settings.get("live_chunk_seconds", 2))):
             with self._lock:
                 if stop_event.is_set() or not self.is_current(generation):
@@ -102,7 +175,9 @@ class SessionController:
                 continue
             self.on_status(generation, "Распознавание в реальном времени...")
             try:
-                raw, text = self.transcription.transcribe_with_raw(settings, audio)
+                raw, text = self._stt_call(self.transcription.transcribe_with_raw, settings, audio, token)
+            except GenerationCancelled:
+                return
             except Exception as exc:
                 self._diagnose(settings, "whisper_live_error", error_type=type(exc).__name__)
                 if not stop_event.is_set() and self.is_current(generation):
@@ -122,15 +197,38 @@ class SessionController:
                 self.on_status(generation, "Промежуточный текст")
 
     def _final_worker(self, generation, settings, audio):
+        self._final_chunks_worker(generation, settings, iter((audio,)))
+
+    def _final_chunks_worker(self, generation, settings, chunks):
+        token = CancellationToken()
+        with self._lock:
+            if not self.is_current(generation):
+                if hasattr(chunks, "close"):
+                    chunks.close()
+                return
+            self._stt_tokens.add(token)
         try:
-            text = self.transcription.transcribe(settings, audio)
+            text = ""
+            for audio in chunks:
+                token.check()
+                if audio is None or not len(audio):
+                    continue
+                segment = self._stt_call(self.transcription.transcribe, settings, audio, token)
+                text = merge_segment_text(text, segment)
+        except GenerationCancelled:
+            return
         except Exception as exc:
             self._diagnose(settings, "whisper_final_error", error_type=type(exc).__name__)
             if self.is_current(generation):
                 self.on_status(generation, "Ошибка распознавания. Проверьте Whisper.")
             return
+        finally:
+            if hasattr(chunks, "close"):
+                chunks.close()
+            with self._lock:
+                self._stt_tokens.discard(token)
         with self._lock:
-            if not self.is_current(generation):
+            if token.event.is_set() or not self.is_current(generation):
                 return
             if not text:
                 self.on_status(generation, "Ничего не распознано")
@@ -138,8 +236,10 @@ class SessionController:
             self._preview = text
             self.on_transcript(generation, text, True)
             saved = self._save(settings, "transcript.txt", text)
-            self.on_status(generation, "Финальный текст готов" if saved else
-                           "Финальный текст готов; не удалось сохранить историю")
+            status = "Финальный текст готов" if saved else "Финальный текст готов; не удалось сохранить историю"
+            if self._stt_limit_reached:
+                status += "; достигнут лимит записи, продолжение не записано"
+            self.on_status(generation, status)
 
     def request_answer(self, question):
         question = question.strip()
@@ -245,17 +345,21 @@ class SessionController:
 
     def clear(self):
         with self._lock:
+            self.cancel_transcription()
             self.cancel_answer(notify=False)
             self.generation += 1
             self._live_stop.set()
             self._preview = ""
             self.history.clear()
-            if self.audio.running and self.settings.get("live_transcription", False):
+            if callable(getattr(type(self.audio), "discard_audio", None)):
+                self.audio.discard_audio()
+            if self.audio.running and self._stt_live_enabled():
                 self._live_stop = threading.Event()
                 self._spawn(self._live_worker, self.generation, dict(self.settings), self._live_stop)
 
     def close(self):
         with self._lock:
+            self.cancel_transcription()
             self.cancel_answer(notify=False)
             self._closed = True
             self.generation += 1
@@ -264,6 +368,8 @@ class SessionController:
             self.on_status = self.on_transcript = self.on_answer = lambda *args: None
             self.on_generation = None
         self.audio.close()
+        if callable(getattr(type(self.audio), "discard_audio", None)):
+            self.audio.discard_audio()
 
     def wait_for_idle(self, timeout=5):
         """Bounded wait for tests/shutdown; network requests retain their timeouts."""

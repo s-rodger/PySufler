@@ -22,6 +22,7 @@ from .profiles import PROFILE_KEYS, ProfileStore, save_global_settings
 from .providers import ProviderRegistry
 from .session import SessionController
 from .streaming import CancellationToken
+from .stt_profiles import SttProfileStore
 
 GLOBAL_KEYS = {"whisper_url", "language", "input_device", "system_audio_device", "auto_system_loopback",
                "mic_enabled", "system_audio_enabled", "live_transcription", "live_chunk_seconds",
@@ -71,6 +72,9 @@ class WebBackend(QObject):
         legacy = settings if settings is not None else config.load_config()
         self.profiles = profiles or ProfileStore().load(legacy, persist_migration=True)
         self.settings = self.profiles.runtime_settings(legacy)
+        self.stt_profiles = SttProfileStore(self.profiles.path.parent / "stt_profiles.json").load(
+            self.settings, persist_migration=True)
+        self._apply_stt(self.settings)
         for item in self.profiles.document["profiles"]:
             item.pop("availability", None)  # reachability must be checked again after restart
         self.settings.setdefault("mic_enabled", not self.settings["system_audio_enabled"] or
@@ -126,11 +130,67 @@ class WebBackend(QObject):
         return result
 
     def snapshot(self):
-        return {**self.state, "about":build_info(), "profiles": self.public_profiles(), "activeProfile": self.profiles.active_id,
+        return {**self.state, "about":build_info(), "sttProfiles": self._public_stt(), "profiles": self.public_profiles(), "activeProfile": self.profiles.active_id,
                 "config": {key: public_url(self.settings.get(key)) if key == "whisper_url" else self.settings.get(key)
                            for key in GLOBAL_KEYS}, "ui": dict(self.ui),
                 "audio": self.audio_state(), "generating": self.session.is_generating,
                 "history": self._history_entries()}
+
+    def _public_stt(self):
+        scope = self.settings.get("connection_scope", "personal")
+        profiles = []
+        for item in self.stt_profiles.document["profiles"]:
+            if item.get("scope", "personal") != scope:
+                continue
+            safe = copy.deepcopy(item)
+            safe["scope"] = item.get("scope", "personal")
+            safe["settings"]["whisper_url"] = public_url(safe["settings"]["whisper_url"])
+            profiles.append(safe)
+        return {"activeId": self.stt_profiles.active_for_ai(self.profiles.active_id), "profiles": profiles}
+
+    def _apply_stt(self, settings):
+        identifier = self.stt_profiles.active_for_ai(settings.get("active_profile_id"))
+        self._stt_bound = bool(identifier and self.stt_profiles.record(identifier).get("scope", "personal") ==
+                               settings.get("connection_scope", "personal"))
+        if self._stt_bound:
+            settings.update(self.stt_profiles.runtime_settings(settings))
+        else:
+            settings.update(whisper_url=config.DEFAULT_SETTINGS["whisper_url"], active_stt_profile_id="")
+
+    def _require_stt(self):
+        if not self._stt_bound:
+            raise RuntimeError("Выберите STT-профиль для активного AI-профиля; автоматическая передача отключена")
+
+    def _edit_stt(self, action, data):
+        if self.session.audio.running:
+            raise RuntimeError("Остановите запись перед изменением STT")
+        draft = self.stt_profiles.fork()
+        identifier = data.get("id")
+        scope = self.settings.get("connection_scope", "personal")
+        if identifier and draft.record(identifier).get("scope", "personal") != scope:
+            raise RuntimeError("STT-профиль принадлежит другому пространству")
+        if action == "stt:save":
+            updates = dict(data.get("settings", {}))
+            if "live_transcription" in updates:
+                updates["stt_processing_mode"] = "live" if updates["live_transcription"] else "final"
+            if "whisper_url" in updates:
+                old = draft.record(identifier)["settings"]["whisper_url"] if identifier else ""
+                if public_url(old) == updates["whisper_url"]:
+                    updates["whisper_url"] = old
+                elif public_url(updates["whisper_url"]) != updates["whisper_url"]:
+                    raise RuntimeError("Не помещайте ключи в адрес STT")
+            if identifier:
+                draft.update(identifier, updates, name=data.get("name"))
+            else:
+                identifier = draft.create(data.get("name", "STT"), updates)
+                draft.record(identifier)["scope"] = scope
+        elif action == "stt:delete":
+            draft.delete(identifier)
+        elif action == "stt:select":
+            draft.bind_ai_profile(self.profiles.active_id, identifier)
+        draft.persist()
+        self.stt_profiles = draft
+        self._configure(dict(self.settings))
 
     def _history_entries(self):
         try:
@@ -222,6 +282,7 @@ class WebBackend(QObject):
         if draft is not None:
             draft.persist()
             self.profiles = draft
+        self._apply_stt(settings)
         changed = self.session.configure(settings)
         if settings.get("whisper_url") != self.settings.get("whisper_url"):
             self._stt_serial += 1
@@ -290,6 +351,7 @@ class WebBackend(QObject):
         self._emit()
 
     def _probe_stt(self):
+        self._require_stt()
         if self.session.audio.running or self.state["stt"]["state"] == "checking":
             raise RuntimeError("Остановите запись или дождитесь проверки STT")
         self._stt_serial += 1
@@ -445,6 +507,7 @@ class WebBackend(QObject):
                 self.state["stt"]={"state":"processing","message":"Распознаю…","seconds":None}
                 self.session.stop_recording()
             else:
+                self._require_stt()
                 self._stt_serial += 1
                 self.settings["_history_session"] = uuid.uuid4().hex
                 self.session.start_recording(self.settings)
@@ -477,6 +540,15 @@ class WebBackend(QObject):
                 raise ValueError("mic flag")
             settings = {**self.settings, **updates}
             settings["mix_mic_and_system_audio"] = bool(settings["mic_enabled"] and settings["system_audio_enabled"])
+            stt_updates = {k: v for k, v in updates.items() if k in
+                           ("whisper_url", "language", "live_transcription", "live_chunk_seconds", "chunk_seconds")}
+            if stt_updates and self._stt_bound:
+                stt_draft = self.stt_profiles.fork()
+                if "live_transcription" in stt_updates:
+                    stt_updates["stt_processing_mode"] = "live" if stt_updates["live_transcription"] else "final"
+                stt_draft.update(stt_draft.active_for_ai(self.profiles.active_id), stt_updates)
+                stt_draft.persist()
+                self.stt_profiles = stt_draft
             self._configure(settings)
             save_global_settings({k: v for k, v in self.settings.items() if not k.startswith("_")})
         elif action == "profile:activate":
@@ -514,6 +586,8 @@ class WebBackend(QObject):
                 self.profiles = draft
         elif action in ("secret:edit", "secret:remove"):
             self._secret(data["id"], action.endswith("remove"))
+        elif action in ("stt:save", "stt:select", "stt:delete"):
+            self._edit_stt(action, data)
         elif action == "stt:check":
             self._probe_stt()
         elif action in ("models:refresh", "connection:check", "connection:probe"):
