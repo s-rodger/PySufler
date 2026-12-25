@@ -53,7 +53,7 @@ class WebWindow(QMainWindow):
             self.preferences = {}
         self.backend = backend_factory(self)
         self.backend.ui.update({k: v for k, v in self.preferences.items()
-                                if k in ("theme", "collapsed", "mode", "topmost", "split")})
+                                if k in ("theme", "collapsed", "mode", "topmost", "split", "questionFont", "answerFont", "compactQuestionCollapsed")})
         self.backend.window_action.connect(self._window_action)
         self.view = QWebEngineView(self)
         self.profile = QWebEngineProfile(self)  # off-the-record: no cookie/cache profile
@@ -108,6 +108,8 @@ class WebWindow(QMainWindow):
             self.close()
         elif action == "minimize":
             self.showMinimized()
+        elif action == "maximize":
+            self.showNormal() if self.isMaximized() else self.showMaximized()
         elif action == "mode":
             old = "full" if payload == "compact" else "compact"
             self.preferences[old + "Geometry"] = bytes(self.saveGeometry().toBase64()).decode("ascii")

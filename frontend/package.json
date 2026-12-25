@@ -3,7 +3,9 @@
   "version": "0.2.0-dev",
   "private": true,
   "type": "module",
-  "engines": { "node": "^22.22.2 || ^24.15.0 || >=26.0.0" },
+  "engines": {
+    "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
+  },
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "tsc --noEmit && vite build",
@@ -11,14 +13,16 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "lucide-react": "0.468.0",
     "react": "19.2.0",
     "react-dom": "19.2.0",
-    "lucide-react": "0.468.0"
+    "react-markdown": "10.1.0",
+    "remark-gfm": "4.0.1"
   },
   "devDependencies": {
     "@tailwindcss/vite": "4.1.17",
-    "@testing-library/react": "16.3.0",
     "@testing-library/dom": "10.4.2",
+    "@testing-library/react": "16.3.0",
     "@testing-library/user-event": "14.6.1",
     "@types/react": "19.2.2",
     "@types/react-dom": "19.2.2",

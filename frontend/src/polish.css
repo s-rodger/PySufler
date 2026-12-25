@@ -1,0 +1,47 @@
+/* Stage 2.2: shared readable typography, not a second theme. */
+:root{font-size:14px}
+.app-shell{grid-template-columns:244px minmax(0,1fr)}
+.sidebar nav button{font-size:13px;padding:12px 10px;gap:10px}
+.page-header p,.hint,.field-label,.source-card .combo{font-size:12px}
+.button,.combo,input,.field-label{font-size:14px}
+.source-title strong{font-size:13px}.source-title small{font-size:11px}
+.source-title{flex-wrap:wrap}.source-title .meter{margin-left:auto}
+.source-toolbar{gap:10px;margin-bottom:12px}.source-card{padding:10px}
+.record-control .button{min-height:44px;padding:11px 18px;font-size:15px}
+.record-control .danger{border-color:var(--red)}
+.timer.active{font-size:14px;color:var(--red)}
+.service-status{display:flex;align-items:center;gap:15px;flex-wrap:wrap;margin-bottom:10px;font-size:12px;color:var(--muted);flex-shrink:0}
+.service-status>span{display:flex;align-items:center;gap:6px;min-width:0;overflow-wrap:anywhere;max-width:100%}.service-status>b{font-weight:600}
+.section-card .service-status{padding:10px;background:var(--surface);border-radius:8px}
+.section-card .service-status .button{margin-left:auto;font-size:12px}
+.text-panel textarea{font-size:var(--question-font,17px);line-height:1.55;padding:12px 18px 20px}
+.answer-content{font-size:var(--answer-font,17px);line-height:1.6;padding:12px 18px 20px}
+.text-panel h2{font-size:14px}.text-panel footer{font-size:11px}
+.prose{white-space:normal;overflow-wrap:anywhere}.history-question .prose{white-space:pre-wrap}
+.prose p{color:inherit;margin:0 0 .7em;line-height:inherit}.prose p:last-child{margin-bottom:0}
+.prose h1,.prose h2,.prose h3,.prose h4{font-size:1.2em;line-height:1.35;margin:.7em 0 .45em;font-weight:650;letter-spacing:normal}
+.prose h1{font-size:1.4em}.prose ul,.prose ol{padding-left:1.5em;margin:.6em 0;list-style:revert}.prose li{margin:.25em 0}
+.prose blockquote{margin:.7em 0;padding-left:1em;border-left:3px solid var(--accent);color:var(--muted)}
+.prose table{display:block;max-width:100%;overflow:auto;border-collapse:collapse;font-size:.9em;margin:.7em 0}
+.prose th,.prose td{padding:8px 12px;border:1px solid var(--line);text-align:left;min-width:100px}
+.prose th{background:var(--surface)}.prose code{font-family:Consolas,monospace;font-size:.9em;background:var(--surface);padding:2px 4px;border-radius:4px}
+.code-block{margin:.7em 0;border-radius:10px;background:var(--input);overflow:hidden;border:1px solid var(--line)}
+.code-block header{display:flex;align-items:center;justify-content:space-between;padding:7px 12px;background:var(--surface);font-size:12px;color:var(--muted)}
+.code-block button{display:flex;gap:6px;align-items:center;border:0;background:transparent;color:var(--text);padding:4px;border-radius:5px}
+.code-block pre{margin:0;padding:14px;overflow:auto;line-height:1.5;white-space:pre}.code-block pre code{padding:0;background:transparent}
+.markdown-link{color:var(--accent);overflow-wrap:anywhere}
+.profile-probes{display:flex;align-items:center;gap:12px;margin-bottom:12px;color:var(--muted)}
+.profile-card>span{overflow-wrap:anywhere}.profile-card strong{font-size:14px}.profile-card small{font-size:12px}
+.history-profile{margin-bottom:15px}.entry-metadata{display:flex;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--muted);margin:7px 0}.entry-metadata>span{max-width:100%;overflow-wrap:anywhere}
+.history-question{margin-top:16px}.history-entry .prose{font-size:15px}
+.compact-sources{display:flex;gap:14px;flex-wrap:wrap;color:var(--muted);font-size:11px;margin-bottom:10px}
+.compact .answer-content{font-size:var(--answer-font,17px);padding-bottom:20px}
+.compact .text-panel textarea{font-size:var(--question-font,17px)}
+.compact .assistant-page{min-height:300px}.compact .service-status{font-size:11px;gap:8px}
+.compact .question-folded .question-panel{overflow:hidden}.question-folded .question-panel>textarea,.question-folded .question-panel>footer,.question-folded .transcript-preview{display:none}
+.question-folded .split-handle{visibility:hidden}.compact .assistant-actions>.button{font-size:12px}
+.compact .page-header{padding:9px 14px}.compact .header-actions{gap:0}.compact .header-actions .icon-button{width:28px;height:28px}
+.theme-grid{margin-top:16px}
+input[type=range]{accent-color:var(--primary);cursor:pointer;border:none;background:transparent;padding:12px 0}
+@media(max-width:1050px){.source-title .meter{display:inline-flex}.source-title small{font-size:10px}.source-title{gap:6px}.record-control .button{padding:10px}}
+@media(max-width:850px){.app-shell:not(.compact){grid-template-columns:72px minmax(0,1fr)}.sidebar nav button{justify-content:center}.button{font-size:13px}.profile-card>span{white-space:normal}}

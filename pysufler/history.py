@@ -4,6 +4,7 @@ import json
 import re
 import threading
 import uuid
+import os
 from datetime import datetime, timezone
 
 import config_manager as config
@@ -28,7 +29,9 @@ class HistoryStore:
         path = self.path(settings["active_profile_id"])
         entry = {"id": uuid.uuid4().hex, "session": settings.get("_history_session", ""),
                  "time": datetime.now(timezone.utc).isoformat(),
-                 "kind": "question" if filename == "transcript.txt" else "answer", "text": text}
+                 "kind": "question" if filename == "transcript.txt" else "answer", "text": text,
+                 "question": settings.get("_history_question", "") if filename != "transcript.txt" else text,
+                 "model": settings.get("llm_model", ""), "seconds": settings.get("_generation_seconds")}
         with self._lock:
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("a", encoding="utf-8") as target:
@@ -47,7 +50,7 @@ class HistoryStore:
             try:
                 item = json.loads(line)
                 if isinstance(item, dict) and isinstance(item.get("text"), str):
-                    entries.append({key: item.get(key, "") for key in ("id", "session", "time", "kind", "text")})
+                    entries.append({key: item.get(key, "") for key in ("id", "session", "time", "kind", "text", "question", "model", "seconds")})
             except (ValueError, TypeError):
                 continue
         return list(reversed(entries))
@@ -55,3 +58,28 @@ class HistoryStore:
     def clear(self, identifier):
         with self._lock:
             self.path(identifier).unlink(missing_ok=True)
+
+    def delete(self, identifier, entry_id):
+        path = self.path(identifier)
+        with self._lock:
+            if not path.exists():
+                return
+            lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+            kept = []
+            for line in lines:
+                try:
+                    item = json.loads(line)
+                    if isinstance(item, dict) and item.get("id") == entry_id:
+                        continue
+                except ValueError:
+                    pass
+                kept.append(line)
+            temporary = path.with_suffix(".tmp")
+            try:
+                with temporary.open("w", encoding="utf-8", newline="") as target:
+                    target.writelines(kept)
+                    target.flush()
+                    os.fsync(target.fileno())
+                os.replace(temporary, path)
+            finally:
+                temporary.unlink(missing_ok=True)

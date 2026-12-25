@@ -30,6 +30,7 @@ other=store.create('Эксперименты','ollama')
 store.update(other,{'llm_model':'local-model'})
 hist=HistoryStore(root/'history')
 hist.append({'save_history':True,'active_profile_id':store.active_id},'transcript.txt','Синтетический пример: как подготовить встречу команды?')
+hist.append({'save_history':True,'active_profile_id':store.active_id,'llm_model':'demo-model','_history_question':'Как подготовить встречу команды?','_generation_seconds':2.4},'suggestions.txt','Определите цель, подготовьте повестку и зафиксируйте решения.')
 class Answers:
     def reset(self):pass
     def generate(self,*args,token,**kwargs):
@@ -40,7 +41,7 @@ window=WebWindow(backend_factory=lambda parent:WebBackend(parent,settings=settin
 session_identity=id(window.backend.session)
 window.resize(1240,880)
 window.show()
-out=Path('docs/screenshots');out.mkdir(parents=True,exist_ok=True)
+out=Path('docs/screenshots/stage2.2');out.mkdir(parents=True,exist_ok=True)
 steps=[]
 checks={}
 def js(code):window.page.runJavaScript(code)
@@ -74,16 +75,20 @@ def check_long_content():
 def ready():
     print('WEB_READY_MS',round((time.perf_counter()-start)*1000),flush=True)
     window.backend.state.update(question='Как сделать рабочую встречу полезнее для всех участников?',answer='1. Сформулируйте цель и ожидаемый результат.\n\n2. Подготовьте короткую повестку. Заранее назначьте ответственного за каждый вопрос.\n\n3. В конце зафиксируйте решения и следующие действия.',status='Ответ готов')
+    window.backend.state['answer']='## План совещания\n\n1. Определите **цель** встречи.\n2. Зафиксируйте решения и ответственных.\n\n| Этап | Результат |\n| --- | --- |\n| Обсуждение | Решение |\n| Завершение | Следующие действия |\n\n```text\nЦель → решение → действие\n```'
     window.backend._emit()
     QTimer.singleShot(1000,run)
 steps=[
  (lambda:capture('assistant-dark')),
+ (lambda:js("document.querySelector('[role=separator]').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}))")),
+ (lambda:checks.update(split_saved=window.backend.ui['split']==38)),
  (lambda:js("[...document.querySelectorAll('nav button')][1].click()")),
  (lambda:js("document.querySelector('.profile-card').click()")),
  (lambda:capture('profiles-dark')),
  (lambda:js("[...document.querySelectorAll('nav button')][2].click()")),
  (lambda:capture('audio-dark')),
  (lambda:js("[...document.querySelectorAll('nav button')][3].click()")),
+ (lambda:js("document.querySelector('.history-entry details').open=true")),
  (lambda:capture('history-dark')),
  (lambda:js("[...document.querySelectorAll('nav button')][4].click()")),
  (lambda:capture('settings-dark')),
@@ -96,6 +101,9 @@ steps=[
  (lambda:capture('compact-light')),
  (lambda:window.backend.dispatch('ui:update','{"theme":"dark"}')),
  (lambda:capture('compact-dark')),
+ (lambda:window.backend.dispatch('ui:update','{"compactQuestionCollapsed":true}')),
+ (lambda:capture('compact-answer')),
+ (lambda:window.backend.dispatch('ui:update','{"compactQuestionCollapsed":false,"answerFont":20,"questionFont":18}')),
  (lambda:window.backend.dispatch('question:set','{"text":"Synthetic native streaming test"}')),
  (lambda:window.backend.dispatch('answer:request','{}')),
  (lambda:checks.update(stream_completed=window.backend.state['answer'].startswith('Сначала'))),
@@ -107,13 +115,25 @@ steps=[
  (lambda:checks.update(final_transcript=window.backend.state['question']=='Полная синтетическая расшифровка без сокращения.',single_session=id(window.backend.session)==session_identity)),
  long_content,
  check_long_content,
+ (lambda:window._window_action('minimize','')),
+ (lambda:checks.update(minimized=window.isMinimized())),
+ (lambda:window.showNormal()),
+ (lambda:window._window_action('maximize','')),
+ (lambda:checks.update(maximized=window.isMaximized())),
+ (lambda:window._window_action('maximize','')),
+ (lambda:window.backend.dispatch('ui:update','{"topmost":true}')),
+ (lambda:checks.update(topmost=bool(window.windowFlags()&__import__('PySide6.QtCore',fromlist=['Qt']).Qt.WindowStaysOnTopHint))),
 ]
 def run():
     if steps:
-        steps.pop(0)();QTimer.singleShot(650,run)
+        try:
+            steps.pop(0)();QTimer.singleShot(650,run)
+        except Exception:
+            window.close();app.exit(1)
+            raise
     else:
         print('NATIVE_CHECKS',json.dumps(checks),flush=True)
         window.close();QTimer.singleShot(500,lambda:app.exit(0 if all(checks.values()) else 1))
 window.backend.ready.connect(ready)
-QTimer.singleShot(45000,app.quit)
-app.exec()
+QTimer.singleShot(60000,lambda:app.exit(2))
+sys.exit(app.exec())

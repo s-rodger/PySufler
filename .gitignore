@@ -23,6 +23,7 @@ __pycache__/
 transcript.txt
 suggestions.txt
 *.wav
+!/assets/stt-probe.wav
 *.mp3
 *.m4a
 *.flac

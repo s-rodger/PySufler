@@ -7,7 +7,7 @@ a = Analysis(
     ['meeting_helper_web_gui.py'],
     pathex=[],
     binaries=[],
-    datas=[('meeting_helper.ico', '.'), ('frontend/dist', 'frontend/dist')],
+    datas=[('meeting_helper.ico', '.'), ('frontend/dist', 'frontend/dist'), ('assets/stt-probe.wav', 'assets')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},
@@ -35,7 +35,7 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon=['meeting_helper.ico'],
-    version='version_info.txt',
+    version='version_info_preview.txt',
 )
 coll = COLLECT(
     exe,

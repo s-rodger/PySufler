@@ -7,6 +7,8 @@ import time
 import uuid
 import weakref
 from urllib.parse import urlsplit, urlunsplit
+from pathlib import Path
+import sys
 
 from PySide6.QtCore import QObject, QTimer, Signal, Slot
 from PySide6.QtWidgets import QApplication, QInputDialog, QLineEdit
@@ -43,6 +45,7 @@ class Events(QObject):
     transcript = Signal(int, str, bool)
     generation = Signal(int, int, str, str)
     task = Signal(int, str, object)
+    stt_result = Signal(int, object)
 
 
 def weak_emit(target, name):
@@ -67,6 +70,8 @@ class WebBackend(QObject):
         legacy = settings if settings is not None else config.load_config()
         self.profiles = profiles or ProfileStore().load(legacy, persist_migration=True)
         self.settings = self.profiles.runtime_settings(legacy)
+        for item in self.profiles.document["profiles"]:
+            item.pop("availability", None)  # reachability must be checked again after restart
         self.settings.setdefault("mic_enabled", not self.settings["system_audio_enabled"] or
                                  self.settings.get("mix_mic_and_system_audio", True))
         self.history = history or HistoryStore()
@@ -75,6 +80,7 @@ class WebBackend(QObject):
         self.events.transcript.connect(self._transcript)
         self.events.generation.connect(self._generation)
         self.events.task.connect(self._task_result)
+        self.events.stt_result.connect(self._stt_result)
         self.session = SessionController(
             self.settings, on_status=weak_emit(self.events, "status"),
             on_transcript=weak_emit(self.events, "transcript"), on_answer=lambda *args: None,
@@ -85,13 +91,18 @@ class WebBackend(QObject):
                       "status": "Готов к работе", "error": None,
                       "connection": {"state": "unknown", "checks": {}},
                       "devices": {"inputs": [], "loopbacks": []}}
+        self.state.update(stt={"state":"idle", "message":"Не проверено", "seconds":None},
+                          ai={"state":"idle", "message":"Готов", "seconds":None})
+        self._stt_serial = 0
+        self._stt_started = self._ai_started = None
         self._job = 0
         self._job_token = None
         self._retry = None
         self._record_started = None
         self._closed = False
         self._pending_answer = None
-        self.ui = {"theme": "dark", "collapsed": False, "mode": "full", "topmost": False, "split": 43}
+        self.ui = {"theme": "dark", "collapsed": False, "mode": "full", "topmost": False, "split": 35,
+                   "questionFont":17,"answerFont":17,"compactQuestionCollapsed":False}
         self.timer = QTimer(self)
         self.timer.setInterval(100)
         self.timer.timeout.connect(self._tick)
@@ -107,6 +118,9 @@ class WebBackend(QObject):
                            "checks": {key: value for key, value in item.get("checks", {}).items()
                                       if key in ("server", "authorization", "models", "generation", "streaming", "tools")},
                            "models": item.get("model_ids", [])})
+            result[-1]["availability"] = item.get("availability", "unknown")
+            if getattr(self, "_job_profile", None) == meta["id"] and self._job_token and not self._job_token.event.is_set() and getattr(self,"_checking",False):
+                result[-1]["availability"] = "busy"
             result[-1]["settings"]["llm_url"] = public_url(item["settings"].get("llm_url", ""))
         return result
 
@@ -155,10 +169,13 @@ class WebBackend(QObject):
     def _status(self, generation, text):
         if self.session.is_current(generation):
             self.state["status"] = text
+            if "распоз" in text.lower() or "Whisper" in text or "текст" in text.lower():
+                stage = "error" if text.startswith("Ошибка") else "ready" if ("готов" in text or "Ничего" in text) else "processing"
+                self.state["stt"] = {"state":stage,"message":text,"seconds":round(time.monotonic()-self._stt_started,1) if self._stt_started else None}
             if text.startswith("Ошибка"):
                 self._error(text)
             else:
-                self._emit({"status": text, "history": self._history_entries()})
+                self._emit({"status": text, "stt":self.state["stt"], "history": self._history_entries()})
 
     def _transcript(self, generation, text, final):
         if self.session.is_current(generation):
@@ -176,17 +193,21 @@ class WebBackend(QObject):
             return
         self._pending_answer = None
         if kind == "started":
+            self._ai_started = time.monotonic()
             self.state.update(answer="", status="Готовлю ответ", error=None)
-            self.state["connection"]["state"] = "busy"
         elif kind == "completed":
             self.state.update(answer=text, status="Ответ готов")
             self.state["connection"]["state"] = "online"
+            self.profiles.record(self.profiles.active_id)["availability"]="online"
         elif kind == "cancelled":
             self.state["status"] = "Генерация остановлена. Частичный ответ не сохранён."
             self.state["connection"]["state"] = "unknown"
         else:
             self.state["connection"]["state"] = "offline"
             self._error(text)
+        self.state["ai"] = {"state":"generating" if kind == "started" else kind,
+                            "message":{"started":"Генерация","completed":"Ответ готов","cancelled":"Остановлено"}.get(kind,"Ошибка AI"),
+                            "seconds":round(time.monotonic()-self._ai_started,1) if self._ai_started and kind != "started" else None}
         self._emit()
 
     def _error(self, text):
@@ -201,11 +222,15 @@ class WebBackend(QObject):
             draft.persist()
             self.profiles = draft
         changed = self.session.configure(settings)
+        if settings.get("whisper_url") != self.settings.get("whisper_url"):
+            self._stt_serial += 1
+            self.state["stt"]={"state":"idle","message":"Не проверено","seconds":None}
         self.settings = settings
         self._job += 1
         if self._job_token:
             self._job_token.cancel()
         self.state.update(error=None, connection={"state": "unknown", "checks": {}})
+        self.state["ai"]={"state":"idle","message":"Готов","seconds":None}
         if changed:
             self.settings["_history_session"] = uuid.uuid4().hex
             self.session.settings["_history_session"] = self.settings["_history_session"]
@@ -213,6 +238,7 @@ class WebBackend(QObject):
         self._pending_answer = self._retry = None
 
     def _background(self, kind, identifier=None):
+        self._checking = True
         self._job += 1
         self._job_profile = identifier or self.profiles.active_id
         serial, settings = self._job, self.profiles.runtime_settings(self.settings, self._job_profile)
@@ -237,7 +263,9 @@ class WebBackend(QObject):
         if serial != self._job or self._closed:
             return
         record = self.profiles.record(self._job_profile)
+        self._checking = False
         if isinstance(result, dict) and result.get("error"):
+            record["availability"] = "offline"
             if self._job_profile == self.profiles.active_id:
                 self.state["connection"]["state"] = "offline"
             self._error(result["error"])
@@ -246,18 +274,58 @@ class WebBackend(QObject):
             record["checks"] = result
             record["model_ids"] = result.get("model_ids", [])
             if self._job_profile == self.profiles.active_id:
-                self.state["connection"] = {"state": "online" if result.get("generation") == "PASS" else "offline",
+                self.state["connection"] = {"state": "online" if result.get("server") == "PASS" and result.get("authorization") == "PASS" else "offline",
                                         "checks": {k: result[k] for k in ("server", "authorization", "models", "generation", "streaming", "tools")}}
         else:
             record["model_ids"] = [p.get("id") or p.get("name") or p.get("model") for p in result if isinstance(p, dict)]
             if self._job_profile == self.profiles.active_id:
-                self.state["connection"]["state"] = "unknown"
+                self.state["connection"]["state"] = "online"
+        record["availability"] = self.state["connection"]["state"] if self._job_profile == self.profiles.active_id else "online"
         try:
             self.profiles.persist()
         except OSError:
             self._error("Не удалось сохранить результат проверки. Проверьте доступ к файлу профилей.")
             return
         self._emit()
+
+    def _probe_stt(self):
+        if self.session.audio.running or self.state["stt"]["state"] == "checking":
+            raise RuntimeError("Остановите запись или дождитесь проверки STT")
+        self._stt_serial += 1
+        serial, settings = self._stt_serial, dict(self.settings)
+        settings.update(language="en",stt_timeout=45)
+        self.state["stt"]={"state":"checking","message":"Проверяю синтетическую речь…","seconds":None}
+        emit = weak_emit(self.events,"stt_result")
+        def run():
+            started=time.monotonic()
+            initial_health=self.session.transcription.diagnostic_health(settings)
+            if initial_health["reachable"] and initial_health["loaded"] is False:
+                emit(serial,{"state":"checking","message":"Сервер доступен, модель ещё не загружена. Проверяю речь…","seconds":None})
+            try:
+                from scipy.io import wavfile
+                from meeting_helper import resample_audio
+                root=Path(getattr(sys,"_MEIPASS",Path(__file__).resolve().parents[1]))
+                rate,audio=wavfile.read(root / "assets" / "stt-probe.wav")
+                if audio.ndim==1:audio=audio[:,None]
+                text=self.session.transcription.transcribe(settings,resample_audio(audio,rate,16000))
+                result={"state":"ready" if text else "error","message":"Синтетическая речь распознана" if text else "Whisper вернул пустой текст"}
+            except Exception as exc:
+                result={"state":"error","message":str(exc) if isinstance(exc,RuntimeError) else "STT недоступен. Проверьте endpoint и наличие файла проверки."}
+                health=self.session.transcription.diagnostic_health(settings)
+                result.update(health)
+                if health["reachable"] and health["loaded"] is False:
+                    result["message"]="Whisper доступен, но STT-модель не загружена. Проверьте загрузку модели и CUDA на сервере."
+                elif initial_health["reachable"] and initial_health["loaded"] is False and "таймаут" in str(exc).lower():
+                    result["message"]="Таймаут STT. До запроса модель не была загружена; проверьте состояние сервера."
+                    result["loadedAtStart"]=False
+            result["seconds"]=round(time.monotonic()-started,1)
+            emit(serial,result)
+        threading.Thread(target=run,daemon=True).start()
+
+    def _stt_result(self, serial, result):
+        if not self._closed and serial==self._stt_serial:
+            self.state["stt"]=result
+            self._emit()
 
     def _devices(self):
         import sounddevice as sd
@@ -327,12 +395,15 @@ class WebBackend(QObject):
         if action == "ui:ready":
             self.ready.emit()
         elif action == "ui:update":
-            patch = {key: value for key, value in data.items() if key in ("theme", "collapsed", "split", "topmost")}
+            patch = {key: value for key, value in data.items() if key in ("theme", "collapsed", "split", "topmost", "questionFont", "answerFont", "compactQuestionCollapsed")}
             if patch.get("theme", "dark") not in ("dark", "light", "system"):
                 raise ValueError("theme")
             if "split" in patch:
                 patch["split"] = max(25, min(70, float(patch["split"])))
-            for key in ("topmost", "collapsed"):
+            for key in ("questionFont", "answerFont"):
+                if key in patch:
+                    patch[key] = max(14,min(28,int(patch[key])))
+            for key in ("topmost", "collapsed", "compactQuestionCollapsed"):
                 if key in patch and not isinstance(patch[key], bool):
                     raise ValueError("boolean preference")
             self.ui.update(patch)
@@ -340,7 +411,7 @@ class WebBackend(QObject):
         elif action == "window:mode":
             self.ui["mode"] = "compact" if self.ui["mode"] == "full" else "full"
             self.window_action.emit("mode", self.ui["mode"])
-        elif action in ("window:minimize", "window:close"):
+        elif action in ("window:minimize", "window:maximize", "window:close"):
             self.window_action.emit(action.split(":")[1], "")
         elif action == "question:set":
             self.state.update(question=str(data.get("text", "")), questionEdited=True)
@@ -366,13 +437,18 @@ class WebBackend(QObject):
             self.state.update(question="", answer="", transcript="", questionEdited=False, error=None)
             self._retry = self._pending_answer = None
             self.settings.pop("_history_session", None)
+            self.state["ai"]={"state":"idle","message":"Готов","seconds":None}
         elif action == "record:toggle":
             if self.session.audio.running:
+                self._stt_started=time.monotonic()
+                self.state["stt"]={"state":"processing","message":"Распознаю…","seconds":None}
                 self.session.stop_recording()
             else:
+                self._stt_serial += 1
                 self.settings["_history_session"] = uuid.uuid4().hex
                 self.session.start_recording(self.settings)
                 self._record_started = time.monotonic()
+                self.state["stt"]={"state":"listening","message":"Слушаю","seconds":None}
             self._emit({"audio": self.audio_state()})
         elif action == "devices:refresh":
             if self.session.audio.running:
@@ -437,21 +513,34 @@ class WebBackend(QObject):
                 self.profiles = draft
         elif action in ("secret:edit", "secret:remove"):
             self._secret(data["id"], action.endswith("remove"))
-        elif action in ("models:refresh", "connection:check"):
+        elif action == "stt:check":
+            self._probe_stt()
+        elif action in ("models:refresh", "connection:check", "connection:probe"):
             self._retry = (action, {"id": data["id"]} if data.get("id") else {})
-            self._background("models" if action.startswith("models") else "check", data.get("id"))
+            self._background("check" if action == "connection:check" else "models", data.get("id"))
         elif action == "clipboard:copy":
             field = data.get("field")
             if field not in ("answer", "question"):
                 raise ValueError("clipboard field")
             QApplication.clipboard().setText(self.state[field])
+        elif action == "clipboard:code":
+            text=str(data.get("text",""))
+            if text not in self.state["answer"]:
+                raise ValueError("code is not in active answer")
+            QApplication.clipboard().setText(text)
+        elif action in ("history:copy", "history:delete"):
+            entry=next(item for item in self._history_entries() if item["id"]==data["id"])
+            if action.endswith("delete"):
+                self.history.delete(self.profiles.active_id,entry["id"])
+            else:
+                QApplication.clipboard().setText((entry.get("question","")+"\n\n"+entry["text"]).strip() if entry["kind"]=="answer" else entry["text"])
         elif action == "history:clear":
             self.history.clear(self.profiles.active_id)
         elif action == "history:open":
             entry = next(item for item in self.history.list(self.profiles.active_id) if item["id"] == data["id"])
             self.session.clear()
-            self.state.update(question=entry["text"] if entry["kind"] == "question" else "",
-                              answer=entry["text"] if entry["kind"] == "answer" else "", questionEdited=True)
+            self.state.update(question=entry["text"] if entry["kind"] == "question" else entry.get("question", ""),
+                              answer=entry["text"] if entry["kind"] == "answer" else "", transcript="", questionEdited=True)
         elif action == "error:retry":
             if self._retry:
                 retry, values = self._retry

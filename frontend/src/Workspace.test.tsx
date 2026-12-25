@@ -11,6 +11,24 @@ const fixture = ():State => ({
   connection:{state:'unknown',checks:{}},generating:false,audio:{recording:false,seconds:0,micOpen:false,sysOpen:false,micLevel:0,sysLevel:0},devices:{inputs:[],loopbacks:[]},history:[],ui:{theme:'dark',collapsed:false,mode:'full',topmost:false,split:43},
 })
 describe('Desktop workspace',()=>{
+  it('uses lightweight availability checks without invoking capability generation',()=>{
+    const send=vi.fn().mockResolvedValue(true);render(<Workspace state={fixture()} send={send}/>);
+    fireEvent.click(screen.getByRole('button',{name:'Проверить подключение'}));
+    expect(send).toHaveBeenCalledWith('connection:probe');expect(send).not.toHaveBeenCalledWith('connection:check');
+  });
+  it('changes reading fonts and supports compact question collapse',()=>{
+    const state=fixture(),send=vi.fn().mockResolvedValue(true);const {unmount}=render(<Workspace state={state} send={send}/>);
+    fireEvent.click(screen.getByRole('button',{name:'Настройки'}));
+    fireEvent.change(screen.getByLabelText('Размер текста ответа'),{target:{value:'22'}});
+    expect(send).toHaveBeenCalledWith('ui:update',{answerFont:22});unmount();
+    state.ui.mode='compact';render(<Workspace state={state} send={send}/>);
+    fireEvent.click(screen.getByRole('button',{name:'Свернуть вопрос'}));expect(send).toHaveBeenCalledWith('ui:update',{compactQuestionCollapsed:true});
+  });
+  it('shows STT failure independently from ongoing AI generation',()=>{
+    const state=fixture();state.stt={state:'error',message:'Модель не загружена',seconds:45};state.ai={state:'generating',message:'Генерация',seconds:null};
+    render(<Workspace state={state} send={vi.fn().mockResolvedValue(true)}/>);
+    expect(screen.getByText(/Модель не загружена/)).toBeTruthy();expect(screen.getByText(/Генерация/)).toBeTruthy();
+  });
   it('navigates through all six real screens',()=>{
     render(<Workspace state={fixture()} send={vi.fn().mockResolvedValue(true)}/>);
     for(const name of ['AI-профили и модели','STT и аудио','История','Настройки','Диагностика','Помощник']){
@@ -28,7 +46,7 @@ describe('Desktop workspace',()=>{
   it('renders full streaming text and cancels via Esc',()=>{
     const state=fixture(),send=vi.fn().mockResolvedValue(true);state.generating=true;state.answer='full long answer '.repeat(400);
     render(<Workspace state={state} send={send}/>);
-    expect(screen.getByLabelText('Ответ помощника').textContent).toBe(state.answer);
+    expect(screen.getByLabelText('Ответ помощника').textContent?.trim()).toBe(state.answer.trim());
     fireEvent.keyDown(window,{key:'Escape'});expect(send).toHaveBeenCalledWith('answer:cancel');
   });
   it('toggles independent audio sources',()=>{

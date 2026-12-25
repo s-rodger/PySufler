@@ -1,6 +1,7 @@
 """Meeting orchestration. Callbacks carry a generation, never Qt objects."""
 
 import threading
+import time
 
 from meeting_helper import ConversationHistory, save_history_entry
 from .answers import AnswerService
@@ -181,6 +182,7 @@ class SessionController:
                 self.on_generation(self.generation, self.answer_serial, "cancelled", "")
 
     def _answer_worker(self, generation, settings, question, history, serial, token):
+        started = time.monotonic()
         try:
             if self.on_generation is None:
                 answer = self.answers.answer(settings, question, history)
@@ -204,6 +206,7 @@ class SessionController:
                 if token.event.is_set() or not self.answer_is_current(generation, serial):
                     return
                 self.history.add_exchange(question, answer)
+                settings.update(_history_question=question, _generation_seconds=round(time.monotonic()-started, 2))
                 saved = self._save(settings, "suggestions.txt", answer)
                 self.on_answer(generation, answer)
                 if self.on_generation is not None:

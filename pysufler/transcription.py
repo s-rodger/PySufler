@@ -1,6 +1,7 @@
 """Whisper HTTP adapter. Future local STT can replace this service contract."""
 
 import re
+from urllib.parse import urlsplit
 
 import requests
 
@@ -15,11 +16,13 @@ class TranscriptionService:
         files = {"file": ("question.wav", audio_to_wav_bytes(audio, sample_rate), "audio/wav")}
         data = {"model": "whisper-1", "language": settings["language"]}
         try:
-            response = self.transport.post(settings["whisper_url"], files=files, data=data, timeout=120)
+            response = self.transport.post(settings["whisper_url"], files=files, data=data, timeout=settings.get("stt_timeout", 120))
             response.raise_for_status()
         except requests.HTTPError as exc:
             code = exc.response.status_code if exc.response is not None else "unknown"
             raise RuntimeError(f"Whisper HTTP {code}. Проверьте настройки сервиса распознавания.") from exc
+        except requests.Timeout as exc:
+            raise RuntimeError("Whisper: таймаут обработки. Сервер не ответил вовремя; проверьте загрузку STT-модели.") from exc
         except requests.RequestException as exc:
             raise RuntimeError("Ошибка подключения к Whisper. Проверьте доступность сервиса.") from exc
         try:
@@ -33,6 +36,17 @@ class TranscriptionService:
 
     def transcribe(self, settings, audio, sample_rate=16000):
         return self.transcribe_with_raw(settings, audio, sample_rate)[1]
+
+    def diagnostic_health(self, settings):
+        """Best effort only; health=200 does not prove inference is ready."""
+        parts=urlsplit(settings["whisper_url"])
+        try:
+            response=self.transport.get(parts.scheme+"://"+parts.netloc+"/health",timeout=3)
+            response.raise_for_status()
+            body=response.json()
+            return {"reachable":True,"loaded":body.get("loaded") if isinstance(body.get("loaded"),bool) else None}
+        except Exception:
+            return {"reachable":False,"loaded":None}
 
 
 def _normalize_transcription_text(text: str) -> str:
