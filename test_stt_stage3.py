@@ -17,7 +17,7 @@ from pysufler.audio import AudioCapture
 from pysufler.session import SessionController
 from pysufler.stt_profiles import SttProfileStore, normalize_stt_settings
 from pysufler.streaming import CancellationToken, GenerationCancelled
-from pysufler.transcription import TranscriptionService, merge_segment_text
+from pysufler.transcription import STTBusyError, TranscriptionService, merge_segment_text
 
 
 def response(payload, status=200):
@@ -25,6 +25,52 @@ def response(payload, status=200):
     result.status_code = status
     result._content = json.dumps(payload).encode()
     return result
+
+
+class BusyRetryTest(unittest.TestCase):
+    settings = {"whisper_url": "http://localhost/stt"}
+    audio = np.zeros((160, 1), dtype=np.int16)
+
+    def setUp(self):
+        self.transport = Mock()
+        self.service = TranscriptionService(self.transport)
+        self.busy = response({}, 503)
+        self.busy.headers["Retry-After"] = "0"
+
+    def test_retry_uses_same_wav_and_reports_wait(self):
+        retry = Mock()
+        self.transport.post.side_effect = [self.busy, response({"text": "готово"})]
+        self.assertEqual(self.service.transcribe(self.settings, self.audio, on_retry=retry), "готово")
+        retry.assert_called_once_with(0, 1, 2)
+        first, second = self.transport.post.call_args_list
+        self.assertEqual(first.kwargs["files"], second.kwargs["files"])
+
+    def test_busy_retries_are_bounded(self):
+        self.transport.post.return_value = self.busy
+        with self.assertRaises(STTBusyError):
+            self.service.transcribe(self.settings, self.audio)
+        self.assertEqual(self.transport.post.call_count, 3)
+
+    def test_long_retry_after_is_not_replayed_early(self):
+        self.busy.headers["Retry-After"] = "60"
+        self.transport.post.return_value = self.busy
+        with self.assertRaises(STTBusyError):
+            self.service.transcribe(self.settings, self.audio)
+        self.transport.post.assert_called_once()
+
+    def test_cancel_during_retry_wait(self):
+        token = CancellationToken()
+        self.busy.headers["Retry-After"] = "15"
+        self.transport.post.return_value = self.busy
+        with self.assertRaises(GenerationCancelled):
+            self.service.transcribe(self.settings, self.audio, token=token,
+                                    on_retry=lambda *args: token.cancel())
+        self.transport.post.assert_called_once()
+
+    def test_http_date_and_invalid_header(self):
+        with patch("pysufler.transcription.time.time", return_value=0):
+            self.assertEqual(self.service._retry_delay("Thu, 01 Jan 1970 00:00:05 GMT", 0), 5)
+        self.assertEqual(self.service._retry_delay("invalid", 1), 2)
 
 
 class SttProfileTest(unittest.TestCase):

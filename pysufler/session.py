@@ -9,6 +9,7 @@ from .answers import AnswerService
 from .audio import AudioCapture
 from .providers import connection_identity
 from .transcription import TranscriptionService, merge_transcription_chunks, merge_segment_text, _clean_live_transcription_text
+from .transcription import STTBusyError, retry_status
 from .streaming import CancellationToken, GenerationCancelled
 
 
@@ -139,12 +140,14 @@ class SessionController:
             for token in tuple(self._stt_tokens):
                 token.cancel()
 
-    def _stt_call(self, method, settings, audio, token):
+    def _stt_call(self, method, settings, audio, token, on_retry=None):
         token.check()
         # Older adapters/fakes implement only (settings, audio). Do not retry on
         # TypeError: that could send the same audio to the server twice.
         parameters = inspect.signature(method).parameters
         kwargs = {"token": token} if "token" in parameters else {}
+        if "on_retry" in parameters:
+            kwargs["on_retry"] = on_retry
         value = method(settings, audio, **kwargs)
         token.check()
         return value
@@ -175,13 +178,15 @@ class SessionController:
                 continue
             self.on_status(generation, "Распознавание в реальном времени...")
             try:
-                raw, text = self._stt_call(self.transcription.transcribe_with_raw, settings, audio, token)
+                raw, text = self._stt_call(self.transcription.transcribe_with_raw, settings, audio, token,
+                                          lambda *args: self.on_status(generation, retry_status(*args)))
             except GenerationCancelled:
                 return
             except Exception as exc:
                 self._diagnose(settings, "whisper_live_error", error_type=type(exc).__name__)
                 if not stop_event.is_set() and self.is_current(generation):
-                    self.on_status(generation, "Ошибка распознавания. Проверьте Whisper.")
+                    self.on_status(generation, f"Ошибка: {exc}" if isinstance(exc, STTBusyError)
+                                   else "Ошибка распознавания. Проверьте Whisper.")
                 continue
             with self._lock:
                 if stop_event.is_set() or not self.is_current(generation):
@@ -213,14 +218,16 @@ class SessionController:
                 token.check()
                 if audio is None or not len(audio):
                     continue
-                segment = self._stt_call(self.transcription.transcribe, settings, audio, token)
+                segment = self._stt_call(self.transcription.transcribe, settings, audio, token,
+                                         lambda *args: self.on_status(generation, retry_status(*args)))
                 text = merge_segment_text(text, segment)
         except GenerationCancelled:
             return
         except Exception as exc:
             self._diagnose(settings, "whisper_final_error", error_type=type(exc).__name__)
             if self.is_current(generation):
-                self.on_status(generation, "Ошибка распознавания. Проверьте Whisper.")
+                self.on_status(generation, f"Ошибка: {exc}" if isinstance(exc, STTBusyError)
+                               else "Ошибка распознавания. Проверьте Whisper.")
             return
         finally:
             if hasattr(chunks, "close"):

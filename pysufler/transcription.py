@@ -4,6 +4,8 @@ import asyncio
 import os
 import re
 import ssl
+import time
+from email.utils import parsedate_to_datetime
 from urllib.parse import urlsplit
 
 import requests
@@ -14,10 +16,23 @@ from .streaming import GenerationCancelled
 
 
 class TranscriptionService:
+    MAX_BUSY_RETRIES = 2
+    MAX_RETRY_WAIT = 15
+
     def __init__(self, transport=requests):
         self.transport = transport
 
-    def transcribe_with_raw(self, settings, audio, sample_rate=16000, token=None):
+    @staticmethod
+    def _retry_delay(value, attempt):
+        if value:
+            try:
+                return int(value) if value.isascii() and value.isdecimal() else max(
+                    0, parsedate_to_datetime(value).timestamp() - time.time())
+            except (ValueError, TypeError, OverflowError, OSError):
+                pass
+        return 2 ** attempt
+
+    def transcribe_with_raw(self, settings, audio, sample_rate=16000, token=None, on_retry=None):
         if token is not None:
             token.check()
         files = {"file": ("question.wav", audio_to_wav_bytes(audio, sample_rate), "audio/wav")}
@@ -27,13 +42,27 @@ class TranscriptionService:
         if settings.get("stt_vad") is not None:
             data["vad_filter"] = "true" if settings["stt_vad"] else "false"
         try:
-            if token is not None and self.transport is requests:
-                response = asyncio.run(self._post(settings, files, data, token))
-            else:
-                response = self.transport.post(settings["whisper_url"], files=files, data=data,
-                                               timeout=(settings.get("stt_connect_timeout", 10), settings.get("stt_timeout", 120)))
-            if token is not None:
-                token.check()
+            for attempt in range(self.MAX_BUSY_RETRIES + 1):
+                if token is not None:
+                    token.check()
+                if token is not None and self.transport is requests:
+                    response = asyncio.run(self._post(settings, files, data, token))
+                else:
+                    response = self.transport.post(settings["whisper_url"], files=files, data=data,
+                                                   timeout=(settings.get("stt_connect_timeout", 10), settings.get("stt_timeout", 120)))
+                if token is not None:
+                    token.check()
+                if response.status_code != 503:
+                    break
+                delay = self._retry_delay(response.headers.get("Retry-After"), attempt)
+                if attempt == self.MAX_BUSY_RETRIES or delay > self.MAX_RETRY_WAIT:
+                    raise STTBusyError("Сервис распознавания занят (HTTP 503). Повторите попытку позже.")
+                if on_retry:
+                    on_retry(delay, attempt + 1, self.MAX_BUSY_RETRIES)
+                if token is None:
+                    time.sleep(delay)
+                else:
+                    token.event.wait(delay)
             response.raise_for_status()
         except (requests.HTTPError, httpx.HTTPStatusError) as exc:
             code = exc.response.status_code if exc.response is not None else "unknown"
@@ -66,8 +95,8 @@ class TranscriptionService:
         finally:
             token.unbind()
 
-    def transcribe(self, settings, audio, sample_rate=16000, token=None):
-        return self.transcribe_with_raw(settings, audio, sample_rate, token=token)[1]
+    def transcribe(self, settings, audio, sample_rate=16000, token=None, on_retry=None):
+        return self.transcribe_with_raw(settings, audio, sample_rate, token=token, on_retry=on_retry)[1]
 
     def diagnostic_health(self, settings):
         """Best effort only; health=200 does not prove inference is ready."""
@@ -101,6 +130,14 @@ class TranscriptionService:
                     "inference_ready": False, "loaded_at_start": health["loaded"]}
         return {**health, "state": "inference_ready" if text else "inference_empty",
                 "inference_ready": bool(text), "loaded_at_start": health["loaded"]}
+
+
+class STTBusyError(RuntimeError):
+    pass
+
+
+def retry_status(delay, attempt, limit):
+    return f"Сервис распознавания занят. Жду {delay:.1f} с, повтор {attempt} из {limit}."
 
 
 def _normalize_transcription_text(text: str) -> str:

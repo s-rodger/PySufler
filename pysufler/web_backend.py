@@ -23,6 +23,7 @@ from .providers import ProviderRegistry
 from .session import SessionController
 from .streaming import CancellationToken, GenerationCancelled
 from .stt_profiles import SttProfileStore, STT_PROFILE_KEYS
+from .transcription import retry_status, STTBusyError
 from .agent_bridge import AgentBridge
 from .agent_answers import AgentAnswerService
 
@@ -387,7 +388,10 @@ class WebBackend(QObject):
                 root=Path(getattr(sys,"_MEIPASS",Path(__file__).resolve().parents[1]))
                 rate,audio=wavfile.read(root / "assets" / "stt-probe.wav")
                 if audio.ndim==1:audio=audio[:,None]
-                text=self.session._stt_call(self.session.transcription.transcribe,settings,resample_audio(audio,rate,16000),token)
+                text=self.session._stt_call(
+                    self.session.transcription.transcribe, settings, resample_audio(audio,rate,16000), token,
+                    lambda *args: emit(serial, {"state":"checking", "message":retry_status(*args),
+                                               "seconds":round(time.monotonic()-started,1)}))
                 result={"state":"ready" if text else "error","message":"Синтетическая речь распознана" if text else "Whisper вернул пустой текст"}
             except GenerationCancelled:
                 return
@@ -395,7 +399,7 @@ class WebBackend(QObject):
                 result={"state":"error","message":str(exc) if isinstance(exc,RuntimeError) else "STT недоступен. Проверьте endpoint и наличие файла проверки."}
                 health=self.session.transcription.diagnostic_health(settings)
                 result.update(health)
-                if health["reachable"] and health["loaded"] is False:
+                if health["reachable"] and health["loaded"] is False and not isinstance(exc, STTBusyError):
                     result["message"]="Whisper доступен, но STT-модель не загружена. Проверьте загрузку модели и CUDA на сервере."
                 elif initial_health["reachable"] and initial_health["loaded"] is False and "таймаут" in str(exc).lower():
                     result["message"]="Таймаут STT. До запроса модель не была загружена; проверьте состояние сервера."
