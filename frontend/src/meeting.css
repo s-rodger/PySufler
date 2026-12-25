@@ -144,3 +144,7 @@
 .compact .meeting-details {
   max-height: 120px;
 }
+.speech-controls, .voice-output { display: flex; align-items: center; gap: .45rem; min-width: 0; }
+.voice-output > .combo { flex: 1 1 auto; min-width: 0; }
+.speech-inline-status { max-width: 11rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .75rem; }
+.compact .speech-inline-status { max-width: 5rem; }

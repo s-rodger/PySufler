@@ -1,0 +1,133 @@
+"""Time-aligned text matching for acoustic spill and local speech playback."""
+
+from collections import deque
+from difflib import SequenceMatcher
+import re
+import threading
+import time
+import numpy as np
+
+
+_WORD = re.compile(r"[\w]+", re.UNICODE)
+_CLAUSE = re.compile(r"[^.!?…]+[.!?…]*")
+_IMPORTANT = {"не", "без", "до", "после", "сегодня", "завтра", "вчера"}
+_LEAD = {"коллеги", "пожалуйста", "скажите", "подскажите", "нам", "мне"}
+
+
+def words(text):
+    key = [word for word in _WORD.findall(text.casefold().replace("ё", "е")) if word not in _LEAD]
+    if len(key) > 3 and key[0] == key[2] and key[1] in ("мы", "вы", "я", "ну"):
+        key = key[2:]
+    for i in range(len(key) - 3, -1, -1):
+        if key[i] == key[i + 2] and key[i] in ("к", "с", "в", "на", "о") and len(key[i + 1]) <= 2:
+            del key[i:i + 2]
+    return tuple(key)
+
+
+def overlaps(first, second, padding=.8):
+    return first is not None and second is not None and (
+        max(first[0], second[0]) <= min(first[1], second[1]) + padding)
+
+
+def _close_word(a, b):
+    return a == b or (min(len(a), len(b)) >= 5 and not (set(a + b) & set("0123456789"))
+                      and SequenceMatcher(None, a, b).ratio() >= .80)
+
+
+def matching(left, right, *, fragment=True):
+    """Conservative text comparison for recordings of the same instant."""
+    if not left or not right:
+        return False
+    if left == right:
+        return True
+    if len(left) > len(right):
+        left, right = right, left
+    if len(left) == 2 and fragment and len(right) >= 3:
+        # A clipped question such as "Какие материалы?" can be the start of
+        # a fuller reading. Require both words at the boundary and no negation.
+        return left == right[:2] and not any(w in _IMPORTANT or w.isdecimal() for w in right[2:])
+    if len(left) < 3 or (len(left) != len(right) and not fragment):
+        return False
+    for offset in range(len(right) - len(left) + 1):
+        window = right[offset:offset + len(left)]
+        if any(a != b and (a in _IMPORTANT or b in _IMPORTANT or any(c.isdigit() for c in a + b))
+               for a, b in zip(left, window)):
+            continue
+        if all(_close_word(a, b) for a, b in zip(left, window)):
+            if len(left) == len(right) or not any(
+                w in _IMPORTANT or any(c.isdigit() for c in w)
+                for w in (*right[:offset], *right[offset + len(left):])
+            ):
+                return True
+    return False
+
+
+class PlaybackEcho:
+    def __init__(self, clock=time.monotonic):
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._references = deque(maxlen=16)
+
+    def begin(self, text):
+        reference = [self._clock(), None, [words(part) for part in _CLAUSE.findall(text)], [], 0]
+        with self._lock:
+            self._references.append(reference)
+        return reference
+
+    def end(self, reference):
+        with self._lock:
+            reference[1] = self._clock()
+
+    def record(self, reference, block):
+        with self._lock:
+            if reference[4] + len(block) <= 16_000 * 60:
+                reference[3].append(block)
+                reference[4] += len(block)
+
+    def audio_references(self, span):
+        if span is None:
+            return ()
+        with self._lock:
+            data = [(start, tuple(blocks), min(length, int((end - start + .3) * 16000))
+                     if end is not None else length)
+                    for start, end, _, blocks, length in self._references
+                    if blocks and overlaps(span, (start, min(end + .3, start + length / 16000)
+                                                    if end is not None else start + length / 16000), padding=.3)]
+        return [(np.concatenate(blocks)[:length], (start, start + length / 16000))
+                for start, blocks, length in data]
+
+    def exclude(self, text, span):
+        if span is None or not text:
+            return text
+        with self._lock:
+            now = self._clock()
+            candidates = [part for start, end, parts, _, _ in self._references
+                          if overlaps(span, (start, end if end is not None else now), padding=.35)
+                          for part in parts]
+        if not candidates:
+            return text
+        kept = []
+        for clause in _CLAUSE.findall(text):
+            key = words(clause)
+            if len(key) >= 3 and any(len(key) <= len(part) and matching(key, part) for part in candidates):
+                continue
+            # Whisper can omit the sentence boundary between our playback and
+            # an interlocutor. Remove only the confirmed playback subsequence.
+            tokens = list(_WORD.finditer(clause))
+            position, cuts = 0, []
+            while position < len(tokens):
+                match = next(
+                    (len(part) for part in candidates if len(part) >= 3
+                     and position + len(part) <= len(tokens)
+                     and matching(words(clause[tokens[position].start():tokens[position + len(part) - 1].end()]),
+                                  part, fragment=False)),
+                    0,
+                )
+                if match:
+                    cuts.append((tokens[position].start(), tokens[position + match - 1].end()))
+                position += max(1, match)
+            for left, right in reversed(cuts):
+                clause = clause[:left] + clause[right:]
+            if _WORD.search(clause):
+                kept.append(clause.strip(" ,;:-"))
+        return " ".join(kept)

@@ -2,6 +2,7 @@
 
 import copy
 import json
+import re
 import threading
 import time
 import uuid
@@ -11,7 +12,7 @@ from pathlib import Path
 import sys
 
 from PySide6.QtCore import QObject, QTimer, Signal, Slot
-from PySide6.QtWidgets import QApplication, QInputDialog, QLineEdit
+from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QLineEdit
 
 import config_manager as config
 from .capabilities import CapabilityChecker
@@ -27,6 +28,8 @@ from .transcription import retry_status, STTBusyError
 from .agent_bridge import AgentBridge
 from .agent_answers import AgentAnswerService
 from .meeting import MeetingContext
+from .echo import PlaybackEcho
+from .speech import SpeechProfiles, SpeechService, TEST_TEXT, output_devices
 
 GLOBAL_KEYS = {"whisper_url", "language", "input_device", "system_audio_device", "auto_system_loopback",
                "mic_enabled", "system_audio_enabled", "live_transcription", "live_chunk_seconds",
@@ -49,7 +52,8 @@ def contains_secret(value):
 class Events(QObject):
     status = Signal(int, str)
     transcript = Signal(int, str, bool)
-    source_transcript = Signal(int, str, str, bool)
+    source_transcript = Signal(int, str, str, bool, object)
+    speech = Signal(str, str)
     generation = Signal(int, int, str, str)
     task = Signal(int, str, object)
     stt_result = Signal(int, object)
@@ -92,12 +96,17 @@ class WebBackend(QObject):
         self.events.generation.connect(self._generation)
         self.events.task.connect(self._task_result)
         self.events.stt_result.connect(self._stt_result)
+        self.events.speech.connect(self._speech_result)
+        self.speech_profiles = SpeechProfiles(self.profiles.path.parent / "tts_profiles.json")
+        self.speech_echo = PlaybackEcho()
+        self.speech = SpeechService(weak_emit(self.events, "speech"), self.speech_echo)
+        self._speech_state = {"state": "idle", "message": "Готово", "devices": []}
         self.session = SessionController(
             self.settings, on_status=weak_emit(self.events, "status"),
             on_transcript=weak_emit(self.events, "transcript"), on_answer=lambda *args: None,
             on_generation=weak_emit(self.events, "generation"), answers=answers,
             history_writer=self.history.append, diagnostic=diagnostic_event,
-            on_source_transcript=weak_emit(self.events, "source_transcript"),
+            on_timed_source=weak_emit(self.events, "source_transcript"), echo=self.speech_echo,
         )
         self.state = {"question": "", "transcript": "", "answer": "", "questionEdited": False,
                       "status": "Готов к работе", "error": None,
@@ -147,6 +156,7 @@ class WebBackend(QObject):
 
     def snapshot(self):
         return {**self.state, "about":build_info(), "meeting": self._public_meeting(), "integrations": self.agent.public(), "sttProfiles": self._public_stt(), "profiles": self.public_profiles(), "activeProfile": self.profiles.active_id,
+                "speech": {**self._speech_state, **self.speech_profiles.public()},
                 "config": {key: public_url(self.settings.get(key)) if key == "whisper_url" else self.settings.get(key)
                            for key in GLOBAL_KEYS}, "ui": dict(self.ui),
                 "audio": self.audio_state(), "generating": self.session.is_generating,
@@ -263,9 +273,9 @@ class WebBackend(QObject):
                 self.state["question"] = text
             self._emit({"transcript": text, "question": self.state["question"]})
 
-    def _source_transcript(self, generation, source, text, final):
+    def _source_transcript(self, generation, source, text, final, ranges=()):
         if self.session.is_current(generation) and self.meeting.mode != "manual":
-            self.meeting.ingest(text, source, final=final)
+            self.meeting.ingest(text, source, final=final, ranges=ranges)
             if final:
                 self._meeting_flush.pop(source, None)
             else:
@@ -356,6 +366,11 @@ class WebBackend(QObject):
             self.state.update(answer=text, status="Ответ готов")
             self.state["connection"]["state"] = "online"
             self.profiles.record(self.profiles.active_id)["availability"]="online"
+            if self.speech_profiles.profiles[self.speech_profiles.active].auto:
+                try:
+                    self._speak(text, answer=True)
+                except ValueError as exc:
+                    self._speech_result("error", str(exc))
         elif kind == "cancelled":
             self._end_meeting_answer("cancelled")
             self.state["status"] = "Генерация остановлена. Частичный ответ не сохранён."
@@ -385,6 +400,8 @@ class WebBackend(QObject):
             self.profiles = draft
         self._apply_stt(settings)
         changed = self.session.configure(settings)
+        if changed:
+            self.speech.stop()
         if (settings.get("active_profile_id") != self.settings.get("active_profile_id") or
                 any(settings.get(key) != self.settings.get(key) for key in STT_PROFILE_KEYS)):
             self._cancel_stt_probe()
@@ -588,6 +605,12 @@ class WebBackend(QObject):
             return
         if action == "ui:ready":
             self.ready.emit()
+        elif action.startswith("speech:"):
+            try:
+                self._dispatch_speech(action, data)
+            except ValueError as exc:
+                self._speech_result("error", str(exc))
+                raise RuntimeError(str(exc)) from exc
         elif action == "ui:update":
             patch = {key: value for key, value in data.items() if key in ("theme", "collapsed", "split", "topmost", "questionFont", "answerFont", "compactQuestionCollapsed")}
             if patch.get("theme", "dark") not in ("dark", "light", "system"):
@@ -787,10 +810,62 @@ class WebBackend(QObject):
         else:
             raise ValueError("unknown action")
 
+    def _speech_result(self, state, message):
+        if not self._closed:
+            self._speech_state.update(state=state, message=message)
+            self._emit({"speech": {**self._speech_state, **self.speech_profiles.public()}})
+
+    def _speak(self, text, *, answer=False):
+        if answer:
+            text = re.sub(r"```[\s\S]*?```", " ", text)
+            text = re.sub(r"!?\[([^\]]+)\]\([^)]*\)", r"\1", text)
+            text = re.split(r"\n\s*Источники:", text, maxsplit=1, flags=re.I)[0]
+            text = re.sub(r"(?m)^[\s>#*|]+|[*_`]", "", text)
+        profile = self.speech_profiles.profiles[self.speech_profiles.active]
+        self.speech.enqueue(text, profile, tuple(self.speech_profiles.sample_path(s) for s in profile.samples),
+                            work=self.settings.get("connection_scope") == "work")
+
+    def _dispatch_speech(self, action, data):
+        store = self.speech_profiles
+        if action == "speech:devices":
+            try:
+                self._speech_state["devices"] = output_devices()
+            except Exception:
+                self._speech_result("error", "Не удалось получить устройства вывода.")
+        elif action in ("speech:select", "speech:save", "speech:delete", "speech:clearSamples"):
+            self.speech.stop()
+            if action == "speech:select":
+                store.select(data.get("id"))
+            elif action == "speech:save":
+                store.save(data)
+            elif action == "speech:delete":
+                store.delete()
+            else:
+                store.clear_samples()
+        elif action == "speech:samples":
+            if data.get("consent") is not True:
+                raise ValueError("Подтвердите согласие на использование своего голоса.")
+            if store.profiles[store.active].engine != "xtts":
+                raise ValueError("Сохраните профиль локального XTTS.")
+            paths, _ = QFileDialog.getOpenFileNames(self.parent(), "Образцы вашего голоса", "", "Звук WAV (*.wav)")
+            if paths:
+                self.speech.stop()
+                store.import_sample(paths, consent=True)
+        elif action == "speech:test":
+            self._speak(str(data.get("text") or TEST_TEXT))
+        elif action == "speech:answer":
+            if not self.session.is_generating:
+                self._speak(self.state["answer"], answer=True)
+        elif action == "speech:stop":
+            self.speech.stop()
+        else:
+            raise ValueError("Неизвестное действие озвучивания.")
+
     def close(self):
         self._closed = True
         self._cancel_stt_probe()
         self.agent.cancel()
+        self.speech.stop()
         self.timer.stop()
         self._job += 1
         if self._job_token:

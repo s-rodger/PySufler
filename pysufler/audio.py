@@ -5,6 +5,7 @@ import time
 
 import numpy as np
 import sounddevice as sd
+from scipy.signal import correlate, correlation_lags
 
 try:
     import pyaudiowpatch as pyaudio
@@ -17,13 +18,64 @@ SAMPLE_RATE = 16000
 CHANNELS = 1
 
 
-def speech_tracks(frames, system_frames):
+def speech_tracks(frames, system_frames, spans=None):
     """Keep the original capture source and skip empty or silent tracks."""
-    for source, blocks in (("mic", frames), ("sys", system_frames)):
-        if blocks:
-            samples = np.concatenate(blocks, axis=0)
-            if samples.size and np.max(np.abs(samples.astype(np.int32))) > 120:
-                yield source, samples
+    mic = np.concatenate(frames, axis=0) if frames else None
+    system = np.concatenate(system_frames, axis=0) if system_frames else None
+    if mic is not None and system is not None and spans and all(k in spans for k in ("mic", "sys")):
+        mic = _subtract_spill(mic, system, spans["mic"], spans["sys"])
+    for source, samples in (("mic", mic), ("sys", system)):
+        if samples is not None and _has_speech_signal(samples):
+            yield source, samples
+
+
+def _subtract_spill(mic, system, mic_span, sys_span):
+    """Subtract coherent SYS spill from MIC. Leave unrelated speech in the residual."""
+    start = max(mic_span[0], sys_span[0])
+    length = int((min(mic_span[1], sys_span[1]) - start) * SAMPLE_RATE)
+    if length < SAMPLE_RATE:
+        return mic
+    a = round((start - mic_span[0]) * SAMPLE_RATE)
+    b = round((start - sys_span[0]) * SAMPLE_RATE)
+    count = min(length, len(mic) - a, len(system) - b, SAMPLE_RATE * 6) // 4 * 4
+    x = mic[a:a + count].reshape(-1, 4).mean(axis=1, dtype=np.float32)
+    y = system[b:b + count].reshape(-1, 4).mean(axis=1, dtype=np.float32)
+    if not np.any(x) or not np.any(y):
+        return mic
+    x -= x.mean()
+    y -= y.mean()
+    lags = correlation_lags(len(x), len(y))
+    nearby = np.abs(lags) <= SAMPLE_RATE // 4 * .30
+    correlation = correlate(x, y, method="fft")
+    lag = int(lags[nearby][np.argmax(np.abs(correlation[nearby]))]) * 4 + a - b
+    left = max(0, lag)
+    right = min(len(mic), len(system) + lag)
+    if right - left < SAMPLE_RATE // 2:
+        return mic
+    signal = mic[left:right].astype(np.float32)
+    reference = system[left - lag:right - lag].astype(np.float32)
+    dot = float(np.sum(signal * reference))
+    ref_power = float(np.sum(reference * reference))
+    mic_power = float(np.sum(signal * signal))
+    if not ref_power or not mic_power or abs(dot) < .68 * np.sqrt(ref_power * mic_power):
+        return mic
+    cleaned = mic.copy()
+    cleaned[left:right] = np.clip(signal - (dot / ref_power) * reference, -32768, 32767).astype(np.int16)
+    return cleaned
+
+
+def _has_speech_signal(samples):
+    """Reject brief clicks and very low background noise before asking Whisper."""
+    data = samples.reshape(-1).astype(np.float32)
+    if not len(data) or np.max(np.abs(data)) <= 120:
+        return False
+    width = SAMPLE_RATE // 50
+    blocks = len(data) // width
+    if blocks < 5:
+        return True
+    windows = data[:blocks * width].reshape(-1, width)
+    rms = np.sqrt(np.mean(windows * windows, axis=1))
+    return np.count_nonzero(rms >= 65) >= 5
 
 
 class _AudioBuffer:
@@ -32,9 +84,12 @@ class _AudioBuffer:
     def __init__(self, max_seconds):
         self.data = np.empty((int(max_seconds * SAMPLE_RATE), 1), dtype=np.int16)
         self.samples = self.cursor = 0
+        self.origin = None
 
     def append(self, chunk):
         if chunk.size:
+            if self.origin is None:
+                self.origin = time.monotonic() - len(chunk) / SAMPLE_RATE
             mono = np.asarray(chunk, dtype=np.int16).reshape(len(chunk), -1)
             if mono.shape[1] > 1:
                 mono = mono.astype(np.int32).mean(axis=1).astype(np.int16)
@@ -45,6 +100,9 @@ class _AudioBuffer:
 
     def read(self, start, count):
         return self.data[start:min(start + count, self.samples)].copy()
+
+    def span(self, start, end):
+        return (self.origin + start / SAMPLE_RATE, self.origin + end / SAMPLE_RATE)
 
     def close(self):
         self.data = np.empty((0, 1), dtype=np.int16)
@@ -71,6 +129,7 @@ class AudioCapture:
         self.on_limit = lambda: None
         self._limit_event = threading.Event()
         self._limit_lock = threading.Lock()
+        self.live_spans = {}
 
     @property
     def max_seconds(self):
@@ -232,7 +291,8 @@ class AudioCapture:
     def take_frames(self, final=False):
         """Legacy contract; live reads at most chunk_seconds from bounded RAM."""
         count = int(SAMPLE_RATE * max(1, min(120, self.settings.get("chunk_seconds", 8), self.settings.get("stt_buffer_seconds", 120))))
-        def take(buffer):
+        spans = {}
+        def take(buffer, source):
             if buffer is None:
                 return []
             if not final and buffer.cursor >= buffer.samples:
@@ -240,21 +300,24 @@ class AudioCapture:
             start = 0 if final else max(0, buffer.cursor - min(SAMPLE_RATE // 2, count // 4))
             data = buffer.read(start, buffer.samples if final else count)
             buffer.cursor = start + len(data)
+            if len(data):
+                spans[source] = buffer.span(start, buffer.cursor)
             if final:
                 buffer.close()
             return [data] if len(data) else []
         with self.frames_lock:
-            mic = take(self._mic_buffer)
+            mic = take(self._mic_buffer, "mic")
             self.frames = []
             if final:
                 self.full_frames = []
                 self._mic_buffer = None
         with self.system_frames_lock:
-            system = take(self._sys_buffer)
+            system = take(self._sys_buffer, "sys")
             self.system_frames = []
             if final:
                 self.full_system_frames = []
                 self._sys_buffer = None
+        self.live_spans = spans
         return mic, system
 
     def final_chunks(self, settings):
@@ -293,6 +356,7 @@ class _FinalChunks:
         self.count = int(SAMPLE_RATE * max(1, min(120, settings.get("chunk_seconds", 8), settings.get("stt_buffer_seconds", 120))))
         self.overlap = min(SAMPLE_RATE // 2, self.count // 4)
         self.offset = 0
+        self.spans = {}
         self.length = max((buffer.samples for buffer in (mic, system) if buffer is not None), default=0)
 
     def __iter__(self):
@@ -304,10 +368,13 @@ class _FinalChunks:
             raise StopIteration
         tracks = [[buffer.read(self.offset, self.count)] if buffer is not None else []
                   for buffer in (self.mic, self.system)]
+        self.spans = {source: buffer.span(self.offset, min(self.offset + self.count, buffer.samples))
+                      for source, buffer in (("mic", self.mic), ("sys", self.system))
+                      if buffer is not None and buffer.samples > self.offset}
         end = self.offset + self.count
         self.offset = self.length if end >= self.length else end - self.overlap
         if self.settings.get("_meeting_split_sources"):
-            return dict(speech_tracks(*tracks))
+            return dict(speech_tracks(*tracks, spans=self.spans))
         return AudioCapture.mix_frames(self.settings, *tracks)
 
     def close(self):

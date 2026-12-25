@@ -18,7 +18,15 @@ export interface MeetingQuestion {
   answer?: string; sources?: (ToolSource | string)[]
 }
 export interface MeetingState { mode: MeetingMode; status: string; questions: MeetingQuestion[]; summary: string }
+export interface VoiceProfile {
+  id: string; name: string; engine: string; url: string; model: string; voice: string; device: string
+  volume: number; speed: number; auto: boolean; virtual: boolean; pcm_stream: boolean; pcm_rate: number; samples: number
+}
+export interface SpeechState {
+  active: string; profiles: VoiceProfile[]; state: string; message: string; devices: {id: string; name: string}[]
+}
 export interface State {
+  speech?: SpeechState
   meeting?: MeetingState
   sttProfiles?: {activeId: string; profiles: STTProfile[]}
   integrations?: {connections: MCPConnection[]; agentEnabled: boolean; events: AgentEvent[]; sources: ToolSource[]}
@@ -36,7 +44,7 @@ export interface State {
   ui: { theme: 'dark' | 'light' | 'system'; collapsed: boolean; mode: 'full' | 'compact'; topmost: boolean; split: number;questionFont?:number;answerFont?:number;compactQuestionCollapsed?:boolean }
 }
 export type Send = (action: string, payload?: object) => Promise<boolean>
-export type Page = 'assistant' | 'profiles' | 'audio' | 'mcp' | 'history' | 'settings' | 'diagnostics'
+export type Page = 'assistant' | 'profiles' | 'audio' | 'voice' | 'mcp' | 'history' | 'settings' | 'diagnostics'
 
 export interface STTSettings {
   whisper_url: string; stt_model: string; language: string; stt_timeout: number

@@ -5,6 +5,7 @@ from collections import OrderedDict, deque
 from copy import deepcopy
 from dataclasses import dataclass
 from itertools import islice
+from .echo import matching, overlaps, words as echo_words
 
 
 _SOURCES = frozenset(("mic", "sys", "mixed"))
@@ -136,6 +137,7 @@ class _Stream:
     offset: int = 0
     settled_until: int = 0
     final: bool = False
+    ranges: tuple = ()
 
     def pending(self):
         return self.text[max(0, self.settled_until - self.offset):].strip()
@@ -165,6 +167,7 @@ class MeetingContext:
         self._answers = deque(maxlen=max_answers)
         self._tools = deque(maxlen=max_tool_results)
         self._recent = deque(maxlen=max_questions * 4)
+        self._timed = deque(maxlen=max_questions * 4)
         self._next_id = 1
         self._summary = ""
 
@@ -173,7 +176,7 @@ class MeetingContext:
         self._streams.clear()
         self._capture += 1
 
-    def ingest(self, text, source, final=False):
+    def ingest(self, text, source, final=False, ranges=()):
         """Replace one source's cumulative STT snapshot and return newly detected questions."""
         self._check_source(source)
         stream = self._streams.setdefault(source, _Stream())
@@ -202,6 +205,7 @@ class MeetingContext:
                     del self._turns[key]
 
         stream.text, stream.offset = latest, offset
+        stream.ranges = ranges
         if final:
             stream.final = True
             return self._commit(source, stream)
@@ -318,11 +322,13 @@ class MeetingContext:
                 excerpt = " ".join(old_text.split())[:min(240, self._max_summary_chars)]
                 self._summary = (f"{self._summary}\n[{old_source}] {excerpt}"
                                  .strip()[-self._max_summary_chars:])
-            if row := self._detect(sentence, source):
+            intervals = [span for lo, hi, span in stream.ranges if lo < end and start < hi]
+            span = (min(v[0] for v in intervals), max(v[1] for v in intervals)) if intervals else None
+            if row := self._detect(sentence, source, span):
                 found.append(deepcopy(row))
         return found
 
-    def _detect(self, sentence, source):
+    def _detect(self, sentence, source, span=None):
         text = sentence[:self._item_chars]
         key = _fingerprint(text)
         parent = next((row for row in reversed(self._questions)
@@ -331,6 +337,21 @@ class MeetingContext:
         if not kind:
             return None
         followup_to = parent["id"] if kind == "followup" else None
+        if span is not None:
+            words = echo_words(text)
+            for capture, other, start_end, previous, row in reversed(self._timed):
+                # Final STT can replace a live question clipped at the chunk
+                # boundary, and a participant can repeat the same question later.
+                clipped = min(len(words), len(previous)) >= 5 and (
+                    words == previous[:len(words)] or previous == words[:len(previous)]
+                )
+                if capture == self._capture and (overlaps(span, start_end) or clipped) and matching(words, previous):
+                    if row["status"] == "pending" and (
+                        len(words) > len(previous) or (len(words) == len(previous) and source == "sys")
+                    ):
+                        row.update(text=text, source=source)
+                    self._timed.append((self._capture, source, span, words, row))
+                    return None
         if any(self._capture - capture <= 2 and seen == key and
                (parent_id == followup_to or parent_id is None or followup_to is None)
                for capture, seen, parent_id in self._recent) or any(
@@ -343,4 +364,6 @@ class MeetingContext:
         self._next_id += 1
         self._recent.append((self._capture, key, followup_to))
         self._questions.append(row)
+        if span is not None:
+            self._timed.append((self._capture, source, span, echo_words(text), row))
         return row
