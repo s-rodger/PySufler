@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, it, expect, vi } from 'vitest'
 import { Workspace } from './App'
 import type { State } from './types'
@@ -91,4 +91,85 @@ describe('Desktop workspace',()=>{
     fireEvent.click(screen.getByRole('button',{name:'Model'}));fireEvent.change(screen.getByRole('textbox'),{target:{value:'Second'}});
     expect(screen.queryByRole('option',{name:'First'})).toBeNull();fireEvent.click(screen.getByRole('option',{name:'Second'}));expect(change).toHaveBeenCalledWith('two');
   });
+})
+
+describe('Stage4 meeting controls', () => {
+  const meeting = (mode: NonNullable<State['meeting']>['mode'] = 'manual'): State => ({
+    ...fixture(), meeting: {mode, status: 'idle', questions: [], summary: ''},
+  })
+  const chooseMode = (name: RegExp) => {
+    fireEvent.click(screen.getByRole('button', {name: 'Режим встречи'}))
+    fireEvent.click(screen.getByRole('option', {name}))
+  }
+
+  it('keeps the existing question editor for older native state', () => {
+    render(<Workspace state={fixture()} send={vi.fn()}/>)
+    expect(screen.queryByRole('region', {name: 'Встреча'})).toBeNull()
+    expect(screen.getByRole('textbox', {name: 'Вопрос помощнику'})).toBeTruthy()
+  })
+
+  it('dispatches mode, stop and new commands and displays native mode updates', () => {
+    const state = meeting()
+    const send = vi.fn().mockResolvedValue(true)
+    const {rerender} = render(<Workspace state={state} send={send}/>)
+    chooseMode(/С подсказками.*без автопоиска MCP/)
+    expect(send).toHaveBeenLastCalledWith('meeting:mode', {mode: 'assisted'})
+    rerender(<Workspace state={meeting('assisted')} send={send}/>)
+    fireEvent.click(screen.getByRole('button', {name: 'Вопросы и контекст'}))
+    expect(screen.getByText(/Обнаруженные вопросы отправляются активной LLM. Ответы выводятся текстом/)).toBeTruthy()
+    chooseMode(/Автоматический.*MCP/)
+    expect(send).toHaveBeenLastCalledWith('meeting:mode', {mode: 'automatic'})
+    rerender(<Workspace state={meeting('automatic')} send={send}/>)
+    expect(screen.getByText(/помощник запросит разрешение/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', {name: 'Остановить автоответы и перейти в ручной режим'}))
+    expect(send).toHaveBeenLastCalledWith('meeting:stop', {})
+    rerender(<Workspace state={state} send={send}/>)
+    expect(screen.queryByRole('button', {name: /Остановить автоответы/})).toBeNull()
+    fireEvent.click(screen.getByRole('button', {name: 'Начать новую сессию'}))
+    expect(send).toHaveBeenLastCalledWith('meeting:new', {})
+  })
+
+  it('asks to stop manual recording before changing to split tracks', () => {
+    const state = meeting()
+    const send = vi.fn().mockResolvedValue(true)
+    const {rerender} = render(<Workspace state={{...state, audio: {...state.audio, recording: true}}} send={send}/>)
+    chooseMode(/Автоматический/)
+    expect(screen.getByRole('status').textContent).toMatch(/Остановите запись.*MIC и SYS/)
+    expect(send).not.toHaveBeenCalled()
+    rerender(<Workspace state={state} send={send}/>)
+    chooseMode(/Автоматический/)
+    expect(send).toHaveBeenCalledWith('meeting:mode', {mode: 'automatic'})
+  })
+
+  it('reviews a compact session and edits a selected numeric question in the original textarea', async () => {
+    const state = meeting('automatic')
+    const send = vi.fn().mockResolvedValue(true)
+    state.ui = {...state.ui, mode: 'compact', compactQuestionCollapsed: true}
+    state.meeting = {mode: 'automatic', status: 'paused', summary: 'Обсуждался график работ', questions: [{
+      id: 12, text: 'Какой срок?', source: 'sys', status: 'answered', answer: 'Поставка в июле',
+      sources: [{connection: 'Документы', tool: 'read_docs'}, 'Протокол встречи'],
+    }]}
+    const {rerender} = render(<Workspace state={state} send={send}/>)
+    const controls = within(screen.getByRole('region', {name: 'Встреча'}))
+    expect(controls.getByRole('status').textContent).toBe('Автоответы на паузе')
+    const disclosure = controls.getByRole('button', {name: /Вопросы и контекст/})
+    expect(disclosure.getAttribute('aria-expanded')).toBe('false')
+    expect(controls.queryByRole('button', {name: 'Какой срок?'})).toBeNull()
+    fireEvent.click(disclosure)
+    const select = controls.getByRole('button', {name: 'Какой срок?', description: 'Системный звук · Отвечено'})
+    expect(controls.getByText('Обсуждался график работ')).toBeTruthy()
+    expect(controls.getByText('Ответ и источники').closest('details')?.open).toBe(false)
+    expect(controls.getByText('Поставка в июле')).toBeTruthy()
+    expect(controls.getByText('Документы · read_docs')).toBeTruthy()
+    expect(controls.getByText('Протокол встречи')).toBeTruthy()
+    fireEvent.click(select)
+    expect(send).toHaveBeenCalledWith('meeting:select', {id: 12})
+    await waitFor(() => expect(send).toHaveBeenCalledWith('ui:update', {compactQuestionCollapsed: false}))
+    rerender(<Workspace state={{...state, question: 'Какой срок?', questionEdited: true, ui: {...state.ui, compactQuestionCollapsed: false}}} send={send}/>)
+    const editor = screen.getByRole<HTMLTextAreaElement>('textbox', {name: 'Вопрос помощнику'})
+    expect(editor.value).toBe('Какой срок?')
+    fireEvent.change(editor, {target: {value: 'Какой срок поставки?'}})
+    expect(send).toHaveBeenLastCalledWith('question:set', {text: 'Какой срок поставки?'})
+    expect(send.mock.calls.map(([action]) => action)).not.toContain('answer:request')
+  })
 })

@@ -86,7 +86,16 @@ export function Integrations({state, send}: {state: State; send: Send}) {
         {dirty && <p className="hint">Сохраните изменения перед проверкой подключения и выбором инструментов.</p>}
         {draft.kind === 'hub' && active.workspaces?.map(w => <p className="hint" key={w.id}>Настроенный workspace: {w.name}</p>)}
         <h3>Инструменты</h3>{!active.tools.length && <p className="hint">Проверьте подключение, чтобы получить инструменты.</p>}
-        <div className="stage3-tools">{active.tools.map(t => <article key={t.name}><div className="setting-row"><div><strong>{t.name}</strong><p>{t.readOnly ? 'Только чтение' : 'Изменение данных · требуется подтверждение'}</p></div><Toggle label={`Инструмент ${t.name}`} checked={t.enabled} disabled={pending || dirty} onChange={enabled => void perform('mcp:select-tools',{id:active.id,tools:active.tools.map(item => ({name:item.name,enabled:item.name === t.name ? enabled : item.enabled}))})}/></div><p>{t.description}</p><details><summary>Параметры инструмента</summary><pre>{JSON.stringify(t.inputSchema,null,2)}</pre></details></article>)}</div>
+        <div className="stage3-tools">{active.tools.map(t => <article key={t.name}>
+          <div className="setting-row"><div><strong>{t.name}</strong><p>{t.readOnly ? 'Только чтение' : 'Изменение данных · требуется подтверждение'}</p></div><Toggle label={`Инструмент ${t.name}`} checked={t.enabled} disabled={pending || dirty} onChange={enabled => void perform('mcp:select-tools',{id:active.id,tools:active.tools.map(item => ({name:item.name,enabled:item.name === t.name ? enabled : item.enabled}))})}/></div>
+          {t.enabled && t.readOnly && <div className="setting-row mcp-auto-read">
+            <span>Разрешить автопоиск</span>
+            <Toggle label="Разрешить автопоиск" checked={t.autoRead ?? false} disabled={!active.enabled || pending || dirty}
+              title="Включайте только для доверенных инструментов. Автоматический режим сможет вызывать инструмент без подтверждения для каждого ответа."
+              onChange={enabled => void perform('mcp:auto-read',{id:active.id,tool:t.name,enabled})}/>
+          </div>}
+          <p>{t.description}</p><details><summary>Параметры инструмента</summary><pre>{JSON.stringify(t.inputSchema,null,2)}</pre></details>
+        </article>)}</div>
       </div>}
     </Section>
     <Section title="Ручной поиск по источникам" description="Для моделей без tool calling: выберите инструмент чтения и передайте параметры вручную.">

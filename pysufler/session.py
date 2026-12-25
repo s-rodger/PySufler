@@ -6,7 +6,7 @@ import inspect
 
 from meeting_helper import ConversationHistory, save_history_entry
 from .answers import AnswerService
-from .audio import AudioCapture
+from .audio import AudioCapture, speech_tracks
 from .providers import connection_identity
 from .transcription import TranscriptionService, merge_transcription_chunks, merge_segment_text, _clean_live_transcription_text
 from .transcription import STTBusyError, retry_status
@@ -16,10 +16,12 @@ from .streaming import CancellationToken, GenerationCancelled
 class SessionController:
     def __init__(self, settings, *, on_status, on_transcript, on_answer,
                  diagnostic=lambda *args, **kwargs: None, audio=None,
-                 transcription=None, answers=None, on_generation=None, history_writer=None):
+                 transcription=None, answers=None, on_generation=None, history_writer=None,
+                 on_source_transcript=None):
         self.settings = dict(settings)
         self.on_status, self.on_transcript, self.on_answer = on_status, on_transcript, on_answer
         self.on_generation = on_generation
+        self.on_source_transcript = on_source_transcript
         self.history_writer = history_writer
         self.diagnostic = diagnostic
         self.audio = audio or AudioCapture(self._capture_status)
@@ -168,11 +170,15 @@ class SessionController:
                     self._live_token = None
 
     def _live_chunks(self, generation, settings, stop_event, token):
+        source_texts = {}
         while not stop_event.wait(max(1, settings.get("live_chunk_seconds", 2))):
             with self._lock:
                 if stop_event.is_set() or not self.is_current(generation):
                     return
                 frames, system_frames = self.audio.take_frames()
+            if settings.get("_meeting_split_sources"):
+                self._live_sources(generation, settings, stop_event, token, source_texts, frames, system_frames)
+                continue
             audio = self.audio.mix_frames(settings, frames, system_frames)
             if audio is None:
                 continue
@@ -201,6 +207,29 @@ class SessionController:
                 self.on_transcript(generation, merged, False)
                 self.on_status(generation, "Промежуточный текст")
 
+    def _live_sources(self, generation, settings, stop_event, token, source_texts, frames, system_frames):
+        for source, audio in speech_tracks(frames, system_frames):
+            try:
+                text = self._stt_call(self.transcription.transcribe, settings, audio, token,
+                                      lambda *args: self.on_status(generation, retry_status(*args)))
+            except GenerationCancelled:
+                return
+            except Exception:
+                if self.is_current(generation) and not stop_event.is_set():
+                    self.on_status(generation, "Ошибка распознавания источника. Следующий фрагмент будет обработан отдельно.")
+                continue
+            with self._lock:
+                if not self.is_current(generation) or stop_event.is_set():
+                    return
+                cleaned = _clean_live_transcription_text(text)
+                merged = merge_segment_text(source_texts.get(source, ""), cleaned)
+                if not merged or merged == source_texts.get(source):
+                    continue
+                source_texts[source] = merged
+                self.on_source_transcript(generation, source, merged, False)
+                self._preview = merge_segment_text(self._preview, cleaned)
+                self.on_transcript(generation, self._preview, False)
+
     def _final_worker(self, generation, settings, audio):
         self._final_chunks_worker(generation, settings, iter((audio,)))
 
@@ -214,13 +243,18 @@ class SessionController:
             self._stt_tokens.add(token)
         try:
             text = ""
+            source_texts = {}
             for audio in chunks:
                 token.check()
                 if audio is None or not len(audio):
                     continue
-                segment = self._stt_call(self.transcription.transcribe, settings, audio, token,
-                                         lambda *args: self.on_status(generation, retry_status(*args)))
-                text = merge_segment_text(text, segment)
+                tracks = audio.items() if isinstance(audio, dict) else ((None, audio),)
+                for source, samples in tracks:
+                    segment = self._stt_call(self.transcription.transcribe, settings, samples, token,
+                                             lambda *args: self.on_status(generation, retry_status(*args)))
+                    text = merge_segment_text(text, segment)
+                    if source:
+                        source_texts[source] = merge_segment_text(source_texts.get(source, ""), segment)
         except GenerationCancelled:
             return
         except Exception as exc:
@@ -241,6 +275,9 @@ class SessionController:
                 self.on_status(generation, "Ничего не распознано")
                 return
             self._preview = text
+            for source, value in source_texts.items():
+                if value:
+                    self.on_source_transcript(generation, source, value, True)
             self.on_transcript(generation, text, True)
             saved = self._save(settings, "transcript.txt", text)
             status = "Финальный текст готов" if saved else "Финальный текст готов; не удалось сохранить историю"

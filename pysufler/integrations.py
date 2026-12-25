@@ -44,7 +44,8 @@ class IntegrationService:
             for tool in connection["tools"]:
                 if tool["enabled"]:
                     result.append({**copy.deepcopy(tool), "connection_id": connection["id"],
-                                   "connection": connection["name"], "profile_id": profile, "scope": scope})
+                                   "connection": connection["name"], "profile_id": profile, "scope": scope,
+                                   "trustedRead": bool(settings.get("_meeting_automatic") and tool.get("autoRead"))})
         return result
 
     def call(self, tool, arguments, token):

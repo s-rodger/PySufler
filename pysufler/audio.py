@@ -17,6 +17,15 @@ SAMPLE_RATE = 16000
 CHANNELS = 1
 
 
+def speech_tracks(frames, system_frames):
+    """Keep the original capture source and skip empty or silent tracks."""
+    for source, blocks in (("mic", frames), ("sys", system_frames)):
+        if blocks:
+            samples = np.concatenate(blocks, axis=0)
+            if samples.size and np.max(np.abs(samples.astype(np.int32))) > 120:
+                yield source, samples
+
+
 class _AudioBuffer:
     """Fixed-capacity PCM in RAM. Audio is never written to disk."""
 
@@ -297,6 +306,8 @@ class _FinalChunks:
                   for buffer in (self.mic, self.system)]
         end = self.offset + self.count
         self.offset = self.length if end >= self.length else end - self.overlap
+        if self.settings.get("_meeting_split_sources"):
+            return dict(speech_tracks(*tracks))
         return AudioCapture.mix_frames(self.settings, *tracks)
 
     def close(self):

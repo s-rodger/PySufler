@@ -17,6 +17,29 @@ const sender = () => vi.fn().mockResolvedValue(true)
 const click = (name:string | RegExp) => fireEvent.click(screen.getByRole('button',{name}))
 
 describe('MCP runtime state updates', () => {
+  it('lets enabled read-only tools opt in to automatic search independently of the allowlist', async () => {
+    const state = fixture(), send = sender()
+    const connection = state.integrations!.connections[0]
+    connection.tools[1].enabled = true
+    connection.tools.push({...connection.tools[0], name: 'disabled_read', enabled: false})
+    const {rerender} = render(<Integrations state={state} send={send}/>)
+    click('Настроить Документы')
+    const autoRead = screen.getByRole('switch', {name: 'Разрешить автопоиск'})
+    expect(autoRead.getAttribute('aria-checked')).toBe('false')
+    fireEvent.focus(autoRead)
+    expect(screen.getByRole('tooltip').textContent).toMatch(/доверенных инструментов/)
+    fireEvent.click(autoRead)
+    await waitFor(() => expect(send).toHaveBeenLastCalledWith('mcp:auto-read', {id: 'docs', tool: 'read_docs', enabled: true}))
+    const updated = structuredClone(state)
+    updated.integrations!.connections[0].tools[0].autoRead = true
+    rerender(<Integrations state={updated} send={send}/>)
+    expect(autoRead.getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(autoRead)
+    await waitFor(() => expect(send).toHaveBeenLastCalledWith('mcp:auto-read', {id: 'docs', tool: 'read_docs', enabled: false}))
+    expect(send.mock.calls.map(([action]) => action)).not.toContain('mcp:select-tools')
+    expect(screen.getByRole('switch', {name: 'Инструмент read_docs'}).getAttribute('aria-checked')).toBe('true')
+  })
+
   it('does not turn a clean editor dirty after discovery or key update', async () => {
     const state=fixture(),send=sender();const view=render(<Integrations state={state} send={send}/>);
     click('Настроить Документы');

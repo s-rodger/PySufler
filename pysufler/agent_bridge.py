@@ -162,6 +162,12 @@ class AgentBridge(QObject):
         elif action == "mcp:delete":
             draft = self.store.fork(); draft.delete(profile, scope, data["id"])
             draft.persist(); self.store = draft; self.service.store = draft; self.cancel()
+        elif action == "mcp:auto-read":
+            draft = self.store.fork()
+            draft.set_auto_read(profile, scope, data["id"], data["tool"], data["enabled"])
+            draft.persist()
+            self.store = self.service.store = draft
+            self.cancel()
         elif action == "mcp:select-tools":
             draft = self.store.fork()
             connection = next(c for c in draft.snapshot(profile, scope)["connections"] if c["id"] == data["id"])

@@ -8,6 +8,7 @@ import { Button, Combo, Confirm, Field, IconButton, Section, Toggle } from './co
 import { HistoryPanel } from './HistoryPanel'
 import { STTProfiles } from './STTProfiles'
 import { Integrations, AgentContext, AgentConfirmation } from './Integrations'
+import { MeetingControls } from './MeetingControls'
 import './stage3.css'
 import { useNative } from './useNative'
 import { SafeMarkdown } from './Markdown'
@@ -73,6 +74,10 @@ function Assistant({state,send,question,setQuestion}: {state:State;send:Send;que
       <div className="source-card"><div className="source-title"><Monitor size={16}/><strong>SYS</strong><small>{sourceState(state.config.system_audio_enabled,state.audio.sysOpen,state.audio.sysLevel,state.audio.recording)}</small><Meter value={state.audio.sysLevel}/><Toggle label="Включить SYS" checked={state.config.system_audio_enabled} disabled={state.audio.recording} onChange={v=>updateSource('system_audio_enabled',v)}/></div><Combo label="Устройство системного звука" value={String(state.config.system_audio_device ?? 'auto')} options={deviceOptions(true)} disabled={state.audio.recording} onChange={id=>void send('settings:save',{system_audio_device:id==='auto'?null:Number(id)})}/></div>
       <div className="record-control"><Button variant={state.audio.recording?'danger':'primary'} disabled={!state.audio.recording && !state.config.mic_enabled && !state.config.system_audio_enabled} onClick={()=>void send('record:toggle')}>{state.audio.recording?<Square size={15}/>:<Mic size={17}/>}<span>{state.audio.recording?'Остановить':'Запись'}</span></Button><span className={`timer ${state.audio.recording?'active':''}`}>{state.audio.recording&&<i/>}{clock(state.audio.seconds)}</span></div>
     </div>}
+    {state.meeting&&<MeetingControls key={state.activeProfile} meeting={state.meeting} recording={state.audio.recording}
+      generating={state.generating} send={send} onSelect={async id=>{
+        if(await send('meeting:select',{id})&&folded)void send('ui:update',{compactQuestionCollapsed:false})
+      }}/>}
     <div ref={panel} className="work-panels" style={{gridTemplateRows:folded?'44px 0 minmax(160px,1fr)':compact?`minmax(95px,${split}fr) 10px minmax(200px,${100-split}fr)`:`minmax(110px,${split}fr) 10px minmax(160px,${100-split}fr)`}}>
       <section className="text-panel question-panel"><header><div><span className="panel-icon"><MessageSquare size={16}/></span><h2>Вопрос</h2>{compact&&<IconButton label={folded?'Развернуть вопрос':'Свернуть вопрос'} onClick={()=>void send('ui:update',{compactQuestionCollapsed:!folded})}><ChevronRight size={16}/></IconButton>}{state.audio.recording&&<span className="badge live">LIVE</span>}</div><div>{state.questionEdited&&state.transcript&&state.transcript!==question&&<IconButton label="Вставить распознанный текст" onClick={()=>void send('question:transcript')}><ArrowDownToLine size={16}/></IconButton>}<IconButton label="Копировать вопрос" disabled={!question} onClick={()=>void send('clipboard:copy',{field:'question'})}><Copy size={16}/></IconButton></div></header>
         <textarea ref={questionArea} aria-label="Вопрос помощнику" placeholder="Напишите вопрос или включите запись…" value={question} onChange={e=>{setQuestion(e.target.value);void send('question:set',{text:e.target.value})}}/>

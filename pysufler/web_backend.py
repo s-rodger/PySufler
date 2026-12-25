@@ -26,6 +26,7 @@ from .stt_profiles import SttProfileStore, STT_PROFILE_KEYS
 from .transcription import retry_status, STTBusyError
 from .agent_bridge import AgentBridge
 from .agent_answers import AgentAnswerService
+from .meeting import MeetingContext
 
 GLOBAL_KEYS = {"whisper_url", "language", "input_device", "system_audio_device", "auto_system_loopback",
                "mic_enabled", "system_audio_enabled", "live_transcription", "live_chunk_seconds",
@@ -48,6 +49,7 @@ def contains_secret(value):
 class Events(QObject):
     status = Signal(int, str)
     transcript = Signal(int, str, bool)
+    source_transcript = Signal(int, str, str, bool)
     generation = Signal(int, int, str, str)
     task = Signal(int, str, object)
     stt_result = Signal(int, object)
@@ -86,6 +88,7 @@ class WebBackend(QObject):
         self.events = Events(self)
         self.events.status.connect(self._status)
         self.events.transcript.connect(self._transcript)
+        self.events.source_transcript.connect(self._source_transcript)
         self.events.generation.connect(self._generation)
         self.events.task.connect(self._task_result)
         self.events.stt_result.connect(self._stt_result)
@@ -94,6 +97,7 @@ class WebBackend(QObject):
             on_transcript=weak_emit(self.events, "transcript"), on_answer=lambda *args: None,
             on_generation=weak_emit(self.events, "generation"), answers=answers,
             history_writer=self.history.append, diagnostic=diagnostic_event,
+            on_source_transcript=weak_emit(self.events, "source_transcript"),
         )
         self.state = {"question": "", "transcript": "", "answer": "", "questionEdited": False,
                       "status": "Готов к работе", "error": None,
@@ -110,6 +114,11 @@ class WebBackend(QObject):
         self._record_started = None
         self._closed = False
         self._pending_answer = None
+        self.meeting = MeetingContext()
+        self._meeting_selected = self._meeting_running = None
+        self._meeting_next_at = 0.0
+        self._meeting_user_edit = False
+        self._meeting_flush = {}
         self.agent = AgentBridge(self)
         if answers is None:
             self.session.answers = AgentAnswerService(self.agent.service, self.agent.notify, self.agent.confirm)
@@ -137,7 +146,7 @@ class WebBackend(QObject):
         return result
 
     def snapshot(self):
-        return {**self.state, "about":build_info(), "integrations": self.agent.public(), "sttProfiles": self._public_stt(), "profiles": self.public_profiles(), "activeProfile": self.profiles.active_id,
+        return {**self.state, "about":build_info(), "meeting": self._public_meeting(), "integrations": self.agent.public(), "sttProfiles": self._public_stt(), "profiles": self.public_profiles(), "activeProfile": self.profiles.active_id,
                 "config": {key: public_url(self.settings.get(key)) if key == "whisper_url" else self.settings.get(key)
                            for key in GLOBAL_KEYS}, "ui": dict(self.ui),
                 "audio": self.audio_state(), "generating": self.session.is_generating,
@@ -226,6 +235,8 @@ class WebBackend(QObject):
                 "sysLevel": audio.sys_level if active and time.monotonic() - audio.sys_signal_at < 1 else 0}
 
     def _tick(self):
+        self._settle_meeting_preview()
+        self._advance_meeting()
         if self.session.audio.running:
             self._emit({"audio": self.audio_state()})
         if self._pending_answer is not None:
@@ -252,6 +263,83 @@ class WebBackend(QObject):
                 self.state["question"] = text
             self._emit({"transcript": text, "question": self.state["question"]})
 
+    def _source_transcript(self, generation, source, text, final):
+        if self.session.is_current(generation) and self.meeting.mode != "manual":
+            self.meeting.ingest(text, source, final=final)
+            if final:
+                self._meeting_flush.pop(source, None)
+            else:
+                self._meeting_flush[source] = (generation, time.monotonic() + 2.5)
+            self._emit({"meeting": self._public_meeting()})
+
+    def _settle_meeting_preview(self):
+        now = time.monotonic()
+        for source, (generation, deadline) in tuple(self._meeting_flush.items()):
+            if now < deadline:
+                continue
+            self._meeting_flush.pop(source, None)
+            if self.meeting.mode != "manual" and self.session.is_current(generation):
+                if self.meeting.flush(source):
+                    self._emit({"meeting": self._public_meeting()})
+
+    def _public_meeting(self):
+        result = self.meeting.public()
+        if self._meeting_user_edit and self.meeting.mode != "manual":
+            result["status"] = "paused"
+        return result
+
+    def _advance_meeting(self):
+        if (self._closed or self.meeting.mode == "manual" or self.session.is_generating
+                or self._meeting_running or self._meeting_user_edit or time.monotonic() < self._meeting_next_at):
+            return
+        item = self.meeting.next_question()
+        if not item:
+            return
+        self._meeting_selected = item["id"]
+        self.state.update(question=item["text"], questionEdited=True)
+        self._request_answer(item["text"], automatic=True)
+        self._emit()
+
+    def _request_answer(self, question, *, automatic=False):
+        if self.session.is_generating:
+            return
+        self.agent.prepare()
+        self._meeting_running = self._meeting_selected
+        if self._meeting_running:
+            self.meeting.finish(self._meeting_running, "running")
+        runtime = self.session.settings
+        runtime["_meeting_automatic"] = automatic
+        runtime["_meeting_context"] = self.meeting.context() if self.meeting.mode != "manual" else ""
+        if automatic:
+            runtime["_agent_enabled"] = self.meeting.mode == "automatic"
+            runtime["_agent_context"] = []
+        self.state["question"] = question
+        self.settings.setdefault("_history_session", uuid.uuid4().hex)
+        runtime["_history_session"] = self.settings["_history_session"]
+        self._retry = None if automatic else ("answer:request", {"question": question})
+        if not automatic and self.state["questionEdited"]:
+            self.history.append(self.settings, "transcript.txt", question)
+        self.session.request_answer(question)
+
+    def _end_meeting_answer(self, status, answer=""):
+        if self._meeting_running:
+            self.meeting.finish(self._meeting_running, status, answer, self.agent.sources)
+            if status == "answered":
+                for event in self.agent.events:
+                    result = event.get("result")
+                    if isinstance(result, dict) and not result.get("error"):
+                        self.meeting.add_tool_result(event.get("tool", "MCP"),
+                                                     json.dumps(result, ensure_ascii=False), self._meeting_running)
+            self._meeting_running = None
+            self._meeting_next_at = time.monotonic() + 2
+
+    def _new_meeting(self):
+        self.meeting = MeetingContext()
+        self._meeting_selected = self._meeting_running = None
+        self._meeting_next_at = 0.0
+        self._meeting_user_edit = False
+        self._meeting_flush.clear()
+
     def _generation(self, generation, serial, kind, text):
         if not self.session.answer_is_current(generation, serial):
             return
@@ -264,13 +352,18 @@ class WebBackend(QObject):
             self._ai_started = time.monotonic()
             self.state.update(answer="", status="Готовлю ответ", error=None)
         elif kind == "completed":
+            self._end_meeting_answer("answered", text)
             self.state.update(answer=text, status="Ответ готов")
             self.state["connection"]["state"] = "online"
             self.profiles.record(self.profiles.active_id)["availability"]="online"
         elif kind == "cancelled":
+            self._end_meeting_answer("cancelled")
             self.state["status"] = "Генерация остановлена. Частичный ответ не сохранён."
             self.state["connection"]["state"] = "unknown"
         else:
+            self._end_meeting_answer("error")
+            if self.meeting.mode != "manual":
+                self._meeting_user_edit = True
             self.state["connection"]["state"] = "offline"
             self._error(text)
         self.state["ai"] = {"state":"generating" if kind == "started" else kind,
@@ -303,6 +396,7 @@ class WebBackend(QObject):
         self.state.update(error=None, connection={"state": "unknown", "checks": {}})
         self.state["ai"]={"state":"idle","message":"Готов","seconds":None}
         if changed:
+            self._new_meeting()
             self.settings["_history_session"] = uuid.uuid4().hex
             self.session.settings["_history_session"] = self.settings["_history_session"]
             self.state.update(question="", answer="", transcript="", questionEdited=False)
@@ -349,8 +443,19 @@ class WebBackend(QObject):
                                         "checks": {k: result[k] for k in ("server", "authorization", "models", "generation", "streaming", "tools")}}
         else:
             record["model_ids"] = [p.get("id") or p.get("name") or p.get("model") for p in result if isinstance(p, dict)]
+            for row in result:
+                if isinstance(row, dict) and row.get("id") == record["settings"]["llm_model"] and type(row.get("stream")) is bool:
+                    checks = record.setdefault("checks", {})
+                    if not row["stream"]:
+                        checks["streaming"] = "UNSUPPORTED"
+                    elif checks.get("streaming") == "UNSUPPORTED":
+                        checks.pop("streaming")
+                    break
             if self._job_profile == self.profiles.active_id:
                 self.state["connection"]["state"] = "online"
+        if self._job_profile == self.profiles.active_id:
+            unsupported = record.get("checks", {}).get("streaming") == "UNSUPPORTED"
+            self.settings["_hub_no_stream"] = self.session.settings["_hub_no_stream"] = unsupported
         record["availability"] = self.state["connection"]["state"] if self._job_profile == self.profiles.active_id else "online"
         try:
             self.profiles.persist()
@@ -503,27 +608,51 @@ class WebBackend(QObject):
         elif action in ("window:minimize", "window:maximize", "window:close"):
             self.window_action.emit(action.split(":")[1], "")
         elif action == "question:set":
+            self._meeting_user_edit = True
             self.state.update(question=str(data.get("text", "")), questionEdited=True)
         elif action == "question:transcript":
+            self._meeting_selected = None
             self.state.update(question=self.state["transcript"], questionEdited=False)
+        elif action == "meeting:mode":
+            mode = data.get("mode")
+            if mode not in ("manual", "assisted", "automatic"):
+                raise ValueError("meeting mode")
+            if self.session.audio.running and self.meeting.mode == "manual" and mode != "manual":
+                raise RuntimeError("Остановите запись, чтобы включить раздельное распознавание MIC и SYS")
+            if mode != "automatic" and self.meeting.mode == "automatic" and self._meeting_running:
+                self._end_meeting_answer("cancelled")
+                self.agent.cancel()
+                self.session.cancel_answer()
+            self.meeting.mode = mode
+            self._meeting_user_edit = False
+        elif action == "meeting:select":
+            item = next((q for q in self.meeting.public()["questions"] if q["id"] == data.get("id")), None)
+            if item is None:
+                raise RuntimeError("Вопрос больше не доступен")
+            if self.session.is_generating:
+                raise RuntimeError("Дождитесь ответа или остановите генерацию")
+            self._meeting_selected = item["id"]
+            self.state.update(question=item["text"], questionEdited=True)
+        elif action == "meeting:stop":
+            self.meeting.mode = "manual"
+            self._end_meeting_answer("cancelled")
+            self.agent.cancel()
+            self.session.cancel_answer()
         elif action == "answer:request":
             question = str(data.get("question", self.state["question"])).strip()
             if not question:
                 raise RuntimeError("Введите вопрос или запишите речь")
-            if self.session.is_generating:
-                return
-            self.agent.prepare()
-            self.state["question"] = question
-            self.settings.setdefault("_history_session", uuid.uuid4().hex)
-            self.session.settings["_history_session"] = self.settings["_history_session"]
-            self._retry = ("answer:request", {"question": question})
-            if self.state["questionEdited"]:
-                self.history.append(self.settings, "transcript.txt", question)
-            self.session.request_answer(question)
+            self._request_answer(question)
         elif action == "answer:cancel":
+            if self._meeting_running:
+                self._meeting_user_edit = True
+            self._end_meeting_answer("cancelled")
             self.agent.cancel()
             self.session.cancel_answer()
-        elif action == "session:clear":
+        elif action in ("session:clear", "meeting:new"):
+            if action == "meeting:new" and self.session.audio.running:
+                raise RuntimeError("Остановите запись перед началом новой встречи")
+            self._new_meeting()
             self.agent.cancel()
             self.session.clear()
             self.state.update(question="", answer="", transcript="", questionEdited=False, error=None)
@@ -540,7 +669,9 @@ class WebBackend(QObject):
                 self.agent.cancel()
                 self._cancel_stt_probe()
                 self.settings["_history_session"] = uuid.uuid4().hex
-                self.session.start_recording(self.settings)
+                self._end_meeting_answer("cancelled")
+                self.meeting.new_capture()
+                self.session.start_recording({**self.settings, "_meeting_split_sources": self.meeting.mode != "manual"})
                 self._record_started = time.monotonic()
                 self.state["stt"]={"state":"listening","message":"Слушаю","seconds":None}
             self._emit({"audio": self.audio_state()})
@@ -644,6 +775,7 @@ class WebBackend(QObject):
         elif action == "history:open":
             entry = next(item for item in self.history.list(self.profiles.active_id) if item["id"] == data["id"])
             self.session.clear()
+            self._new_meeting()
             self.state.update(question=entry["text"] if entry["kind"] == "question" else entry.get("question", ""),
                               answer=entry["text"] if entry["kind"] == "answer" else "", transcript="", questionEdited=True)
         elif action == "error:retry":

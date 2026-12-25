@@ -8,6 +8,7 @@
 .stage3-tools p,.stage3-tools summary{font-size:11px;line-height:1.6;margin:6px 0;overflow-wrap:anywhere}
 .stage3-tools pre{overflow:auto;max-height:180px;font-size:11px;padding:8px;background:var(--surface)}
 .stage3-tools .setting-row{padding:0;border:0}
+.stage3-tools .mcp-auto-read{padding:6px 0;font-size:12px}
 .stage3-status{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;font-size:11px;color:var(--muted);padding:6px 0}
 .stage3-context{font-size:11px;color:var(--muted);margin:0 0 8px;max-height:100px;overflow:auto;flex-shrink:0;overflow-wrap:anywhere}
 .stage3-context summary{cursor:pointer;padding:4px 0}

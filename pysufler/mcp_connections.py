@@ -90,9 +90,13 @@ def _validate_connection(item):
         raise ValueError("Invalid MCP tools")
     names = set()
     for tool in tools:
-        if not isinstance(tool, dict) or set(tool) != {"name", "description", "inputSchema", "enabled", "readOnly"}:
+        if (not isinstance(tool, dict) or set(tool) - {"autoRead"} !=
+                {"name", "description", "inputSchema", "enabled", "readOnly"}):
             raise ValueError("Invalid MCP tool fields")
         normalized = _tool(tool)
+        if ("autoRead" in tool and (type(tool["autoRead"]) is not bool or
+                                   (tool["autoRead"] and not (tool["enabled"] and tool["readOnly"])))):
+            raise ValueError("Invalid MCP automatic read permission")
         if (normalized["name"] in names or type(tool.get("enabled")) is not bool
                 or type(tool.get("readOnly")) is not bool):
             raise ValueError("Invalid MCP tool permissions")
@@ -263,6 +267,8 @@ class ConnectionStore:
                 # Preserve grants only for identical definitions, never by name alone.
                 if old and all(old[key] == tool[key] for key in ("description", "inputSchema", "readOnly")):
                     tool["enabled"] = old["enabled"]
+                    if old.get("autoRead") and tool["enabled"] and tool["readOnly"]:
+                        tool["autoRead"] = True
             item["tools"] = normalized
 
     def set_tool_enabled(self, profile_id, scope, connection_id, tool_name, enabled):
@@ -273,8 +279,24 @@ class ConnectionStore:
             for tool in item["tools"]:
                 if tool["name"] == tool_name:
                     tool["enabled"] = enabled
+                    if not enabled:
+                        tool.pop("autoRead", None)
                     return
             raise ValueError("MCP tool not found")
+
+    def set_auto_read(self, profile_id, scope, connection_id, tool_name, enabled):
+        if type(enabled) is not bool:
+            raise ValueError("MCP automatic read flag must be boolean")
+        with self._lock:
+            item = self._record(profile_id, scope, connection_id)
+            for tool in item["tools"]:
+                if tool["name"] == tool_name and tool["enabled"] and tool["readOnly"]:
+                    if enabled:
+                        tool["autoRead"] = True
+                    else:
+                        tool.pop("autoRead", None)
+                    return
+        raise ValueError("Automatic search requires an enabled read-only tool")
 
     def set_state(self, profile_id, scope, connection_id, state):
         if state not in STATES:

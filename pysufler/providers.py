@@ -1,11 +1,13 @@
 """Explicit provider selection. No fallback or implicit network discovery."""
 
 from dataclasses import dataclass
+import json
 from urllib.parse import urlsplit, urlunsplit
 
 import requests
 
 from meeting_helper import build_llm_request, parse_llm_response
+from .hub_contract import CHAT_PATH, list_hub_models
 from .streaming import CancellationToken, GenerationEvent, http_events, parse_tool_calls
 
 
@@ -56,6 +58,7 @@ class ChatProvider:
     def __init__(self, settings, transport=requests):
         self.settings = dict(settings)
         self.settings["llm_url"] = completion_url(settings["llm_api_type"], settings["llm_url"])
+        self.is_hub = urlsplit(self.settings["llm_url"]).path == CHAT_PATH
         self.transport = transport
 
     def wire_settings(self):
@@ -97,6 +100,11 @@ class ChatProvider:
         return response
 
     def list_models(self):
+        if self.is_hub:
+            return list_hub_models(
+                self.settings["llm_url"], api_key=self.settings.get("openai_api_key") or "",
+                connect_timeout=self.settings.get("connect_timeout", 10),
+                timeout=min(30, self.settings["llm_timeout"]))
         try:
             response = self.transport.get(self.models_url(), headers=self.headers(), timeout=(
                 self.settings.get("connect_timeout", 10), min(30, self.settings["llm_timeout"])))
@@ -124,6 +132,8 @@ class ChatProvider:
         payload = build_llm_request(self.wire_settings(), question, list(history))
         if payload is None:
             raise RuntimeError("Некорректный тип API LLM")
+        if self.is_hub:
+            self._prepare_hub_payload(payload)
         try:
             response = self.transport.post(
                 self.settings["llm_url"], json=payload, headers=self.headers(),
@@ -144,11 +154,17 @@ class ChatProvider:
     def generate(self, question, history=(), *, token=None, stream=None, tools=(), messages=None):
         token = token or CancellationToken()
         stream = self.settings.get("stream_answers", True) if stream is None else stream
+        if self.is_hub and self.settings.get("_hub_no_stream", False):
+            stream = False
         payload = build_llm_request(self.wire_settings(), question, list(history))
         if messages is not None:
             if self.settings["llm_api_type"] == "ollama_generate":
-                raise RuntimeError("Агентный диалог требует chat API; используйте обычный режим")
-            payload["messages"] = list(messages)
+                if tools or any(m.get("tool_calls") or m["role"] == "tool" for m in messages):
+                    raise RuntimeError("Tool calling недоступен для Ollama generate")
+                payload["system"] = messages[0]["content"]
+                payload["prompt"] = json.dumps(messages[1:], ensure_ascii=False)
+            else:
+                payload["messages"] = list(messages)
         payload["stream"] = bool(stream)
         if self.settings["llm_api_type"] == "ollama":
             payload["think"] = bool(self.settings.get("ollama_think", False))
@@ -156,6 +172,8 @@ class ChatProvider:
             if self.settings["llm_api_type"] == "ollama_generate":
                 raise RuntimeError("Tool calling недоступен для Ollama generate")
             payload["tools"] = list(tools)
+        if self.is_hub:
+            self._prepare_hub_payload(payload)
         native = self.settings["llm_api_type"] in ("ollama", "ollama_generate")
         finished = False
         accumulated_tools = {}
@@ -208,6 +226,18 @@ class ChatProvider:
         if not any_content and not calls:
             raise RuntimeError("LLM вернула пустой ответ")
         yield GenerationEvent("completed", tools=calls)
+
+    def _prepare_hub_payload(self, payload):
+        if "messages" not in payload or "tools" in payload:
+            raise RuntimeError("Hub v1 принимает текстовый чат. MCP подключается отдельно.")
+        payload.pop("chat_id", None)
+        payload["max_tokens"] = min(512, int(self.settings.get("max_tokens", 300)))
+        # Keep system and newest user turn. Drop older context first when
+        # the configured Hub's documented request budget would be exceeded.
+        while len(payload["messages"]) > 2 and len(json.dumps(payload, ensure_ascii=False).encode()) > 24000:
+            del payload["messages"][1]
+        if len(json.dumps(payload, ensure_ascii=False).encode()) > 24000:
+            raise RuntimeError("Контекст превышает лимит Hub v1 (24 000 байт). Сократите запрос.")
 
 
 class ProviderRegistry:

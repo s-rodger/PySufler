@@ -12,7 +12,14 @@ export interface Config {
   hotkey: string; buffer_minutes: number; chunk_seconds: number
 }
 export interface Entry { id: string; session: string; time: string; kind: 'question' | 'answer'; text: string; question?:string;model?:string;seconds?:number|string|null }
+export type MeetingMode = 'manual' | 'assisted' | 'automatic'
+export interface MeetingQuestion {
+  id: number | string; text: string; source: string; status: string
+  answer?: string; sources?: (ToolSource | string)[]
+}
+export interface MeetingState { mode: MeetingMode; status: string; questions: MeetingQuestion[]; summary: string }
 export interface State {
+  meeting?: MeetingState
   sttProfiles?: {activeId: string; profiles: STTProfile[]}
   integrations?: {connections: MCPConnection[]; agentEnabled: boolean; events: AgentEvent[]; sources: ToolSource[]}
   about?: {version:string;commit:string;built_at:string}
@@ -36,7 +43,7 @@ export interface STTSettings {
   live_chunk_seconds: number; live_transcription: boolean; stt_processing_mode?: 'live' | 'final'; stt_vad: boolean | null; stt_buffer_seconds: number
 }
 export interface STTProfile {id: string; name: string; scope: 'personal' | 'work'; settings: STTSettings}
-export interface MCPTool {name: string; description: string; inputSchema: Record<string, unknown>; enabled: boolean; readOnly: boolean}
+export interface MCPTool {name: string; description: string; inputSchema: Record<string, unknown>; enabled: boolean; readOnly: boolean; autoRead?: boolean}
 export interface MCPConnection {
   id: string; name: string; kind: 'http' | 'stdio' | 'hub'; url: string; command: string; args: string[]
   workspace: string; enabled: boolean; scope: 'personal' | 'work'; hasKey: boolean; state: string

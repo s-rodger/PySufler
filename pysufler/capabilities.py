@@ -36,6 +36,12 @@ class CapabilityChecker:
                 report.update(server="PASS", authorization="NOT_VERIFIED", models="FAIL")
             return report
         for field, streamed in (("generation", False), ("streaming", True)):
+            if streamed and getattr(provider, "is_hub", False) is True and any(
+                row.get("id") == settings["llm_model"] and row.get("stream") is False
+                for row in models if isinstance(row, dict)
+            ):
+                report[field] = "UNSUPPORTED"
+                continue
             try:
                 events = list(provider.generate("Reply with the single word OK.", stream=streamed, token=token))
                 report[field] = "PASS" if any(e.kind == "text" for e in events) else "FAIL"
@@ -48,7 +54,7 @@ class CapabilityChecker:
 
     def check_tools(self, provider, token=None):
         token = token or CancellationToken()
-        if provider.settings["llm_api_type"] == "ollama_generate":
+        if provider.settings["llm_api_type"] == "ollama_generate" or getattr(provider, "is_hub", False) is True:
             return "UNSUPPORTED"
         try:
             events = list(provider.generate(

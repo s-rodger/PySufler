@@ -153,6 +153,7 @@ class ProfileStore:
         result.update(copy.deepcopy(item["settings"]))
         result.update(openai_api_key=key, connection_scope=item["scope"],
                       active_profile_id=item["id"], profile_name=item["name"])
+        result["_hub_no_stream"] = item.get("checks", {}).get("streaming") == "UNSUPPORTED"
         return result
 
     def persist(self):
