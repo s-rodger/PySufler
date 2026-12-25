@@ -13,6 +13,7 @@ export interface Config {
 }
 export interface Entry { id: string; session: string; time: string; kind: 'question' | 'answer'; text: string; question?:string;model?:string;seconds?:number|string|null }
 export interface State {
+  about?: {version:string;commit:string;built_at:string}
   question: string; transcript: string; answer: string; questionEdited: boolean; status: string
   error: { message: string; retry: boolean } | null
   profiles: Profile[]; activeProfile: string; config: Config

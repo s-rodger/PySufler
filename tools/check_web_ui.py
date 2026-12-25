@@ -13,6 +13,9 @@ from pysufler.web_window import WebWindow
 from pysufler.streaming import GenerationEvent
 
 start=time.perf_counter()
+from pysufler.app_info import APP_ID
+from pysufler.windows_brand import set_app_id, get_app_id
+set_app_id(APP_ID)
 app=QApplication([])
 for font in ('segoeui.ttf','segoeuib.ttf','seguisb.ttf'):
     QFontDatabase.addApplicationFont('C:/Windows/Fonts/'+font)
@@ -41,9 +44,9 @@ window=WebWindow(backend_factory=lambda parent:WebBackend(parent,settings=settin
 session_identity=id(window.backend.session)
 window.resize(1240,880)
 window.show()
-out=Path('docs/screenshots/stage2.2');out.mkdir(parents=True,exist_ok=True)
+out=Path('docs/screenshots/stage2.3');out.mkdir(parents=True,exist_ok=True)
 steps=[]
-checks={}
+checks={'app_id':get_app_id()==APP_ID}
 def js(code):window.page.runJavaScript(code)
 def capture(name):
     window.grab().save(str(out/(name+'.png')))
@@ -80,6 +83,11 @@ def ready():
     QTimer.singleShot(1000,run)
 steps=[
  (lambda:capture('assistant-dark')),
+ (lambda:checks.update(native_dark_caption=window._dwm_result.get('caption',False),icon_sizes=len(window.windowIcon().availableSizes())==7)),
+ (lambda:window.page.runJavaScript("document.querySelectorAll('[aria-label=\"Свернуть окно\"],[aria-label=\"Развернуть или восстановить окно\"]').length===0",lambda value:checks.update(no_duplicate_controls=value))),
+ (lambda:js("document.querySelector('[aria-label=\"О программе\"]').click()")),
+ (lambda:capture('about-dark')),
+ (lambda:js("document.querySelector('[aria-label=\"Закрыть сведения о программе\"]').click()")),
  (lambda:js("document.querySelector('[role=separator]').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}))")),
  (lambda:checks.update(split_saved=window.backend.ui['split']==38)),
  (lambda:js("[...document.querySelectorAll('nav button')][1].click()")),
@@ -97,6 +105,7 @@ steps=[
  (lambda:window.backend.dispatch('ui:update','{"theme":"light"}')),
  (lambda:js("[...document.querySelectorAll('nav button')][0].click()")),
  (lambda:capture('assistant-light')),
+ (lambda:checks.update(native_light_caption=window._dwm_result.get('caption',False))),
  (lambda:window.backend.dispatch('window:mode','{}')),
  (lambda:capture('compact-light')),
  (lambda:window.backend.dispatch('ui:update','{"theme":"dark"}')),

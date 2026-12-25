@@ -1,12 +1,18 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, ChevronDown, Search, X } from 'lucide-react'
 
+function TooltipButton({title,children,...props}:React.ButtonHTMLAttributes<HTMLButtonElement>){
+  const reference=useRef<HTMLButtonElement>(null),id=useId()
+  const [position,setPosition]=useState<{left:number;top:number}|null>(null)
+  const show=()=>{const r=reference.current?.getBoundingClientRect();if(title&&r)setPosition({left:Math.max(10,Math.min(r.left,window.innerWidth-260)),top:Math.min(r.bottom+7,window.innerHeight-48)})}
+  return <><button {...props} ref={reference} aria-describedby={position&&title?id:undefined} onMouseEnter={e=>{props.onMouseEnter?.(e);show()}} onFocus={e=>{props.onFocus?.(e);show()}} onMouseLeave={e=>{props.onMouseLeave?.(e);setPosition(null)}} onBlur={e=>{props.onBlur?.(e);setPosition(null)}}>{children}</button>{position&&title&&createPortal(<div className="app-tooltip" role="tooltip" id={id} style={position}>{title}</div>,document.body)}</>
+}
 export function Button({ children, variant = '', className = '', ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & { variant?: string }) {
-  return <button className={`button ${variant} ${className}`} {...props}>{children}</button>
+  return <TooltipButton className={`button ${variant} ${className}`} {...props}>{children}</TooltipButton>
 }
 export function IconButton({ label, children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & {label: string}) {
-  return <button className="icon-button" title={label} aria-label={label} {...props}>{children}</button>
+  return <TooltipButton className="icon-button" title={label} aria-label={label} {...props}>{children}</TooltipButton>
 }
 export function Toggle({ checked, onChange, label, disabled = false }: {checked: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean}) {
   return <button type="button" className={`toggle ${checked ? 'on' : ''}`} role="switch" aria-checked={checked} aria-label={label} disabled={disabled} onClick={() => onChange(!checked)}><span /></button>

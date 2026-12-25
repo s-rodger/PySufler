@@ -16,6 +16,7 @@ from PySide6.QtWidgets import QApplication, QInputDialog, QLineEdit
 import config_manager as config
 from .capabilities import CapabilityChecker
 from .history import HistoryStore
+from .app_info import build_info
 from .diagnostics import diagnostic_event
 from .profiles import PROFILE_KEYS, ProfileStore, save_global_settings
 from .providers import ProviderRegistry
@@ -125,7 +126,7 @@ class WebBackend(QObject):
         return result
 
     def snapshot(self):
-        return {**self.state, "profiles": self.public_profiles(), "activeProfile": self.profiles.active_id,
+        return {**self.state, "about":build_info(), "profiles": self.public_profiles(), "activeProfile": self.profiles.active_id,
                 "config": {key: public_url(self.settings.get(key)) if key == "whisper_url" else self.settings.get(key)
                            for key in GLOBAL_KEYS}, "ui": dict(self.ui),
                 "audio": self.audio_state(), "generating": self.session.is_generating,

@@ -1,0 +1,20 @@
+"""Freeze public source revision/date before PyInstaller; no user config read."""
+import json
+import subprocess
+import sys
+from datetime import datetime,timezone
+from pathlib import Path
+ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT))
+from pysufler.app_info import VERSION
+
+def prepare():
+    flags=subprocess.CREATE_NO_WINDOW if sys.platform=='win32' else 0
+    commit=subprocess.check_output(['git','rev-parse','--short=12','HEAD'],cwd=ROOT,text=True,creationflags=flags).strip()
+    dirty=subprocess.check_output(['git','status','--porcelain','--untracked-files=normal'],cwd=ROOT,text=True,creationflags=flags)
+    if dirty.strip():raise SystemExit('Commit runtime changes before preparing the final build metadata')
+    path=ROOT/'dist'/'build-info.json';path.parent.mkdir(exist_ok=True)
+    value={'version':VERSION,'commit':commit,'built_at':datetime.now(timezone.utc).isoformat(timespec='seconds')}
+    path.write_text(json.dumps(value,ensure_ascii=False,indent=2),encoding='utf-8')
+    print(json.dumps(value))
+if __name__=='__main__':prepare()

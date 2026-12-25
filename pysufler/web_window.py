@@ -15,6 +15,8 @@ from PySide6.QtWebEngineWidgets import QWebEngineView
 import config_manager as config
 from .profiles import _atomic_json
 from .web_backend import WebBackend
+from .app_info import APP_ID
+from .windows_brand import set_app_id, titlebar_theme
 
 ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
 FRONTEND = ROOT / "frontend" / "dist"
@@ -73,10 +75,26 @@ class WebWindow(QMainWindow):
         self.page.setWebChannel(self.channel)
         self.setCentralWidget(self.view)
         self._restore_mode(initial=True)
+        self._dwm_result={}
+        QApplication.styleHints().colorSchemeChanged.connect(lambda *_:self._apply_native_theme())
         self.page.renderProcessTerminated.connect(self._renderer_failed)
         if not (FRONTEND / "index.html").exists():
             raise RuntimeError("Frontend не собран. Выполните npm ci и npm run build в frontend, либо запустите --classic.")
         self.view.load(QUrl.fromLocalFile(str(FRONTEND / "index.html")))
+
+    def _apply_native_theme(self):
+        theme=self.backend.ui.get('theme','dark')
+        dark=theme=='dark' or (theme=='system' and QApplication.styleHints().colorScheme()==Qt.ColorScheme.Dark)
+        try:
+            self._dwm_result=titlebar_theme(int(self.winId()),dark)
+        except (OSError,AttributeError):self._dwm_result={}
+        background,foreground,border=('#2a2d35','#f0f1f5','#30333c') if dark else ('#e6e8f0','#242735','#dfe2eb')
+        QApplication.instance().setStyleSheet(f'QToolTip{{background:{background};color:{foreground};border:1px solid {border};border-radius:8px;padding:8px;font:12px "Segoe UI";}}')
+        self.page.setBackgroundColor(QColor('#101114' if dark else '#f4f5f8'))
+
+    def showEvent(self,event):
+        super().showEvent(event)
+        QTimer.singleShot(0,self._apply_native_theme)
 
     def _save_preferences(self):
         mode = self.backend.ui["mode"]
@@ -119,7 +137,7 @@ class WebWindow(QMainWindow):
             self.setWindowFlag(Qt.WindowStaysOnTopHint, bool(self.backend.ui.get("topmost", False)))
             self.show()
             self._save_preferences()
-        self.page.setBackgroundColor(QColor("#f4f5f8" if self.backend.ui["theme"] == "light" else "#101114"))
+        self._apply_native_theme()
 
     def _renderer_failed(self, *args):
         self.backend.session.cancel_answer()
@@ -135,9 +153,7 @@ class WebWindow(QMainWindow):
 
 
 def main():
-    if sys.platform == "win32":
-        import ctypes
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("PySufler")
+    set_app_id(APP_ID)
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName("PySufler")
     app.setWindowIcon(QIcon(str(ROOT / "meeting_helper.ico")))

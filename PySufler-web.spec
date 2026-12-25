@@ -7,7 +7,7 @@ a = Analysis(
     ['meeting_helper_web_gui.py'],
     pathex=[],
     binaries=[],
-    datas=[('meeting_helper.ico', '.'), ('frontend/dist', 'frontend/dist'), ('assets/stt-probe.wav', 'assets')],
+    datas=[('meeting_helper.ico', '.'), ('frontend/dist', 'frontend/dist'), ('assets/stt-probe.wav', 'assets'), ('dist/build-info.json', '.')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

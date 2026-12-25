@@ -11,6 +11,14 @@ const fixture = ():State => ({
   connection:{state:'unknown',checks:{}},generating:false,audio:{recording:false,seconds:0,micOpen:false,sysOpen:false,micLevel:0,sysLevel:0},devices:{inputs:[],loopbacks:[]},history:[],ui:{theme:'dark',collapsed:false,mode:'full',topmost:false,split:43},
 })
 describe('Desktop workspace',()=>{
+  it('keeps only native window controls and opens compact About',()=>{
+    render(<Workspace state={fixture()} send={vi.fn().mockResolvedValue(true)}/>);
+    expect(screen.queryByRole('button',{name:'Свернуть окно'})).toBeNull();
+    expect(screen.queryByRole('button',{name:'Развернуть или восстановить окно'})).toBeNull();
+    fireEvent.click(screen.getByRole('button',{name:'О программе'}));
+    expect(screen.getByRole('dialog',{name:'О программе PySufler'})).toBeTruthy();
+    fireEvent.click(screen.getByRole('button',{name:'Готово'}));expect(screen.queryByRole('dialog')).toBeNull();
+  });
   it('uses lightweight availability checks without invoking capability generation',()=>{
     const send=vi.fn().mockResolvedValue(true);render(<Workspace state={fixture()} send={send}/>);
     fireEvent.click(screen.getByRole('button',{name:'Проверить подключение'}));
