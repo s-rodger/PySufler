@@ -103,6 +103,11 @@ class SpeechProfiles:
     @staticmethod
     def validate(record):
         profile = SpeechProfile(**{k: v for k, v in record.items() if k in SpeechProfile.__dataclass_fields__})
+        if any(not isinstance(getattr(profile, key), str)
+               for key in ("id", "name", "engine", "url", "model", "voice", "device")):
+            raise ValueError("Недопустимый формат профиля TTS.")
+        if type(profile.volume) is not int or type(profile.pcm_rate) is not int or type(profile.speed) not in (int, float):
+            raise ValueError("Недопустимый числовой параметр TTS.")
         if profile.id != "windows" and uuid.UUID(profile.id).hex != profile.id:
             raise ValueError("Недопустимый профиль TTS.")
         if profile.engine not in ENGINES or not profile.name.strip():
@@ -111,16 +116,17 @@ class SpeechProfiles:
             raise ValueError("Создайте отдельный профиль для другого движка.")
         if any(type(getattr(profile, key)) is not bool for key in ("auto", "virtual", "pcm_stream")):
             raise ValueError("Недопустимый параметр TTS.")
-        if not isinstance(profile.device, str) or (profile.device and not profile.device.isdecimal()):
+        if profile.device and not profile.device.isdecimal():
             raise ValueError("Выберите устройство вывода из списка.")
         if profile.pcm_stream and profile.engine not in ("silero", "kokoro", "http"):
             raise ValueError("Этот движок использует ответ WAV.")
         if not 0 <= profile.volume <= 100 or not 0.6 <= profile.speed <= 1.8:
             raise ValueError("Проверьте громкость и скорость.")
-        if not 8000 <= profile.pcm_rate <= 96000 or len(profile.samples) > 5:
+        if (not 8000 <= profile.pcm_rate <= 96000 or not isinstance(profile.samples, (tuple, list))
+                or len(profile.samples) > 5):
             raise ValueError("Проверьте частоту PCM и число образцов.")
         for sample in profile.samples:
-            if uuid.UUID(sample).hex != sample:
+            if not isinstance(sample, str) or uuid.UUID(sample).hex != sample:
                 raise ValueError("Недопустимый образец.")
         if profile.samples and profile.engine != "xtts":
             raise ValueError("Удалите образцы перед сменой типа движка.")
@@ -280,6 +286,8 @@ def http_audio(profile, text, files, token):
                                      for path in files]}
             elif profile.engine == "piper":
                 request = {"json": {"text": text, "length_scale": 1 / profile.speed}}
+                if profile.model:
+                    request["json"]["voice"] = profile.model
                 if profile.voice:
                     request["json"]["speaker"] = profile.voice
             async with httpx.AsyncClient(follow_redirects=False, trust_env=False,

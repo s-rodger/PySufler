@@ -15,7 +15,9 @@ _LEAD = {"коллеги", "пожалуйста", "скажите", "подск
 
 
 def words(text):
-    key = [word for word in _WORD.findall(text.casefold().replace("ё", "е")) if word not in _LEAD]
+    normalized = text.casefold().replace("ё", "е")
+    normalized = re.sub(r"\bк следующей встрече\b", "к следующему совещанию", normalized)
+    key = [word for word in _WORD.findall(normalized) if word not in _LEAD]
     if len(key) > 3 and key[0] == key[2] and key[1] in ("мы", "вы", "я", "ну"):
         key = key[2:]
     for i in range(len(key) - 3, -1, -1):

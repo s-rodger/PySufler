@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type CSSProperties } from 'react'
 import { Plus, RefreshCw, Square, Trash2, Volume2 } from 'lucide-react'
 import { Button, Combo, Confirm, Field, IconButton, Section, Toggle } from './components'
 import type { Send, SpeechState, VoiceProfile } from './types'
@@ -39,9 +39,6 @@ export function Voice({speech,send}: {speech:SpeechState;send:Send}) {
   const remote = draft.engine!=='windows'
   const owner = draft.engine==='xtts'
   const actions = {import:'speech:samples', clear:'speech:clearSamples', delete:'speech:delete'}
-  async function save() {
-    if (await send('speech:save',draft)) setDraft(draft)
-  }
   return <>
     <Section title="Профиль озвучивания" action={<Button onClick={()=>setDraft({...defaults})}><Plus size={16}/>Добавить</Button>}>
       <div className="form-grid">
@@ -50,9 +47,9 @@ export function Voice({speech,send}: {speech:SpeechState;send:Send}) {
         <Field label="Название"><input value={draft.name} onChange={e=>update({name:e.target.value})} maxLength={100}/></Field>
         <div className="field"><span className="field-label">Движок</span><Combo label="Движок TTS" options={engines} disabled={draft.id==='windows'}
           value={draft.engine} onChange={engine=>update({engine,pcm_stream:false,url:'',voice:'',model:''})}/></div>
-        {!owner&&<Field label={remote?'Голос (ID)':'Голос Windows'} hint={remote?undefined:'Пустое поле — установленный русский голос по умолчанию.'}><input value={draft.voice} onChange={e=>update({voice:e.target.value})}/></Field>}
+        {!owner&&<Field label={draft.engine==='piper'?'Диктор Piper':remote?'Голос (ID)':'Голос Windows'} hint={remote?undefined:'Пустое поле — установленный русский голос по умолчанию.'}><input value={draft.voice} onChange={e=>update({voice:e.target.value})}/></Field>}
         {remote&&<Field label="Адрес TTS" hint={owner?'Адрес локального сервера XTTS на 127.0.0.1 или ::1.':'Текст озвучивания передаётся по этому адресу.'}><input value={draft.url} onChange={e=>update({url:e.target.value})}/></Field>}
-        {remote&&!owner&&draft.engine!=='piper'&&<Field label="Модель (ID)"><input value={draft.model} onChange={e=>update({model:e.target.value})}/></Field>}
+        {remote&&!owner&&<Field label={draft.engine==='piper'?'Голос Piper (ID)':'Модель (ID)'}><input value={draft.model} onChange={e=>update({model:e.target.value})}/></Field>}
       </div>
       {remote&&!owner&&draft.engine!=='piper'&&<div className="setting-row"><div><strong>Потоковый PCM</strong><p>Требуется ответ в формате mono PCM 16 бит.</p></div><Toggle label="Потоковый PCM" checked={draft.pcm_stream} onChange={pcm_stream=>update({pcm_stream})}/></div>}
       {remote&&!owner&&draft.pcm_stream&&<Field label="Частота PCM, Гц"><input type="number" min={8000} max={96000} value={draft.pcm_rate} onChange={e=>update({pcm_rate:Number(e.target.value)})}/></Field>}
@@ -63,8 +60,10 @@ export function Voice({speech,send}: {speech:SpeechState;send:Send}) {
           options={[{id:'',label:'Вывод Windows по умолчанию'},...speech.devices.map(d=>({id:d.id,label:d.name}))]} onChange={device=>update({device})}/>
           <IconButton label="Обновить список устройств" onClick={()=>void send('speech:devices')}><RefreshCw size={15}/></IconButton></div></div>
         <Field label={`Громкость · ${draft.volume}%`}><input aria-label="Громкость TTS" type="range" min={0} max={100}
+          style={{'--range-progress':`${draft.volume}%`} as CSSProperties}
           value={draft.volume} onChange={e=>update({volume:Number(e.target.value)})}/></Field>
         <Field label={`Скорость · ${draft.speed.toFixed(1)}×`}><input aria-label="Скорость TTS" type="range" min={0.6} max={1.8}
+          style={{'--range-progress':`${(draft.speed - .6) / 1.2 * 100}%`} as CSSProperties}
           step={0.1} value={draft.speed} onChange={e=>update({speed:Number(e.target.value)})}/></Field>
       </div>
       <div className="setting-row"><div><strong>Озвучивать готовые ответы автоматически</strong></div><Toggle label="Автоматическое озвучивание" checked={draft.auto} onChange={auto=>update({auto})}/></div>
@@ -79,7 +78,7 @@ export function Voice({speech,send}: {speech:SpeechState;send:Send}) {
     </Section>
     <div className="save-bar"><span>{changed?'Есть несохранённые изменения':'Профиль сохранён'}</span><div>
       <Button disabled={changed||current?.id==='windows'} onClick={()=>setConfirm('delete')}><Trash2 size={16}/>Удалить профиль</Button>
-      <Button variant="primary" disabled={!changed||!draft.name.trim()||(remote&&!draft.url.trim())} onClick={()=>void save()}>Сохранить</Button>
+      <Button variant="primary" disabled={!changed||!draft.name.trim()||(remote&&!draft.url.trim())} onClick={()=>void send('speech:save',draft)}>Сохранить</Button>
     </div></div>
     {confirm&&<Confirm title={confirm==='import'?'Ваш голос':confirm==='clear'?'Удалить образцы?':'Удалить профиль?'}
       confirm={confirm==='import'?'Согласен, выбрать WAV':'Удалить'} onCancel={()=>setConfirm(null)}

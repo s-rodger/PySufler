@@ -128,6 +128,20 @@ class EchoTests(unittest.TestCase):
                 context.ingest(value, source, True, [(0, len(value), (15, 20))])
             self.assertEqual(len(context.public()["questions"]), 2)
 
+    def test_equivalent_meeting_phrase_and_live_prefix(self):
+        context = MeetingContext()
+        context.ingest("Какие материалы подготовить к следующей встрече?", "mic", True,
+                       [(0, 60, (10, 12))])
+        context.ingest("Какие материалы подготовить к следующему совещанию?", "sys", True,
+                       [(0, 61, (12, 14))])
+        other = MeetingContext()
+        other.ingest("Подскажите, когда закончится проверка отчета.", "sys", ranges=[(0, 50, (4, 8))])
+        other.flush()
+        other.ingest("Подскажите, когда закончится проверка отчета, сроки мы уточним.", "sys",
+                     True, [(0, 72, (3, 10))])
+        self.assertEqual(len(context.public()["questions"]), 1)
+        self.assertEqual(len(other.public()["questions"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

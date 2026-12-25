@@ -339,10 +339,10 @@ class MeetingContext:
         followup_to = parent["id"] if kind == "followup" else None
         if span is not None:
             words = echo_words(text)
-            for capture, other, start_end, previous, row in reversed(self._timed):
+            for capture, start_end, previous, row in reversed(self._timed):
                 # Final STT can replace a live question clipped at the chunk
                 # boundary, and a participant can repeat the same question later.
-                clipped = min(len(words), len(previous)) >= 5 and (
+                clipped = min(len(words), len(previous)) >= 4 and (
                     words == previous[:len(words)] or previous == words[:len(previous)]
                 )
                 if capture == self._capture and (overlaps(span, start_end) or clipped) and matching(words, previous):
@@ -350,7 +350,7 @@ class MeetingContext:
                         len(words) > len(previous) or (len(words) == len(previous) and source == "sys")
                     ):
                         row.update(text=text, source=source)
-                    self._timed.append((self._capture, source, span, words, row))
+                    self._timed.append((self._capture, span, words, row))
                     return None
         if any(self._capture - capture <= 2 and seen == key and
                (parent_id == followup_to or parent_id is None or followup_to is None)
@@ -365,5 +365,5 @@ class MeetingContext:
         self._recent.append((self._capture, key, followup_to))
         self._questions.append(row)
         if span is not None:
-            self._timed.append((self._capture, source, span, echo_words(text), row))
+            self._timed.append((self._capture, span, echo_words(text), row))
         return row
