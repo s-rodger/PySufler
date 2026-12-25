@@ -16,6 +16,20 @@ const fixture = (): State => ({
 const sender = () => vi.fn().mockResolvedValue(true)
 const click = (name:string | RegExp) => fireEvent.click(screen.getByRole('button',{name}))
 
+describe('MCP runtime state updates', () => {
+  it('does not turn a clean editor dirty after discovery or key update', async () => {
+    const state=fixture(),send=sender();const view=render(<Integrations state={state} send={send}/>);
+    click('Настроить Документы');
+    const updated=structuredClone(state);updated.integrations!.connections[0].state='ready';updated.integrations!.connections[0].tools.push({name:'new_tool',description:'new',inputSchema:{},enabled:false,readOnly:true});
+    view.rerender(<Integrations state={updated} send={send}/>);
+    expect((screen.getByRole('button',{name:'Проверить MCP'}) as HTMLButtonElement).disabled).toBe(false);
+    const secured=structuredClone(updated);secured.integrations!.connections[0].hasKey=true;secured.integrations!.connections[0].enabled=false;
+    view.rerender(<Integrations state={secured} send={send}/>);
+    await waitFor(()=>expect(screen.getByRole('switch',{name:'Подключение включено'}).getAttribute('aria-checked')).toBe('false'));
+    expect((screen.getByRole('button',{name:'Проверить MCP'}) as HTMLButtonElement).disabled).toBe(false);
+  });
+})
+
 describe('Stage3 STT profiles', () => {
   it('saves all STT settings using a dedicated profile action', async () => {
     const state=fixture(),send=sender();render(<STTProfiles state={state} send={send}/>);

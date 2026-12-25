@@ -1,10 +1,11 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react'
 import { Button, Combo, Confirm, Field, Section, Toggle } from './components'
 import type { MCPConnection, Send, State } from './types'
 
 const scopes = [{id:'personal',label:'Личный'},{id:'work',label:'Рабочий'}]
 const kinds = [{id:'http',label:'HTTP MCP'},{id:'stdio',label:'Локальный stdio'},{id:'hub',label:'Agent Hub'}]
+const editable = (c: MCPConnection) => JSON.stringify([c.id,c.name,c.kind,c.url,c.command,c.args,c.workspace,c.enabled,c.scope])
 const statusName = (value: string) => ({online:'Подключено',ready:'Готово',busy:'Проверяется…',checking:'Проверяется…',offline:'Недоступно',error:'Ошибка',blocked:'BLOCKED',unknown:'Не проверено',disconnected:'Не подключено',disabled:'Выключено'}[value] || value)
 
 export function Integrations({state, send}: {state: State; send: Send}) {
@@ -13,6 +14,16 @@ export function Integrations({state, send}: {state: State; send: Send}) {
   const [confirm, setConfirm] = useState<{title: string; message?: string; run: () => void} | null>(null)
   const [tool, setTool] = useState(''), [argumentsText, setArgumentsText] = useState('{}')
   const data = state.integrations
+  const refreshed = data?.connections.find(c => c.id === draft?.id)
+  const previous = useRef<MCPConnection | undefined>(undefined)
+  useEffect(() => {
+    const old = previous.current
+    if (refreshed && old && draft?.id === refreshed.id && old.id === refreshed.id &&
+        editable(draft) === editable(old) && args === JSON.stringify(old.args || [])) {
+      setDraft(structuredClone(refreshed)); setArgs(JSON.stringify(refreshed.args || []))
+    }
+    previous.current = refreshed
+  }, [refreshed])
   if (!data) return <div className="settings-content"><Section title="MCP и Agent Hub"><p className="hint">Интеграции недоступны в текущей версии backend.</p></Section></div>
   const scope = state.profiles.find(p => p.id === state.activeProfile)?.scope || 'personal'
   const connections = data.connections.filter(c => c.scope === scope)

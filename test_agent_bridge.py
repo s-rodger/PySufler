@@ -69,6 +69,7 @@ class AgentBridgeTests(unittest.TestCase):
             self.assertTrue(self.send("agent:toggle", enabled=True))
             self.assertTrue(self.send("agent:search", connectionId=identifier, tool=name, arguments={"text": "synthetic"}))
             self.assertTrue(self.wait(lambda: bool(self.backend.agent.contexts)))
+            self.assertEqual(self.backend.agent.public()["connections"][0]["state"], "ready")
             self.assertEqual(self.backend.state["question"], "")
             self.backend.agent.prepare()
             self.assertTrue(self.backend.session.settings["_agent_context"])
@@ -117,6 +118,12 @@ class AgentBridgeTests(unittest.TestCase):
         self.assertEqual(self.backend.agent.events, [])
         identifier = self.create()
         self.assertFalse(self.send("mcp:select-tools", id=identifier, tools=[{"name": "unknown", "enabled": True}]))
+
+    def test_cancel_resets_checking_connection(self):
+        identifier = self.create()
+        self.backend.agent.store.set_state(*self.backend.agent.identity(), identifier, "checking")
+        self.backend.agent.cancel()
+        self.assertEqual(self.backend.agent.public()["connections"][0]["state"], "disconnected")
 
     def test_stt_edit_bind_and_restart(self):
         self.assertTrue(self.send("stt:save", name="Synthetic STT", scope="personal", settings={"whisper_url": "http://127.0.0.1:9999/transcribe"}))

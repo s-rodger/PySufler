@@ -45,6 +45,10 @@ class AgentBridge(QObject):
             self._confirmation["event"].set()
         self.pending = self._confirmation = None
         self.events, self.sources, self.contexts = [], [], []
+        profile, scope = self.identity()
+        for connection in self.store.snapshot(profile, scope)["connections"]:
+            if connection["state"] == "checking":
+                self.store.set_state(profile, scope, connection["id"], "disconnected")
 
     def public(self):
         profile, scope = self.identity()
@@ -99,6 +103,7 @@ class AgentBridge(QObject):
                 self.store.persist()
         elif kind == "manual":
             tool, result = payload
+            self.store.set_state(profile, scope, tool["connection_id"], "ready")
             text = json.dumps(result, ensure_ascii=False)
             if len(text) > 32000:
                 self.host._error("Результат слишком большой; сузьте параметры поиска")
