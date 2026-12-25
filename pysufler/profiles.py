@@ -1,0 +1,167 @@
+"""Independent connection profiles; legacy config/secrets remain compatible."""
+
+import copy
+import json
+import os
+import uuid
+
+import config_manager as config
+from .providers import completion_url
+
+PROFILE_KEYS = {
+    "llm_api_type", "llm_url", "llm_model", "openwebui_chat_id",
+    "temperature", "max_tokens", "llm_timeout", "connect_timeout", "stream_answers", "ollama_think",
+}
+PROVIDER_TYPES = ("corporate", "ollama", "openwebui", "rustingstrata", "openai", "ollama_generate")
+TEMPLATES = {
+    "openai": "http://127.0.0.1:8000/v1",
+    "corporate": "",
+    "ollama": "http://127.0.0.1:11434",
+    "ollama_generate": "http://127.0.0.1:11434",
+    "openwebui": "http://127.0.0.1:3000",
+    "rustingstrata": "http://127.0.0.1:8080/v1",
+}
+
+
+def _atomic_json(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    try:
+        with temporary.open("w", encoding="utf-8") as target:
+            json.dump(value, target, ensure_ascii=False, indent=2)
+            target.flush()
+            os.fsync(target.fileno())
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+class ProfileStore:
+    def __init__(self, path=None):
+        self.path = path or config.APP_DIR / "profiles.json"
+        self.document = {"version": 1, "active_id": "", "profiles": []}
+
+    def load(self, legacy_settings, persist_migration=False):
+        if self.path.exists():
+            try:
+                document = json.loads(self.path.read_text(encoding="utf-8"))
+                if document.get("version") != 1 or not document.get("profiles"):
+                    raise ValueError("unsupported profiles")
+                ids = [p["id"] for p in document["profiles"]]
+                if len(set(ids)) != len(ids) or document["active_id"] not in ids:
+                    raise ValueError("invalid profile identities")
+                self.document = document
+            except (ValueError, KeyError, TypeError) as exc:
+                raise OSError("Не удалось прочитать профили. Исходный файл сохранён.") from exc
+        else:
+            identifier = self.create("Основной", legacy_settings.get("llm_api_type", "openwebui"),
+                                     scope=legacy_settings.get("connection_scope", "personal"))
+            self.update(identifier, legacy_settings, api_key=legacy_settings.get("openai_api_key", ""))
+            if persist_migration:
+                self.persist()
+        return self
+
+    def fork(self):
+        result = ProfileStore(self.path)
+        result.document = copy.deepcopy(self.document)
+        return result
+
+    @property
+    def active_id(self):
+        return self.document["active_id"]
+
+    def record(self, identifier):
+        for item in self.document["profiles"]:
+            if item["id"] == identifier:
+                return item
+        raise ValueError("Профиль не найден")
+
+    def list_profiles(self):
+        return [{"id": p["id"], "name": p["name"], "scope": p["scope"],
+                 "provider": p["settings"]["llm_api_type"]} for p in self.document["profiles"]]
+
+    def create(self, name, provider="openai", scope="personal"):
+        if provider not in PROVIDER_TYPES or scope not in ("personal", "work"):
+            raise ValueError("Неизвестный тип профиля")
+        identifier = uuid.uuid4().hex
+        settings = {key: copy.deepcopy(config.DEFAULT_SETTINGS[key])
+                    for key in PROFILE_KEYS if key in config.DEFAULT_SETTINGS}
+        settings.update(llm_api_type=provider, llm_url=TEMPLATES[provider], stream_answers=True,
+                        ollama_think=False, connect_timeout=10)
+        self.document["profiles"].append({"id": identifier, "name": name.strip() or "Новый профиль",
+                                          "scope": scope, "settings": settings, "api_key_dpapi": ""})
+        if not self.active_id:
+            self.document["active_id"] = identifier
+        return identifier
+
+    def update(self, identifier, settings, *, name=None, scope=None, api_key=None):
+        item = self.record(identifier)
+        # Encrypt first. A DPAPI failure must not partially change the draft.
+        encrypted = item.get("api_key_dpapi", "")
+        if api_key is not None:
+            try:
+                encrypted = config._dpapi_protect(api_key) if api_key else ""
+            except OSError as exc:
+                raise OSError("Не удалось защитить ключ профиля через Windows DPAPI") from exc
+        provider = settings.get("llm_api_type", item["settings"]["llm_api_type"])
+        if provider not in PROVIDER_TYPES or (scope is not None and scope not in ("personal", "work")):
+            raise ValueError("Некорректный тип профиля")
+        url = settings.get("llm_url", item["settings"]["llm_url"])
+        if url:
+            completion_url(provider, url)
+        changed = api_key is not None or any(
+            key in PROFILE_KEYS and item["settings"].get(key) != value for key, value in settings.items()
+        ) or (scope is not None and scope != item["scope"])
+        if changed:
+            item.pop("checks", None)
+        if api_key is not None or any(item["settings"].get(key) != settings.get(key, item["settings"].get(key))
+                                      for key in ("llm_api_type", "llm_url")):
+            item.pop("model_ids", None)
+        item["settings"].update({key: copy.deepcopy(value) for key, value in settings.items() if key in PROFILE_KEYS})
+        item["api_key_dpapi"] = encrypted
+        if name is not None:
+            item["name"] = name.strip() or "Профиль"
+        if scope is not None:
+            item["scope"] = scope
+
+    def duplicate(self, identifier):
+        source = copy.deepcopy(self.record(identifier))
+        source["id"] = uuid.uuid4().hex
+        source["name"] += " — копия"
+        self.document["profiles"].append(source)
+        return source["id"]
+
+    def delete(self, identifier):
+        self.record(identifier)
+        if len(self.document["profiles"]) == 1:
+            raise ValueError("Нельзя удалить последний профиль")
+        self.document["profiles"] = [p for p in self.document["profiles"] if p["id"] != identifier]
+        if self.active_id == identifier:
+            self.document["active_id"] = self.document["profiles"][0]["id"]
+
+    def activate(self, identifier):
+        self.record(identifier)
+        self.document["active_id"] = identifier
+
+    def runtime_settings(self, global_settings, identifier=None):
+        item = self.record(identifier or self.active_id)
+        try:
+            key = config._dpapi_unprotect(item["api_key_dpapi"]) if item.get("api_key_dpapi") else ""
+        except (OSError, ValueError) as exc:
+            raise OSError("Ключ профиля недоступен этому пользователю Windows") from exc
+        result = dict(global_settings)
+        result.update(copy.deepcopy(item["settings"]))
+        result.update(openai_api_key=key, connection_scope=item["scope"],
+                      active_profile_id=item["id"], profile_name=item["name"])
+        return result
+
+    def persist(self):
+        _atomic_json(self.path, self.document)
+
+
+def save_global_settings(runtime_settings):
+    """Keep the old EXE's connection and credential; persist only global options."""
+    legacy = config.load_config()
+    excluded = PROFILE_KEYS | {"openai_api_key", "connection_scope", "active_profile_id", "profile_name"}
+    legacy.update({key: value for key, value in runtime_settings.items() if key not in excluded})
+    config.save_config(legacy)

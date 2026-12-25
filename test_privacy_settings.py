@@ -46,6 +46,83 @@ class _FakePyAudio:
 
 
 class PrivacySettingsTest(unittest.TestCase):
+    def test_profile_editor_save_and_cancel_keep_legacy_credentials(self):
+        from pysufler.profiles import ProfileStore
+        legacy = config_manager.save_config({"openai_api_key": "legacy-synthetic"})
+        store = ProfileStore().load(legacy, persist_migration=True)
+        with patch.object(meeting_helper_modern_gui.SettingsDialog, "_fill_audio_devices"):
+            dialog = meeting_helper_modern_gui.SettingsDialog(legacy, profile_store=store)
+        dialog.new_profile()
+        dialog.profile_name.setText("Synthetic profile")
+        dialog.api_key.setText("profile-synthetic")
+        dialog.llm_url.setText("http://127.0.0.1:8000/v1")
+        dialog.llm_model.clear()
+        dialog.llm_model.addItem("profile-specific-model")
+        self.assertEqual(dialog.target_model_badge.toolTip(), "profile-specific-model")
+        dialog.accept()
+        restored = ProfileStore().load(legacy)
+        self.assertEqual(len(restored.list_profiles()), 2)
+        self.assertEqual(restored.runtime_settings(legacy)["openai_api_key"], "profile-synthetic")
+        self.assertEqual(config_manager.load_config()["openai_api_key"], "legacy-synthetic")
+        before = restored.path.read_bytes()
+        with patch.object(meeting_helper_modern_gui.SettingsDialog, "_fill_audio_devices"):
+            cancelled = meeting_helper_modern_gui.SettingsDialog(restored.runtime_settings(legacy), profile_store=restored)
+        cancelled.copy_profile()
+        cancelled.reject()
+        self.assertEqual(restored.path.read_bytes(), before)
+
+    def test_real_ui_profile_switch_cancels_generation(self):
+        from pysufler.streaming import GenerationEvent
+        started = threading.Event()
+        class Answers:
+            def reset(self):
+                pass
+            def generate(self, settings, question, history, *, token):
+                yield GenerationEvent("text", "synthetic partial")
+                started.set()
+                token.event.wait(3)
+                token.check()
+        config_manager.save_config({"live_transcription": False})
+        window = meeting_helper_modern_gui.ModernMeetingHelperGui()
+        window.session.answers = Answers()
+        other = window.profile_store.create("Other", "ollama")
+        window.profile_store.persist()
+        window._refresh_profile_bar()
+        window.question_box.setPlainText("synthetic question")
+        window.request_answer()
+        self.assertTrue(started.wait(1))
+        self.app.processEvents()
+        self.assertIn("synthetic partial", window.answer_box.toPlainText())
+        window.profile_combo.setCurrentIndex(window.profile_combo.findData(other))
+        self.assertTrue(window.session.wait_for_idle())
+        self.app.processEvents()
+        self.assertEqual(window.settings["active_profile_id"], other)
+        self.assertEqual(window.answer_box.toPlainText(), "")
+        self.assertEqual(window.question_box.toPlainText(), "")
+        self.assertFalse(window.session.is_generating)
+        self.assertFalse(window.stop_ai_btn.isEnabled())
+        window.close()
+
+    def test_connection_check_does_not_block_settings_ui(self):
+        import pysufler.profile_ui as profile_ui
+        entered, release = threading.Event(), threading.Event()
+        def delayed(*args):
+            entered.set()
+            release.wait(3)
+            return {"generation": "PASS", "streaming": "PASS", "tools": "UNSUPPORTED"}
+        settings = config_manager.normalize_settings({})
+        with patch.object(meeting_helper_modern_gui.SettingsDialog, "_fill_audio_devices"):
+            dialog = meeting_helper_modern_gui.SettingsDialog(settings)
+        with patch.object(profile_ui.CapabilityChecker, "check", side_effect=delayed):
+            before = time.monotonic()
+            dialog.check_connection()
+            self.assertLess(time.monotonic() - before, 0.3)
+            self.assertTrue(entered.wait(1))
+            self.assertTrue(dialog.isEnabled())
+            self.assertTrue(dialog.connection_summary.text())
+            release.set()
+        dialog.reject()
+
     def test_connection_change_clears_displayed_context(self):
         from unittest.mock import Mock
         config_manager.save_config({"live_transcription": False})
@@ -230,7 +307,10 @@ class PrivacySettingsTest(unittest.TestCase):
                 with patch.object(meeting_helper_modern_gui.sd, "InputStream", _FakeMicStream), patch.object(
                     window.audio, "start_system_audio", side_effect=start_fake_system
                 ) as system_start:
+                    window._generation_controls(True)
                     window.start_recording()
+                    self.assertFalse(window.stop_ai_btn.isEnabled())
+                    self.assertTrue(window.answer_btn.isEnabled())
                     self.assertTrue(window.is_recording)
                     self.assertEqual(system_start.called, system_enabled)
                     window.stop_recording()

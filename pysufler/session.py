@@ -7,14 +7,16 @@ from .answers import AnswerService
 from .audio import AudioCapture
 from .providers import connection_identity
 from .transcription import TranscriptionService, merge_transcription_chunks, _clean_live_transcription_text
+from .streaming import CancellationToken, GenerationCancelled
 
 
 class SessionController:
     def __init__(self, settings, *, on_status, on_transcript, on_answer,
                  diagnostic=lambda *args, **kwargs: None, audio=None,
-                 transcription=None, answers=None):
+                 transcription=None, answers=None, on_generation=None):
         self.settings = dict(settings)
         self.on_status, self.on_transcript, self.on_answer = on_status, on_transcript, on_answer
+        self.on_generation = on_generation
         self.diagnostic = diagnostic
         self.audio = audio or AudioCapture(self._capture_status)
         self.transcription = transcription or TranscriptionService()
@@ -28,6 +30,8 @@ class SessionController:
         self._answer_pending = None
         self._preview = ""
         self._closed = False
+        self.answer_serial = 0
+        self._answer_token = None
 
     def is_current(self, generation):
         return not self._closed and generation == self.generation
@@ -39,6 +43,7 @@ class SessionController:
         if self.audio.running:
             raise RuntimeError("Остановите запись перед изменением настроек")
         with self._lock:
+            self.cancel_answer(notify=False)
             connection_changed = connection_identity(settings) != connection_identity(self.settings)
             if connection_changed:
                 self.history.clear()
@@ -144,31 +149,82 @@ class SessionController:
             if self._answer_pending == generation:
                 return False
             self._answer_pending = generation
+            self.answer_serial += 1
+            serial = self.answer_serial
+            token = CancellationToken()
+            self._answer_token = token
             settings, history = dict(self.settings), self.history.get_messages()
-        self.on_status(generation, "Запрашиваю ответ...")
-        self._spawn(self._answer_worker, generation, settings, question, history)
+        if self.on_generation is None:
+            self.on_status(generation, "Запрашиваю ответ...")
+        else:
+            self.on_generation(generation, serial, "started", "")
+        self._spawn(self._answer_worker, generation, settings, question, history, serial, token)
         return True
 
-    def _answer_worker(self, generation, settings, question, history):
+    @property
+    def is_generating(self):
+        return self._answer_pending is not None
+
+    def answer_is_current(self, generation, serial):
+        return self.is_current(generation) and serial == self.answer_serial
+
+    def cancel_answer(self, notify=True):
+        with self._lock:
+            token = self._answer_token
+            if token is not None:
+                token.cancel()
+            self._answer_token = None
+            self._answer_pending = None
+            self.answer_serial += 1
+            if notify and self.on_generation is not None:
+                self.on_generation(self.generation, self.answer_serial, "cancelled", "")
+
+    def _answer_worker(self, generation, settings, question, history, serial, token):
         try:
-            answer = self.answers.answer(settings, question, history)
+            if self.on_generation is None:
+                answer = self.answers.answer(settings, question, history)
+            else:
+                answer = ""
+                completed = False
+                for event in self.answers.generate(settings, question, history, token=token):
+                    token.check()
+                    if not self.answer_is_current(generation, serial):
+                        return
+                    if event.kind == "text":
+                        answer += event.text
+                        self.on_generation(generation, serial, "text", answer)
+                    elif event.kind == "completed":
+                        completed = True
+                if not completed:
+                    raise RuntimeError("Поток LLM оборвался до завершения ответа")
+                if not answer:
+                    raise RuntimeError("LLM не вернула текст ответа")
             with self._lock:
-                if not self.is_current(generation):
+                if token.event.is_set() or not self.answer_is_current(generation, serial):
                     return
                 self.history.add_exchange(question, answer)
                 saved = self._save(settings, "suggestions.txt", answer)
                 self.on_answer(generation, answer)
-                self.on_status(generation, "Ответ получен" if saved else
-                               "Ответ получен; не удалось сохранить историю")
+                if self.on_generation is not None:
+                    self.on_generation(generation, serial, "completed", answer)
+                if self.on_generation is None:
+                    self.on_status(generation, "Ответ получен" if saved else
+                                   "Ответ получен; не удалось сохранить историю")
+        except GenerationCancelled:
+            pass
         except Exception as exc:
-            if self.is_current(generation):
+            if self.answer_is_current(generation, serial) and not token.event.is_set():
                 # Only provider-generated safe errors are shown to the user.
                 text = str(exc) if isinstance(exc, RuntimeError) else "Не удалось получить ответ LLM"
-                self.on_status(generation, f"Ошибка: {text}")
+                if self.on_generation is None:
+                    self.on_status(generation, f"Ошибка: {text}")
+                if self.on_generation is not None:
+                    self.on_generation(generation, serial, "error", text)
         finally:
             with self._lock:
-                if self._answer_pending == generation:
+                if self._answer_pending == generation and self.answer_serial == serial:
                     self._answer_pending = None
+                    self._answer_token = None
 
     def _save(self, settings, filename, text):
         try:
@@ -182,6 +238,7 @@ class SessionController:
 
     def clear(self):
         with self._lock:
+            self.cancel_answer(notify=False)
             self.generation += 1
             self._live_stop.set()
             self._preview = ""
@@ -192,11 +249,13 @@ class SessionController:
 
     def close(self):
         with self._lock:
+            self.cancel_answer(notify=False)
             self._closed = True
             self.generation += 1
             self.stop_event.set()
             self._live_stop.set()
             self.on_status = self.on_transcript = self.on_answer = lambda *args: None
+            self.on_generation = None
         self.audio.close()
 
     def wait_for_idle(self, timeout=5):

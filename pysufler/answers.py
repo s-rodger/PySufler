@@ -32,3 +32,9 @@ class AnswerService:
                 if revision == self._revision:
                     self._provider, self._identity = provider, identity
         return provider.complete(question, history)
+
+    def generate(self, settings, question, history=(), *, token):
+        # A request owns an immutable provider snapshot. Cancellation also covers
+        # initial connection/header wait, so do not precede it with a sync GET.
+        provider = self.registry.create(settings)
+        yield from provider.generate(question, history, token=token)

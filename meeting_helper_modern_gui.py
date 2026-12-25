@@ -42,6 +42,10 @@ from config_manager import (
 from pysufler.audio import AudioCapture
 from pysufler.providers import ProviderRegistry
 from pysufler.session import SessionController
+from pysufler.profiles import ProfileStore, PROVIDER_TYPES, save_global_settings
+from pysufler.profile_ui import ProfileSettingsMixin, ProfileMainMixin, ProfileEvents
+from pysufler.capabilities import CapabilityChecker
+from pysufler.streaming import CancellationToken
 
 from meeting_helper import (
     build_llm_request,
@@ -104,6 +108,7 @@ class _Bridge(QObject):
     status_event = Signal(int, str)
     transcript_event = Signal(int, str, bool)
     answer_event = Signal(int, str)
+    generation_event = Signal(int, int, str, str)
 
 
 def _signal_sender(bridge, name):
@@ -899,10 +904,10 @@ class NeonTextEdit(QTextEdit):
 # ── Main Window ───────────────────────────────────────────────────────────────
 
 
-class SettingsDialog(QDialog):
+class SettingsDialog(ProfileSettingsMixin, QDialog):
     FIELD_HEIGHT = 38
 
-    def __init__(self, settings: dict, parent=None):
+    def __init__(self, settings: dict, parent=None, profile_store=None):
         super().__init__(parent)
         self.setWindowTitle("Настройки PySufler")
         self.setWindowIcon(QIcon(str(ICON_PATH)) if ICON_PATH.exists() else QIcon())
@@ -911,6 +916,7 @@ class SettingsDialog(QDialog):
         self.settings_result = None
         self._initial_settings = normalize_settings(settings)
         self._initial_api_key = self._initial_settings.get("openai_api_key", "")
+        self.init_profiles(settings, profile_store)
         self._build_ui(dict(self._initial_settings))
         available = QApplication.primaryScreen().availableGeometry()
         self.setMinimumSize(760, 420)
@@ -1094,7 +1100,7 @@ class SettingsDialog(QDialog):
         self.stack.setObjectName("settingsStack")
         body_layout.addWidget(self.stack, 1)
 
-        self.llm_api_type = self._combo(["openwebui", "openai", "ollama", "ollama_generate"], settings["llm_api_type"], 220)
+        self.llm_api_type = self._combo(list(PROVIDER_TYPES), settings["llm_api_type"], 220)
         self.llm_url = self._line(settings["llm_url"])
         self.llm_model = self._combo([settings["llm_model"]], settings["llm_model"], 230, editable=False)
         self.llm_model.setMaximumWidth(270)
@@ -1108,6 +1114,7 @@ class SettingsDialog(QDialog):
         self.temperature = self._double_spin(0.0, 2.0, float(settings.get("temperature", 0.2)), 0.1)
         self.max_tokens = self._spin(1, 8192, int(settings.get("max_tokens", 300)))
         self.llm_timeout = self._spin(5, 1200, int(settings["llm_timeout"]))
+        self.connect_timeout = self._spin(1, 120, int(settings.get("connect_timeout", 10)))
 
         refresh_btn = self._button("Обновить список", "secondary")
         refresh_btn.clicked.connect(self.refresh_models)
@@ -1136,9 +1143,10 @@ class SettingsDialog(QDialog):
         self._add_page("general", "Основные", overview)
 
         llm_page = self._section_page("Модель и LLM", "Endpoint, модель и параметры генерации ответа.")
+        self.build_profile_controls(llm_page, settings)
         llm_page.addWidget(self._group("Подключение", [
-            self._setting_row("Тип API", "Формат локального LLM endpoint.", self.llm_api_type),
-            self._setting_row("Адрес LLM", "OpenWebUI, OpenAI-compatible или Ollama endpoint.", self.llm_url),
+            self._setting_row("Тип API", "Формат API выбранного профиля.", self.llm_api_type),
+            self._setting_row("Базовый URL", "Адрес сервера или полный chat endpoint; ключ вводится отдельно.", self.llm_url),
             self._setting_row("Модель", "Текущая целевая модель сохраняется при обновлении списка.", model_row),
             self._setting_row("API-ключ", "Хранится через Windows DPAPI и никогда не отображается повторно.", self.api_key),
             self._setting_row("OpenWebUI chat_id", "Необязательно. Оставьте пустым для обычных запросов; иначе нужен ID существующего чата.", self.chat_id),
@@ -1152,6 +1160,7 @@ class SettingsDialog(QDialog):
         generation_row.addStretch(1)
         llm_page.addWidget(self._group("Генерация", [
             self._setting_row("Параметры", "Температура, лимит ответа и timeout запроса.", generation_row),
+            self._setting_row("Подключение, сек", "Таймаут установления соединения. Основной timeout ограничивает ожидание данных.", self.connect_timeout),
         ]))
         llm_page.addWidget(self._info_card("Передача данных", "В LLM отправляются текущий текст и до пяти предыдущих пар вопрос–ответ. Для адресов вне этого компьютера используйте HTTPS."))
         llm_page.addWidget(self.model_status)
@@ -1237,7 +1246,13 @@ class SettingsDialog(QDialog):
         advanced_page.addStretch(1)
         self._add_page("advanced", "Дополнительно", advanced_page)
 
-        diagnostics_page = self._section_page("Диагностика", "Проверка доступности LLM, моделей и Whisper endpoint.")
+        diagnostics_page = self._section_page("Диагностика", "Проверка AI-профиля, генерации, streaming и tools.")
+        self.connection_summary = QLabel("Подключение ещё не проверено")
+        self.connection_summary.setObjectName("settingsInlineStatus")
+        self.connection_summary.setWordWrap(True)
+        diagnostics_page.addWidget(self.connection_summary)
+        self.target_model_badge = self._pill(settings["llm_model"])
+        self.llm_model.currentTextChanged.connect(self._update_target_model)
         diag_btn = self._button("Проверить подключение", "primary")
         diag_btn.clicked.connect(self.check_connection)
         diag_actions = QHBoxLayout()
@@ -1246,8 +1261,8 @@ class SettingsDialog(QDialog):
         diag_actions.addWidget(diag_btn)
         diag_actions.addStretch(1)
         diagnostics_page.addWidget(self._group("Проверки", [
-            self._setting_row("Сервисы", "LLM endpoint, список моделей и Whisper endpoint.", diag_actions),
-            self._setting_row("Целевая модель", "Используется qwen3.5:9b. Старые значения по умолчанию не применяются.", self._pill(settings["llm_model"])),
+            self._setting_row("AI API", "Список моделей, обычный ответ, streaming и тестовая функция.", diag_actions),
+            self._setting_row("Целевая модель", "Модель выбранного профиля.", self.target_model_badge),
         ]))
         diagnostics_page.addStretch(1)
         self._add_page("diagnostics", "Диагностика", diagnostics_page)
@@ -1940,15 +1955,20 @@ class SettingsDialog(QDialog):
 
     def _collect(self) -> dict:
         api_key = self.api_key.text().strip()
-        if not api_key and self._initial_api_key:
+        if self.clear_api_key.isChecked():
+            api_key = ""
+        elif not api_key and self._initial_api_key:
             api_key = self._initial_api_key
-        return normalize_settings({
+        result = normalize_settings({
             **self._initial_settings,
             "whisper_url": self.whisper_url.text().strip(),
             "llm_url": self.llm_url.text().strip(),
             "llm_api_type": self.llm_api_type.currentText().strip().lower(),
             "llm_model": self.llm_model.currentText().strip(),
             "openai_api_key": api_key,
+            "stream_answers": self.stream_answers.isChecked(),
+            "ollama_think": self.ollama_think.isChecked(),
+            "connection_scope": "work" if self.profile_scope.currentText() == "Рабочий" else "personal",
             "openwebui_chat_id": self.chat_id.text().strip(),
             "hotkey": self.hotkey.text().strip() or "ctrl+alt+a",
             "chunk_seconds": self.chunk_seconds.value(),
@@ -1958,6 +1978,7 @@ class SettingsDialog(QDialog):
             "prompt_mode": self.prompt_mode.currentText().strip().lower(),
             "last_lines": self.last_lines.value(),
             "llm_timeout": self.llm_timeout.value(),
+            "connect_timeout": self.connect_timeout.value(),
             "temperature": self.temperature.value(),
             "max_tokens": self.max_tokens.value(),
             "system_audio_enabled": self.system_audio_enabled.isChecked(),
@@ -1969,6 +1990,9 @@ class SettingsDialog(QDialog):
             "save_history": self.save_history.isChecked(),
             "diagnostic_mode": self.diagnostic_mode.isChecked(),
         })
+        # An explicit profile selection must not be rewritten by legacy migration.
+        result["llm_model"] = self.llm_model.currentText().strip()
+        return result
 
     def _delete_local_history(self):
         confirmed = self.show_result_dialog(
@@ -1987,33 +2011,15 @@ class SettingsDialog(QDialog):
         )
 
     def restore_defaults(self):
-        self.settings_result = normalize_settings(DEFAULT_SETTINGS)
-        save_config(self.settings_result)
-        self.show_result_dialog("PySufler", [("ok", "Настройки сброшены к безопасным значениям по умолчанию.")], "ok")
-        self.accept()
+        self.temperature.setValue(0.2)
+        self.max_tokens.setValue(300)
+        self.llm_timeout.setValue(90)
+        self.save_history.setChecked(False)
+        self.diagnostic_mode.setChecked(False)
+        self._set_model_status("Параметры сброшены. Профили и ключи сохранены.", "info")
 
     def refresh_models(self):
-        current = self.llm_model.currentText().strip()
-        self._set_model_status("Обновляю список моделей...", "info")
-        try:
-            models = self._request_models()
-        except Exception as exc:
-            self._set_model_status(f"Не удалось получить модели: {exc}", "error")
-            return
-        self.llm_model.clear()
-        if current and current not in models:
-            self.llm_model.addItem(current)
-        for model in models:
-            self.llm_model.addItem(model)
-        if current:
-            self.llm_model.setCurrentText(current)
-            if current not in models:
-                self._set_model_status("Список обновлён. Текущая модель сохранена, но её нет в ответе API.", "warn")
-            else:
-                self._set_model_status(f"Список обновлён. Моделей найдено: {len(models)}", "ok")
-        else:
-            self._set_model_status(f"Список обновлён. Моделей найдено: {len(models)}", "ok")
-        self._refresh_combo_metrics()
+        self._start_profile_job("models")
 
     def _set_model_status(self, text: str, level="info"):
         if not hasattr(self, "model_status"):
@@ -2021,6 +2027,18 @@ class SettingsDialog(QDialog):
         colors = {"ok": "#5eead4", "warn": "#fbbf24", "error": "#fca5a5", "info": "#93c5fd"}
         self.model_status.setText(text)
         self.model_status.setStyleSheet(f"color: {colors.get(level, '#93c5fd')}; background: transparent;")
+        if hasattr(self, "connection_summary"):
+            self.connection_summary.setText(text)
+            self.connection_summary.setStyleSheet(f"color: {colors.get(level, '#93c5fd')}; background: transparent;")
+
+    def _update_target_model(self, text):
+        if not text:
+            return
+        metrics = QFontMetrics(self.target_model_badge.font())
+        width = max(96, min(metrics.horizontalAdvance(text) + 36, 260))
+        self.target_model_badge.setFixedWidth(width)
+        self.target_model_badge.setText(metrics.elidedText(text, Qt.ElideMiddle, width - 28))
+        self.target_model_badge.setToolTip(text)
 
     def _request_models(self):
         models = ProviderRegistry().create(self._collect()).list_models()
@@ -2029,45 +2047,16 @@ class SettingsDialog(QDialog):
                 and (item.get("id") or item.get("name") or item.get("model"))]
 
     def check_connection(self):
-        lines = []
-        target_model = self.llm_model.currentText().strip() or "qwen3.5:9b"
-        try:
-            models = self._request_models()
-            lines.append(("ok", f"LLM — доступен, моделей найдено: {len(models)}"))
-            if target_model in models:
-                lines.append(("ok", f"Модель {target_model} — найдена"))
-            else:
-                lines.append(("warn", f"Модель {target_model} — не найдена в списке API, текущее значение сохранено"))
-        except Exception as exc:
-            lines.append(("error", f"LLM — ошибка: {exc}"))
-            lines.append(("warn", f"Модель {target_model} — не проверена"))
-        try:
-            response = requests.get(self.whisper_url.text().strip(), timeout=5)
-            status = "ok" if response.status_code < 500 else "warn"
-            lines.append((status, f"Whisper — endpoint HTTP {response.status_code}"))
-        except Exception as exc:
-            lines.append(("error", f"Whisper — ошибка: {exc}"))
-        try:
-            if self.system_audio_enabled.isChecked():
-                device = get_system_audio_device(self._collect())
-                name = device.get("name", "WASAPI loopback") if isinstance(device, dict) else str(device)
-                lines.append(("ok", f"Системный звук — доступен: {name}"))
-            else:
-                lines.append(("warn", "Системный звук — выключен в настройках"))
-        except Exception as exc:
-            lines.append(("error", f"Системный звук — ошибка: {exc}"))
-        level = "error" if any(item[0] == "error" for item in lines) else "ok"
-        self.show_result_dialog("Проверка подключения", lines, level)
+        self._start_profile_job("check")
 
     def accept(self):
-        if self.settings_result is None:
-            self.settings_result = self._collect()
-            try:
-                save_config(self.settings_result)
-            except OSError:
-                self.settings_result = None
-                self.show_result_dialog("Не удалось сохранить настройки", [("error", "Проверьте доступ к локальной папке и Windows DPAPI. Старые настройки сохранены.")], "error")
-                return
+        try:
+            self.save_profile_settings()
+        except (OSError, ValueError, RuntimeError):
+            self.settings_result = None
+            self._set_model_status("Не удалось сохранить профили. Проверьте адрес, доступ к папке и DPAPI.", "error")
+            return
+        self._cancel_profile_job()
         super().accept()
 
 
@@ -2081,7 +2070,7 @@ class MainScrollArea(QScrollArea):
             ))
 
 
-class ModernMeetingHelperGui(QWidget):
+class ModernMeetingHelperGui(ProfileMainMixin, QWidget):
     def __init__(self):
         super().__init__()
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
@@ -2100,13 +2089,20 @@ class ModernMeetingHelperGui(QWidget):
         self.setMinimumSize(680, 480)
 
         self.settings = load_settings()
+        self.profile_store = ProfileStore().load(self.settings, persist_migration=True)
+        self.settings = self.profile_store.runtime_settings(self.settings)
+        self._main_check_serial = 0
+        self._main_check_token = None
+        self.profile_events = ProfileEvents(self)
+        self.profile_events.result.connect(self._main_profile_result)
 
         self.bridge = _Bridge(self)
         self.session = SessionController(
             self.settings,
             on_status=_signal_sender(self.bridge, "status_event"),
             on_transcript=_signal_sender(self.bridge, "transcript_event"),
-            on_answer=_signal_sender(self.bridge, "answer_event"),
+            on_answer=lambda *args: None,
+            on_generation=_signal_sender(self.bridge, "generation_event"),
             diagnostic=log_whisper_diagnostic,
         )
         self.audio = self.session.audio
@@ -2163,6 +2159,7 @@ class ModernMeetingHelperGui(QWidget):
         self.bridge.status_event.connect(self._receive_status)
         self.bridge.transcript_event.connect(self._receive_transcript)
         self.bridge.answer_event.connect(self._receive_answer)
+        self.bridge.generation_event.connect(self._receive_generation)
 
     # ── Build UI ──────────────────────────────────────────────────────────────
 
@@ -2197,6 +2194,7 @@ class ModernMeetingHelperGui(QWidget):
         vbox.setSpacing(8)
 
         self._build_header(vbox)
+        self._build_profile_bar(vbox)
         self._build_controls(vbox)
         self._build_question_card(vbox)
         self._build_waveform(vbox)
@@ -2291,6 +2289,33 @@ class ModernMeetingHelperGui(QWidget):
         toggle_col.addWidget(self._label("микрофон + звук системы", 10, color=MUTED))
         vbox.addLayout(row)
         vbox.addLayout(toggle_col)
+
+    def _build_profile_bar(self, vbox):
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        style = "QComboBox { color: #e5e7eb; background: #101b2e; border: 0; border-radius: 10px; padding: 7px 24px 7px 9px; } QComboBox::drop-down { border: 0; width: 0; }"
+        self.profile_combo = SoftComboBox()
+        self.model_combo = SoftComboBox()
+        for combo in (self.profile_combo, self.model_combo):
+            combo.setMinimumWidth(100)
+            combo.setMaximumWidth(240)
+            combo.setStyleSheet(style)
+            combo.setMinimumHeight(36)
+            row.addWidget(combo, 1)
+        self.profile_combo.setAccessibleName("Активный профиль")
+        self.model_combo.setAccessibleName("Активная модель")
+        self.connection_label = self._label("AI: не проверено", 10, color=MUTED)
+        self.connection_label.setWordWrap(True)
+        row.addWidget(self.connection_label, 1)
+        self.stop_ai_btn = NeonButton("Стоп AI", RED, RED_DIM)
+        self.stop_ai_btn.set_size(96, 36)
+        self.stop_ai_btn.setEnabled(False)
+        self.stop_ai_btn.clicked.connect(self.session.cancel_answer)
+        row.addWidget(self.stop_ai_btn)
+        vbox.addLayout(row)
+        self._refresh_profile_bar()
+        self.profile_combo.currentIndexChanged.connect(self._choose_profile)
+        self.model_combo.activated.connect(self._choose_model)
 
     def _build_config_bar(self, vbox):
         label = self._label(f"Модель: {self.settings['llm_model']}", 11,
@@ -2562,8 +2587,10 @@ class ModernMeetingHelperGui(QWidget):
 
     def _on_toggle(self, v: bool):
         self.settings["system_audio_enabled"] = v
-        save_config(self.settings)
+        save_global_settings(self.settings)
         self.session.configure(self.settings)
+        self._generation_controls(False)
+        self.connection_label.setText("AI: нет запроса")
         self._refresh_mode_label()
 
     def _refresh_mode_label(self):
@@ -2583,16 +2610,21 @@ class ModernMeetingHelperGui(QWidget):
         if self.is_recording:
             self.set_status("Остановите запись перед изменением настроек")
             return
-        dialog = SettingsDialog(self.settings, self)
+        dialog = SettingsDialog(self.settings, self, profile_store=self.profile_store)
         if dialog.exec() != QDialog.Accepted:
             return
         self.settings = dialog.settings_result
+        if isinstance(getattr(dialog, "profile_store", None), ProfileStore):
+            self.profile_store = dialog.profile_store
+        self._cancel_main_check()
         if self.session.configure(self.settings):
             # Do not submit a previous connection's visible text to a new one.
             self.question_box.clear()
             self.answer_box.clear()
         self.toggle.setChecked(bool(self.settings["system_audio_enabled"]))
         self._refresh_mode_label()
+        self._refresh_profile_bar()
+        self._generation_controls(False)
         self.set_status("Настройки сохранены")
 
     # ── Recording ─────────────────────────────────────────────────────────────
@@ -2610,6 +2642,8 @@ class ModernMeetingHelperGui(QWidget):
         except Exception:
             self.set_error("не удалось начать запись; проверьте аудиоустройства")
             return
+        self._generation_controls(False)
+        self.connection_label.setText("AI: нет запроса")
         self.toggle.setEnabled(False)
         self.recording_started_at = time.time()
         self.listen_btn.configure(text="Стоп", fg_color=QColor(74, 20, 40), border_color=RED)
@@ -2685,69 +2719,8 @@ class ModernMeetingHelperGui(QWidget):
         return self.session.answers.registry.create(self.settings).check_ready()
 
     def run_diagnostics(self):
-        self.set_status("Проверяю подключение...")
-        threading.Thread(target=self._diagnostics_worker, daemon=True).start()
+        self._start_main_check()
 
-    def _diagnostics_worker(self):
-        lines = []
-        try:
-            lines.append(f"LLM URL: {self.settings['llm_url']}")
-            lines.append(f"LLM MODEL: {self.settings['llm_model']}")
-            models = self._check_llm_ready()
-            lines.append(f"LLM models: OK, найдено {len(models)}")
-
-            payload = build_llm_request(self.settings, "Ответь одним словом: тест")
-            response = requests.post(
-                self.settings["llm_url"],
-                json=payload,
-                headers=self._auth_headers(),
-                timeout=min(90, self.settings["llm_timeout"]),
-            )
-            response.raise_for_status()
-            actual_model = response.json().get("model", "")
-            lines.append(f"LLM chat: OK, model={actual_model}")
-
-            whisper_response = requests.get(self.settings["whisper_url"], timeout=10)
-            lines.append(
-                f"Whisper endpoint: HTTP {whisper_response.status_code} "
-                "(405 для GET допустим)"
-            )
-
-            sd.query_devices(self.settings["input_device"], "input")
-            lines.append("Микрофон: OK")
-
-            if pyaudio is None:
-                lines.append("System audio: pyaudiowpatch не установлен")
-            else:
-                pa = pyaudio.PyAudio()
-                try:
-                    device_index = get_system_audio_device(self.settings)
-                    info = pa.get_device_info_by_index(device_index)
-                    if not info.get("isLoopbackDevice"):
-                        info = pa.get_wasapi_loopback_analogue_by_index(device_index)
-                    lines.append(f"System audio: OK, {info.get('name')}")
-                finally:
-                    pa.terminate()
-                try:
-                    sample = record_system_audio_loopback(self.settings, 1.0, SAMPLE_RATE)
-                    peak = int(np.max(np.abs(sample))) if sample is not None and sample.size else 0
-                    rms = (
-                        float(np.sqrt(np.mean(sample.astype(np.float32) ** 2)))
-                        if sample is not None and sample.size else 0.0
-                    )
-                    if peak > 120:
-                        lines.append(f"System audio capture: запись идёт, peak={peak}, rms={rms:.1f}")
-                    else:
-                        lines.append(f"System audio capture: тишина/нет данных, peak={peak}, rms={rms:.1f}")
-                except Exception as exc:
-                    lines.append(f"System audio capture: ошибка захвата: {exc}")
-
-            self.bridge.set_answer_sig.emit("\n".join(lines))
-            self.bridge.set_status_sig.emit("Диагностика завершена")
-        except Exception as exc:
-            lines.append(f"Ошибка: {exc}")
-            self.bridge.set_answer_sig.emit("\n".join(lines))
-            self.bridge.set_status_sig.emit(f"Ошибка: {str(exc)[:90]}")
 
     def request_answer(self):
         self.session.request_answer(self.question_box.toPlainText())
@@ -2761,12 +2734,15 @@ class ModernMeetingHelperGui(QWidget):
 
     def clear_fields(self):
         self.session.clear()
+        self._generation_controls(False)
+        self.connection_label.setText("AI: нет запроса")
         self.question_box.clear()
         self.answer_box.clear()
         self._refresh_mode_label()
         self.set_status("Готов")
 
     def on_close(self):
+        self._cancel_main_check()
         for timer in self.findChildren(QTimer):
             timer.stop()
         try:

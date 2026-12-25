@@ -6,11 +6,36 @@ from urllib.parse import urlsplit, urlunsplit
 import requests
 
 from meeting_helper import build_llm_request, parse_llm_response
+from .streaming import CancellationToken, GenerationEvent, http_events, parse_tool_calls
+
+
+def completion_url(api_type, url):
+    parts = urlsplit(url.strip())
+    if parts.scheme not in ("http", "https") or not parts.netloc or parts.username or parts.password:
+        raise RuntimeError("Укажите HTTP/HTTPS адрес сервера без ключа в URL")
+    if parts.query or parts.fragment:
+        raise RuntimeError("Адрес API не должен содержать query или fragment")
+    path = parts.path.rstrip("/")
+    if api_type == "openwebui":
+        suffix = "/chat/completions" if path.endswith("/api") else "/api/chat/completions"
+    elif api_type in ("ollama", "ollama_generate"):
+        suffix = "/api/chat" if api_type == "ollama" else "/api/generate"
+        if path.endswith("/api"):
+            suffix = suffix[4:]
+    else:
+        if path.endswith("/chat/completions"):
+            suffix = ""
+        else:
+            suffix = "/chat/completions" if path.endswith("/v1") else "/v1/chat/completions"
+    if suffix and not path.endswith(suffix):
+        path += suffix
+    return urlunsplit((parts.scheme, parts.netloc, path, "", ""))
 
 
 @dataclass(frozen=True)
 class ProviderCapabilities:
-    # Stage 1 transports return complete answers; do not advertise untested tools.
+    # Untested models start unverified. CapabilityChecker records actual results
+    # per profile/model rather than inferring them from an API brand name.
     streaming: bool = False
     tools: bool = False
 
@@ -19,6 +44,7 @@ def connection_identity(settings):
     """In-memory identity; never log this tuple (it includes a credential)."""
     return tuple(settings.get(key, default) for key, default in (
         ("connection_scope", "personal"), ("llm_api_type", "openwebui"),
+        ("active_profile_id", "legacy"),
         ("llm_url", ""), ("llm_model", ""), ("openai_api_key", ""),
         ("openwebui_chat_id", ""), ("whisper_url", ""),
     ))
@@ -29,7 +55,14 @@ class ChatProvider:
 
     def __init__(self, settings, transport=requests):
         self.settings = dict(settings)
+        self.settings["llm_url"] = completion_url(settings["llm_api_type"], settings["llm_url"])
         self.transport = transport
+
+    def wire_settings(self):
+        result = dict(self.settings)
+        if result["llm_api_type"] in ("corporate", "rustingstrata"):
+            result["llm_api_type"] = "openai"
+        return result
 
     def headers(self):
         key = self.settings.get("openai_api_key", "")
@@ -65,7 +98,8 @@ class ChatProvider:
 
     def list_models(self):
         try:
-            response = self.transport.get(self.models_url(), headers=self.headers(), timeout=10)
+            response = self.transport.get(self.models_url(), headers=self.headers(), timeout=(
+                self.settings.get("connect_timeout", 10), min(30, self.settings["llm_timeout"])))
             data = self._checked(response).json()
             models = data.get("models", []) if self.settings["llm_api_type"] in (
                 "ollama", "ollama_generate"
@@ -87,7 +121,7 @@ class ChatProvider:
         return models
 
     def complete(self, question, history=()):
-        payload = build_llm_request(self.settings, question, list(history))
+        payload = build_llm_request(self.wire_settings(), question, list(history))
         if payload is None:
             raise RuntimeError("Некорректный тип API LLM")
         try:
@@ -99,13 +133,77 @@ class ChatProvider:
         except requests.RequestException as exc:
             raise RuntimeError("Ошибка подключения к LLM. Проверьте доступность сервиса.") from exc
         try:
-            answer = parse_llm_response(self.settings, response)
+            answer = parse_llm_response(self.wire_settings(), response)
             if not isinstance(answer, str) or not answer.strip():
                 raise ValueError("empty answer")
             return answer
         except (ValueError, KeyError, IndexError, TypeError) as exc:
             # Server bodies may contain private input; never include them in errors.
             raise RuntimeError("LLM вернула пустой или некорректный ответ") from exc
+
+    def generate(self, question, history=(), *, token=None, stream=None, tools=()):
+        token = token or CancellationToken()
+        stream = self.settings.get("stream_answers", True) if stream is None else stream
+        payload = build_llm_request(self.wire_settings(), question, list(history))
+        payload["stream"] = bool(stream)
+        if self.settings["llm_api_type"] == "ollama":
+            payload["think"] = bool(self.settings.get("ollama_think", False))
+        if tools:
+            if self.settings["llm_api_type"] == "ollama_generate":
+                raise RuntimeError("Tool calling недоступен для Ollama generate")
+            payload["tools"] = list(tools)
+        native = self.settings["llm_api_type"] in ("ollama", "ollama_generate")
+        finished = False
+        accumulated_tools = {}
+        any_content = False
+        for item in http_events(self.settings["llm_url"], self.headers(), payload, native,
+                                self.settings["llm_timeout"], token, self.settings.get("connect_timeout", 10)):
+            token.check()
+            if item.get("error"):
+                raise RuntimeError("Сервер LLM сообщил об ошибке генерации")
+            if item.get("_done"):
+                finished = True
+                continue
+            if native:
+                message = item.get("message", {})
+                text = item.get("response", "") if self.settings["llm_api_type"] == "ollama_generate" else message.get("content", "")
+                calls = message.get("tool_calls", [])
+                finished = finished or bool(item.get("done")) or not stream
+            else:
+                choices = item.get("choices", [])
+                if not choices:
+                    continue
+                choice = choices[0]
+                message = choice.get("delta", {}) if stream else choice.get("message", {})
+                text, calls = message.get("content") or "", message.get("tool_calls", [])
+                finished = finished or bool(choice.get("finish_reason")) or not stream
+            if text:
+                any_content = True
+                yield GenerationEvent("text", text)
+            for index, call in enumerate(calls):
+                key = call.get("index", index)
+                target = accumulated_tools.setdefault(key, {"id": "", "function": {"name": "", "arguments": ""}})
+                target["id"] = target["id"] or call.get("id", "")
+                function = call.get("function", {})
+                if native:
+                    target["function"]["name"] = function.get("name") or target["function"]["name"]
+                else:
+                    target["function"]["name"] += function.get("name", "")
+                arguments = function.get("arguments")
+                if isinstance(arguments, dict):
+                    target["function"]["arguments"] = arguments
+                elif isinstance(arguments, str) and isinstance(target["function"]["arguments"], str):
+                    target["function"]["arguments"] += arguments
+        token.check()
+        if not finished:
+            raise RuntimeError("Поток LLM оборвался до завершения ответа")
+        try:
+            calls = parse_tool_calls(list(accumulated_tools.values()))
+        except (ValueError, KeyError, TypeError) as exc:
+            raise RuntimeError("LLM вернула некорректный вызов инструмента") from exc
+        if not any_content and not calls:
+            raise RuntimeError("LLM вернула пустой ответ")
+        yield GenerationEvent("completed", tools=calls)
 
 
 class ProviderRegistry:
@@ -114,7 +212,7 @@ class ProviderRegistry:
     def __init__(self, transport=requests):
         self.transport = transport
         self._factories = {name: ChatProvider for name in (
-            "openai", "openwebui", "ollama", "ollama_generate",
+            "openai", "openwebui", "ollama", "ollama_generate", "corporate", "rustingstrata",
         )}
 
     def register(self, api_type, factory):
