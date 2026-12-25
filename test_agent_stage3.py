@@ -2,8 +2,10 @@
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 
 from pysufler.agent import AgentRuntime, tool_alias, validate_arguments
+from pysufler.agent_answers import AgentAnswerService
 from pysufler.streaming import CancellationToken, GenerationCancelled, GenerationEvent, ToolCall
 
 
@@ -13,10 +15,12 @@ TOOL = {"connection_id": "local", "connection": "Synthetic", "name": "search.rea
 
 
 class Provider:
-    def __init__(self, rounds): self.rounds, self.messages = iter(rounds), []
+    def __init__(self, rounds): self.rounds, self.messages, self.modes, self.last = iter(rounds), [], [], []
     def generate(self, question, **kwargs):
         self.messages.append(kwargs["messages"].copy())
-        yield from next(self.rounds)
+        self.modes.append((kwargs.get("stream"), bool(kwargs.get("tools"))))
+        self.last = next(self.rounds, self.last)
+        yield from self.last
 
 
 def invocation(tool=TOOL, text="test", identifier="c1"):
@@ -34,6 +38,7 @@ class AgentTests(unittest.TestCase):
         self.assertIn("Источники", "".join(e.text for e in events))
         self.assertEqual(p.messages[-1][-1]["role"], "tool")
         self.assertEqual(events[-1].kind, "completed")
+        self.assertEqual(p.modes, [(False, True), (False, True), (True, False)])
 
     def test_no_tool_needed(self):
         p = Provider([[GenerationEvent("text", "Обычный ответ"), GenerationEvent("completed")]])
@@ -125,6 +130,26 @@ class AgentTests(unittest.TestCase):
             self.run_agent(Provider([[GenerationEvent("completed", tools=calls)]]), (first, second),
                            call=call, token=token, confirm=lambda *args: True)
         self.assertEqual(called, [first["name"]])
+
+    def test_explicit_manual_context_is_used_with_auto_agent_off(self):
+        self._manual_context_case(False)
+
+    def test_manual_context_prevents_duplicate_automatic_search(self):
+        self._manual_context_case(True)
+
+    def _manual_context_case(self, enabled):
+        questions = []
+        class PlainProvider:
+            def generate(self, question, history=(), **kwargs):
+                questions.append(question)
+                yield GenerationEvent("text", "Ответ")
+                yield GenerationEvent("completed")
+        service = AgentAnswerService(SimpleNamespace(), lambda *args: None, lambda *args: False,
+                                     registry=SimpleNamespace(create=lambda _: PlainProvider()))
+        settings = {"_agent_enabled": enabled, "_agent_tools_verified": True,
+                    "_agent_context": [{"tool": "search", "text": "selected synthetic context"}]}
+        list(service.generate(settings, "question", token=CancellationToken()))
+        self.assertIn("selected synthetic context", questions[0])
 
 
 if __name__ == "__main__": unittest.main()

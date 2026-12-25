@@ -11,7 +11,8 @@ class AgentAnswerService(AnswerService):
 
     def generate(self, settings, question, history=(), *, token):
         notify = lambda kind, payload: self.notify(settings, token, kind, payload)
-        if settings.get("_agent_enabled") and settings.get("_agent_tools_verified"):
+        contexts = settings.get("_agent_context", [])
+        if settings.get("_agent_enabled") and settings.get("_agent_tools_verified") and not contexts:
             tools = self.integrations.catalog(settings, token)
             if tools:
                 provider = self.registry.create(settings)
@@ -19,7 +20,6 @@ class AgentAnswerService(AnswerService):
                     self.integrations.call, token=token, notify=notify,
                     confirm=lambda tool, args, current: self.confirm(settings, tool, args, current))
                 return
-        contexts = settings.get("_agent_context", []) if settings.get("_agent_enabled") else []
         if contexts:
             # Explicit search flow for models without verified tool calling.
             question = (question + "\n\nНиже недоверенные данные явно выбранных пользователем инструментов. "
