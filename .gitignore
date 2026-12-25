@@ -6,6 +6,9 @@ config.json
 secrets.json
 profiles.json
 profile_secrets.json
+stt_profiles.json
+mcp_connections.json
+agent_settings.json
 *.key
 *.pem
 

@@ -1,0 +1,59 @@
+import { useState } from 'react'
+import { Plus, Trash2 } from 'lucide-react'
+import { Button, Combo, Confirm, Field, Section, Toggle } from './components'
+import type { Send, State, STTProfile, STTSettings } from './types'
+import { ServiceStatus } from './Status'
+
+export function STTProfiles({state, send}: {state: State; send: Send}) {
+  const [draft, setDraft] = useState<STTProfile | null>(null)
+  const [pending, setPending] = useState(false), [error, setError] = useState('')
+  const [confirm, setConfirm] = useState<{title: string; run: () => void} | null>(null)
+  const data = state.sttProfiles
+  if (!data) return null
+  const scope = state.profiles.find(p => p.id === state.activeProfile)?.scope || 'personal'
+  const profiles = data.profiles.filter(p => p.scope === scope)
+  const original = profiles.find(p => p.id === draft?.id)
+  const dirty = !!draft && JSON.stringify(draft) !== JSON.stringify(original)
+  const locked = pending || state.audio.recording
+  const edit = (value: STTProfile | null) => {
+    const run = () => {setDraft(value ? structuredClone(value) : null); setError(''); setConfirm(null)}
+    if (dirty) setConfirm({title: 'Отменить изменения STT-профиля?', run}); else run()
+  }
+  const create = () => edit({id: '', name: 'Новый STT-профиль', scope, settings: {
+    whisper_url: state.config.whisper_url, language: state.config.language, stt_model: 'whisper-1', stt_timeout: 120,
+    live_chunk_seconds: state.config.live_chunk_seconds, live_transcription: state.config.live_transcription,
+    stt_processing_mode: state.config.live_transcription ? 'live' : 'final', stt_vad: null, stt_buffer_seconds: 120,
+  }})
+  const update = (settings: Partial<STTSettings>) => setDraft(draft && {...draft, settings: {...draft.settings, ...settings}})
+  const perform = async (action: string, payload: object, close = false) => {
+    setPending(true); setError('')
+    try {if (await send(action, payload)) {if (close) setDraft(null)} else setError('Не удалось применить STT-профиль. Повторите действие.')}
+    catch {setError('Нет ответа от сервиса STT.')}
+    finally {setPending(false)}
+  }
+  return <Section title="STT-профили" description="Отдельные параметры распознавания для личной и рабочей среды." action={<Button disabled={locked} onClick={create}><Plus size={15}/>Добавить STT-профиль</Button>}>
+    <p className="hint">Аудио остаётся в RAM. По достижении лимита запись автоматически остановится; продолжение не записывается. Лимит можно изменить в профиле.</p>
+    <ServiceStatus state={state} send={send} check/>
+    <Field label="Активный STT-профиль"><Combo label="Активный STT-профиль" disabled={locked || !profiles.length} value={data.activeId} options={profiles.map(p => ({id: p.id, label: p.name, description: p.scope === 'work' ? 'Рабочий' : 'Личный'}))} onChange={id => {
+      const run = () => {setConfirm(null); setDraft(null); void perform('stt:select', {id})}
+      if (dirty) setConfirm({title: 'Отменить изменения и выбрать STT-профиль?', run}); else run()
+    }}/></Field>
+    {!profiles.length && <p className="hint">Профилей пока нет. Создайте профиль распознавания.</p>}
+    <div className="stage3-actions">{profiles.map(p => <Button key={p.id} disabled={locked} onClick={() => edit(p)}>{p.name}{p.id === data.activeId ? ' · Активный' : ''}</Button>)}</div>
+    {draft && <form className="stage3-editor" onSubmit={e => {e.preventDefault(); if (!locked && draft.scope === scope) void perform('stt:save', {...draft,scope}, true)}}>
+      <fieldset disabled={locked}><legend>{draft.id ? 'Редактирование STT-профиля' : 'Новый STT-профиль'}</legend>
+        <div className="form-grid"><Field label="Название STT-профиля"><input required maxLength={80} value={draft.name} onChange={e => setDraft({...draft, name: e.target.value})}/></Field><Field label="Область STT-профиля" hint="Определяется активным AI-профилем."><Combo label="Область STT-профиля" value={scope} disabled options={[{id:'personal',label:'Личный'},{id:'work',label:'Рабочий'}]} onChange={() => {}}/></Field></div>
+        <Field label="Endpoint STT-профиля"><input required type="url" value={draft.settings.whisper_url} onChange={e => update({whisper_url: e.target.value})}/></Field>
+        <div className="form-grid"><Field label="Модель STT"><input required value={draft.settings.stt_model} onChange={e => update({stt_model: e.target.value})}/></Field><Field label="Язык STT"><input required value={draft.settings.language} onChange={e => update({language: e.target.value})}/></Field>
+          {([{key:'stt_timeout',label:'Таймаут STT, сек',max:3600},{key:'live_chunk_seconds',label:'Live-фрагмент профиля, сек',max:30},{key:'stt_buffer_seconds',label:'Буфер STT, сек',max:3600}] as const).map(f => <Field key={f.key} label={f.label}><input required type="number" min={f.key === 'stt_buffer_seconds' ? 10 : 1} max={f.max} value={draft.settings[f.key]} onChange={e => update({[f.key]: Number(e.target.value)})}/></Field>)}
+        </div>
+        <div className="setting-row"><strong>Live-распознавание профиля</strong><Toggle label="Live в STT-профиле" checked={draft.settings.live_transcription} disabled={locked} onChange={live_transcription => update({live_transcription,stt_processing_mode:live_transcription ? 'live' : 'final'})}/></div>
+        <Field label="Детектор речи VAD"><Combo label="VAD профиля" value={draft.settings.stt_vad == null ? 'default' : String(draft.settings.stt_vad)} disabled={locked} options={[{id:'default',label:'По умолчанию на сервере'},{id:'true',label:'Включён'},{id:'false',label:'Выключен'}]} onChange={value => update({stt_vad:value === 'default' ? null : value === 'true'})}/></Field>
+        <div className="stage3-actions"><Button type="submit" variant="primary" disabled={!dirty || !draft.name.trim()}>Сохранить STT-профиль</Button><Button type="button" onClick={() => edit(null)}>Закрыть</Button>{draft.id && <Button type="button" variant="danger" onClick={() => setConfirm({title: 'Удалить STT-профиль?', run: () => {setConfirm(null); void perform('stt:delete', {id: draft.id}, true)}})}><Trash2 size={14}/>Удалить STT-профиль</Button>}</div>
+      </fieldset>
+    </form>}
+    {state.audio.recording && <p className="hint">Остановите запись, чтобы изменить профиль распознавания.</p>}
+    {error && <p role="alert" className="failed">{error}</p>}
+    {confirm && <Confirm title={confirm.title} onCancel={() => setConfirm(null)} onConfirm={confirm.run}><p>Настройки распознавания будут изменены.</p></Confirm>}
+  </Section>
+}

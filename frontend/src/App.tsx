@@ -6,6 +6,9 @@ import { Activity, ArrowLeft, ArrowUpRight, AudioLines, Check, CheckCircle2, Che
 import type { Config, Page, Profile, Send, State } from './types'
 import { Button, Combo, Confirm, Field, IconButton, Section, Toggle } from './components'
 import { HistoryPanel } from './HistoryPanel'
+import { STTProfiles } from './STTProfiles'
+import { Integrations, AgentContext, AgentConfirmation } from './Integrations'
+import './stage3.css'
 import { useNative } from './useNative'
 import { SafeMarkdown } from './Markdown'
 import { ServiceStatus, sourceState } from './Status'
@@ -16,6 +19,7 @@ const pages: {id: Page; title: string; icon: typeof Activity; subtitle: string}[
   {id: 'assistant', title: 'Помощник', icon: MessageSquare, subtitle: 'Запись, вопрос и ответ AI'},
   {id: 'profiles', title: 'AI-профили и модели', icon: Layers3, subtitle: 'Подключения и параметры генерации'},
   {id: 'audio', title: 'STT и аудио', icon: AudioLines, subtitle: 'Источники звука и распознавание'},
+  {id: 'mcp', title: 'MCP и Agent Hub', icon: ShieldCheck, subtitle: 'Подключения, инструменты и источники Agent'},
   {id: 'history', title: 'История', icon: History, subtitle: 'Только записи выбранного профиля'},
   {id: 'settings', title: 'Настройки', icon: Settings2, subtitle: 'Оформление и приватность'},
   {id: 'diagnostics', title: 'Диагностика', icon: Activity, subtitle: 'Подключения и состояние сервисов'},
@@ -62,6 +66,7 @@ function Assistant({state,send,question,setQuestion}: {state:State;send:Send;que
   }
   return <div className={`assistant-page ${folded?'question-folded':''}`} style={{'--question-font':`${state.ui.questionFont||17}px`,'--answer-font':`${state.ui.answerFont||17}px`} as React.CSSProperties}>
     <ServiceStatus state={state} send={send}/>
+    <AgentContext state={state}/>
     {compact&&<div className="compact-sources"><span>MIC: {sourceState(state.config.mic_enabled,state.audio.micOpen,state.audio.micLevel,state.audio.recording)}</span><span>SYS: {sourceState(state.config.system_audio_enabled,state.audio.sysOpen,state.audio.sysLevel,state.audio.recording)}</span></div>}
     {state.ui.mode !== 'compact' && <div className="source-toolbar">
       <div className="source-card"><div className="source-title"><Mic size={16}/><strong>MIC</strong><small>{sourceState(state.config.mic_enabled,state.audio.micOpen,state.audio.micLevel,state.audio.recording)}</small><Meter value={state.audio.micLevel}/><Toggle label="Включить MIC" checked={state.config.mic_enabled} disabled={state.audio.recording} onChange={v=>updateSource('mic_enabled',v)}/></div><Combo label="Устройство микрофона" value={String(state.config.input_device ?? 'auto')} options={deviceOptions(false)} disabled={state.audio.recording} onChange={id=>void send('settings:save',{input_device:id==='auto'?null:Number(id)})}/></div>
@@ -121,7 +126,8 @@ function Audio({state,draft,setDraft,save,dirty,send}: ConfigPageProps & {send:S
     <div className="setting-row"><div><strong><Monitor size={16}/> Системный звук</strong><p>{state.audio.sysOpen?'WASAPI loopback открыт':'Захват выключен'}</p></div><Meter value={state.audio.sysLevel}/><Toggle label="SYS в настройках" checked={draft.system_audio_enabled} disabled={state.audio.recording} onChange={v=>update({system_audio_enabled:v})}/></div>
     <Field label="Устройство loopback"><Combo label="Аудиовыход loopback" disabled={state.audio.recording} value={String(draft.system_audio_device??'auto')} options={[{id:'auto',label:'Автоматический WASAPI loopback'},...state.devices.loopbacks.map(d=>({id:String(d.id),label:d.name}))]} onChange={id=>update({system_audio_device:id==='auto'?null:Number(id)})}/></Field>
     <p className="inline-note"><Headphones size={15}/> SYS слышит выбранное устройство вывода. Предупредите участников о записи.</p></Section>
-    <Section title="Распознавание речи" description="Whisper работает отдельно от приложения."><ServiceStatus state={state} send={send} check/><Field label="Whisper endpoint"><input value={draft.whisper_url} onChange={e=>update({whisper_url:e.target.value})}/></Field><div className="form-grid"><Field label="Язык"><input value={draft.language} placeholder="ru" onChange={e=>update({language:e.target.value})}/></Field><Field label="Live-фрагмент, сек"><input type="number" min={1} max={30} value={draft.live_chunk_seconds} onChange={e=>update({live_chunk_seconds:Number(e.target.value)})}/></Field></div><div className="setting-row"><div><strong>Live-распознавание</strong><p>Промежуточный текст во время записи; полный результат после остановки</p></div><Toggle label="Live-распознавание" checked={draft.live_transcription} onChange={v=>update({live_transcription:v})}/></div></Section>
+    <STTProfiles key={state.activeProfile} state={state} send={send}/>
+    {!state.sttProfiles&&<Section title="Распознавание речи" description="Whisper работает отдельно от приложения."><ServiceStatus state={state} send={send} check/><Field label="Whisper endpoint"><input value={draft.whisper_url} onChange={e=>update({whisper_url:e.target.value})}/></Field><div className="form-grid"><Field label="Язык"><input value={draft.language} placeholder="ru" onChange={e=>update({language:e.target.value})}/></Field><Field label="Live-фрагмент, сек"><input type="number" min={1} max={30} value={draft.live_chunk_seconds} onChange={e=>update({live_chunk_seconds:Number(e.target.value)})}/></Field></div><div className="setting-row"><div><strong>Live-распознавание</strong><p>Промежуточный текст во время записи; полный результат после остановки</p></div><Toggle label="Live-распознавание" checked={draft.live_transcription} onChange={v=>update({live_transcription:v})}/></div></Section>}
     <SaveBar dirty={dirty} disabled={state.audio.recording} save={save} reset={()=>setDraft(clone(state.config))}/></div>
 }
 interface ConfigPageProps {state:State;draft:Config;setDraft:(c:Config)=>void;dirty:boolean;save:()=>void}
@@ -168,9 +174,9 @@ export function Workspace({state,send}: {state:State;send:Send}) {
       {(page==='assistant'||compact)&&<div className="connection-bar"><Combo label="Активный AI-профиль" value={state.activeProfile} disabled={state.audio.recording} options={state.profiles.map(p=>({id:p.id,label:p.name,description:`${providerName(p.provider)} · ${p.scope==='work'?'рабочий':'личный'}`}))} onChange={id=>void send('profile:activate',{id})}/><Combo label="Активная модель" searchable value={active.settings.llm_model} disabled={state.audio.recording} options={[...new Set([active.settings.llm_model,...active.models])].filter(Boolean).map(m=>({id:m,label:m}))} onChange={model=>void send('model:select',{model})}/><Connection state={state}/><IconButton label="Проверить подключение" onClick={()=>void send('connection:probe')} disabled={state.connection.state==='busy'}><RefreshCw size={16} className={state.connection.state==='busy'?'spin':''}/></IconButton></div>}
       {state.error&&<div className="error-banner" role="alert"><XCircle size={18}/><span>{state.error.message}</span>{state.error.retry&&<Button onClick={()=>void send('error:retry')}>Повторить</Button>}<IconButton label="Скрыть ошибку" onClick={()=>void send('error:dismiss')}><X size={16}/></IconButton></div>}
       <div className={`page-content ${page==='assistant'||compact?'is-assistant':''}`} onFocusCapture={e=>{if((e.target as HTMLElement).tagName==='TEXTAREA')editing.current=true}} onBlurCapture={e=>{if((e.target as HTMLElement).tagName==='TEXTAREA')editing.current=false}}>
-        {(page==='assistant'||compact)?<Assistant state={state} send={send} question={question} setQuestion={setQuestion}/>:page==='profiles'?<Profiles state={state} send={send}/>:page==='audio'?<Audio state={state} draft={draft} setDraft={setDraft} dirty={dirty} save={()=>void save()} send={send}/>:page==='settings'?<Settings state={state} draft={draft} setDraft={setDraft} dirty={dirty} save={()=>void save()} send={send}/>:page==='history'?<HistoryPanel state={state} send={send} onOpen={()=>setPage('assistant')}/>:<Diagnostics state={state} send={send}/>}
+        {(page==='assistant'||compact)?<Assistant state={state} send={send} question={question} setQuestion={setQuestion}/>:page==='profiles'?<Profiles state={state} send={send}/>:page==='audio'?<Audio state={state} draft={draft} setDraft={setDraft} dirty={dirty} save={()=>void save()} send={send}/>:page==='settings'?<Settings state={state} draft={draft} setDraft={setDraft} dirty={dirty} save={()=>void save()} send={send}/>:page==='mcp'?<Integrations key={state.activeProfile} state={state} send={send}/>:page==='history'?<HistoryPanel state={state} send={send} onOpen={()=>setPage('assistant')}/>:<Diagnostics state={state} send={send}/>}
       </div><footer className="status-bar"><span className={`dot ${state.audio.recording?'recording':''}`}/><span>{state.audio.recording?'Идёт запись…':state.status}</span><div className="spacer"/><span className={state.audio.micOpen?'source-active':''}>MIC</span><span className={state.audio.sysOpen?'source-active':''}>SYS</span><span className="private-label"><LockKeyhole size={12}/>Локальный интерфейс</span></footer></main>
-  </div>{aboutOpen&&<AboutDialog info={state.about} onClose={()=>setAboutOpen(false)}/>}</>
+  </div><AgentConfirmation key={state.activeProfile} state={state} send={send}/>{aboutOpen&&<AboutDialog info={state.about} onClose={()=>setAboutOpen(false)}/>}</>
 }
 export default function App() {
   const {state,send,unavailable}=useNative()

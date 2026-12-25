@@ -23,6 +23,8 @@ from .providers import ProviderRegistry
 from .session import SessionController
 from .streaming import CancellationToken
 from .stt_profiles import SttProfileStore
+from .agent_bridge import AgentBridge
+from .agent_answers import AgentAnswerService
 
 GLOBAL_KEYS = {"whisper_url", "language", "input_device", "system_audio_device", "auto_system_loopback",
                "mic_enabled", "system_audio_enabled", "live_transcription", "live_chunk_seconds",
@@ -106,6 +108,9 @@ class WebBackend(QObject):
         self._record_started = None
         self._closed = False
         self._pending_answer = None
+        self.agent = AgentBridge(self)
+        if answers is None:
+            self.session.answers = AgentAnswerService(self.agent.service, self.agent.notify, self.agent.confirm)
         self.ui = {"theme": "dark", "collapsed": False, "mode": "full", "topmost": False, "split": 35,
                    "questionFont":17,"answerFont":17,"compactQuestionCollapsed":False}
         self.timer = QTimer(self)
@@ -130,7 +135,7 @@ class WebBackend(QObject):
         return result
 
     def snapshot(self):
-        return {**self.state, "about":build_info(), "sttProfiles": self._public_stt(), "profiles": self.public_profiles(), "activeProfile": self.profiles.active_id,
+        return {**self.state, "about":build_info(), "integrations": self.agent.public(), "sttProfiles": self._public_stt(), "profiles": self.public_profiles(), "activeProfile": self.profiles.active_id,
                 "config": {key: public_url(self.settings.get(key)) if key == "whisper_url" else self.settings.get(key)
                            for key in GLOBAL_KEYS}, "ui": dict(self.ui),
                 "audio": self.audio_state(), "generating": self.session.is_generating,
@@ -279,6 +284,7 @@ class WebBackend(QObject):
     def _configure(self, settings, draft=None):
         if self.session.audio.running:
             raise RuntimeError("Остановите запись перед изменением подключения или устройств")
+        self.agent.cancel()
         if draft is not None:
             draft.persist()
             self.profiles = draft
@@ -455,6 +461,8 @@ class WebBackend(QObject):
             return '{"ok":false}'
 
     def _dispatch(self, action, data):
+        if self.agent.dispatch(action, data):
+            return
         if action == "ui:ready":
             self.ready.emit()
         elif action == "ui:update":
@@ -486,6 +494,7 @@ class WebBackend(QObject):
                 raise RuntimeError("Введите вопрос или запишите речь")
             if self.session.is_generating:
                 return
+            self.agent.prepare()
             self.state["question"] = question
             self.settings.setdefault("_history_session", uuid.uuid4().hex)
             self.session.settings["_history_session"] = self.settings["_history_session"]
@@ -494,8 +503,10 @@ class WebBackend(QObject):
                 self.history.append(self.settings, "transcript.txt", question)
             self.session.request_answer(question)
         elif action == "answer:cancel":
+            self.agent.cancel()
             self.session.cancel_answer()
         elif action == "session:clear":
+            self.agent.cancel()
             self.session.clear()
             self.state.update(question="", answer="", transcript="", questionEdited=False, error=None)
             self._retry = self._pending_answer = None
@@ -508,6 +519,7 @@ class WebBackend(QObject):
                 self.session.stop_recording()
             else:
                 self._require_stt()
+                self.agent.cancel()
                 self._stt_serial += 1
                 self.settings["_history_session"] = uuid.uuid4().hex
                 self.session.start_recording(self.settings)
@@ -627,6 +639,7 @@ class WebBackend(QObject):
 
     def close(self):
         self._closed = True
+        self.agent.cancel()
         self.timer.stop()
         self._job += 1
         if self._job_token:

@@ -13,6 +13,8 @@ export interface Config {
 }
 export interface Entry { id: string; session: string; time: string; kind: 'question' | 'answer'; text: string; question?:string;model?:string;seconds?:number|string|null }
 export interface State {
+  sttProfiles?: {activeId: string; profiles: STTProfile[]}
+  integrations?: {connections: MCPConnection[]; agentEnabled: boolean; events: AgentEvent[]; sources: ToolSource[]}
   about?: {version:string;commit:string;built_at:string}
   question: string; transcript: string; answer: string; questionEdited: boolean; status: string
   error: { message: string; retry: boolean } | null
@@ -27,4 +29,21 @@ export interface State {
   ui: { theme: 'dark' | 'light' | 'system'; collapsed: boolean; mode: 'full' | 'compact'; topmost: boolean; split: number;questionFont?:number;answerFont?:number;compactQuestionCollapsed?:boolean }
 }
 export type Send = (action: string, payload?: object) => Promise<boolean>
-export type Page = 'assistant' | 'profiles' | 'audio' | 'history' | 'settings' | 'diagnostics'
+export type Page = 'assistant' | 'profiles' | 'audio' | 'mcp' | 'history' | 'settings' | 'diagnostics'
+
+export interface STTSettings {
+  whisper_url: string; stt_model: string; language: string; stt_timeout: number
+  live_chunk_seconds: number; live_transcription: boolean; stt_processing_mode?: 'live' | 'final'; stt_vad: boolean | null; stt_buffer_seconds: number
+}
+export interface STTProfile {id: string; name: string; scope: 'personal' | 'work'; settings: STTSettings}
+export interface MCPTool {name: string; description: string; inputSchema: Record<string, unknown>; enabled: boolean; readOnly: boolean}
+export interface MCPConnection {
+  id: string; name: string; kind: 'http' | 'stdio' | 'hub'; url: string; command: string; args: string[]
+  workspace: string; enabled: boolean; scope: 'personal' | 'work'; hasKey: boolean; state: string
+  tools: MCPTool[]; error?: string; workspaces?: {id: string; name: string}[]
+}
+export interface AgentEvent {
+  id?: string; stage?: string; state?: string; message?: string; requestId?: string
+  tool?: string; arguments?: Record<string, unknown>; kind?: string; connection?: string; result?: unknown; readOnly?: boolean
+}
+export interface ToolSource {id?: string; name?: string; title?: string; url?: string; tool?: string; connection?: string}

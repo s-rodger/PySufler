@@ -41,13 +41,21 @@ class Answers:
             time.sleep(.25);token.check();yield GenerationEvent('text',word)
         yield GenerationEvent('completed')
 window=WebWindow(backend_factory=lambda parent:WebBackend(parent,settings=settings,profiles=store,history=hist,answers=Answers()))
+synthetic_mcp=window.backend.agent.store.create(store.active_id,'personal','Синтетический MCP',url='http://127.0.0.1:8765/mcp')
+window.backend.agent.store.set_tools(store.active_id,'personal',synthetic_mcp,[{
+ 'name':'demo.search','description':'Поиск только по синтетическим демонстрационным данным.',
+ 'inputSchema':{'type':'object','properties':{'query':{'type':'string'}},'required':['query']},
+ 'annotations':{'readOnlyHint':True}}])
 session_identity=id(window.backend.session)
 window.resize(1240,880)
 window.show()
-out=Path('docs/screenshots/stage2.3');out.mkdir(parents=True,exist_ok=True)
+out=Path('docs/screenshots/stage3');out.mkdir(parents=True,exist_ok=True)
 steps=[]
 checks={'app_id':get_app_id()==APP_ID}
 def js(code):window.page.runJavaScript(code)
+
+def nav(label):
+    js("[...document.querySelectorAll('nav button')].find(b=>b.textContent.trim()==="+json.dumps(label)+").click()")
 def capture(name):
     window.grab().save(str(out/(name+'.png')))
     window.page.runJavaScript("document.documentElement.scrollWidth <= innerWidth",lambda value:checks.update({name+'-width':value}))
@@ -63,8 +71,10 @@ def audio_pipeline():
     # Deterministic STT pipeline check; real device checks are reported separately.
     import numpy as np
     audio=window.backend.session.audio
-    audio.frames=[np.ones((1600,1),dtype=np.int16)*500]
-    audio.full_frames=list(audio.frames)
+    from pysufler.audio import _AudioBuffer
+    audio._mic_buffer=_AudioBuffer(10)
+    audio._mic_buffer.append(np.ones((1600,1),dtype=np.int16)*500)
+    window.backend.session._stt_stopping=False
     window.backend.session.transcription.transcribe=lambda settings, samples:'Полная синтетическая расшифровка без сокращения.'
     window.backend.session.stop_recording()
 def long_content():
@@ -90,17 +100,25 @@ steps=[
  (lambda:js("document.querySelector('[aria-label=\"Закрыть сведения о программе\"]').click()")),
  (lambda:js("document.querySelector('[role=separator]').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}))")),
  (lambda:checks.update(split_saved=window.backend.ui['split']==38)),
- (lambda:js("[...document.querySelectorAll('nav button')][1].click()")),
+ (lambda:nav('AI-профили и модели')),
  (lambda:js("document.querySelector('.profile-card').click()")),
  (lambda:capture('profiles-dark')),
- (lambda:js("[...document.querySelectorAll('nav button')][2].click()")),
+ (lambda:nav('STT и аудио')),
  (lambda:capture('audio-dark')),
- (lambda:js("[...document.querySelectorAll('nav button')][3].click()")),
+ (lambda:js("[...document.querySelectorAll('button')].find(b=>b.textContent.includes('Основной STT · Активный')).click()")),
+ (lambda:js("document.querySelector('.stage3-editor').scrollIntoView({block:'start'})")),
+ (lambda:capture('stt-profiles-dark')),
+ (lambda:nav('MCP и Agent Hub')),
+ (lambda:js("[...document.querySelectorAll('button')].find(b=>b.textContent.includes('Настроить Синтетический MCP')).click()")),
+ (lambda:capture('mcp-dark')),
+ (lambda:js("document.querySelector('.stage3-tools:last-child').scrollIntoView({block:'end'})")),
+ (lambda:capture('tools-dark')),
+ (lambda:nav('История')),
  (lambda:js("document.querySelector('.history-entry details').open=true")),
  (lambda:capture('history-dark')),
- (lambda:js("[...document.querySelectorAll('nav button')][4].click()")),
+ (lambda:nav('Настройки')),
  (lambda:capture('settings-dark')),
- (lambda:js("[...document.querySelectorAll('nav button')][5].click()")),
+ (lambda:nav('Диагностика')),
  (lambda:capture('diagnostics-dark')),
  (lambda:window.backend.dispatch('ui:update','{"theme":"light"}')),
  (lambda:js("[...document.querySelectorAll('nav button')][0].click()")),

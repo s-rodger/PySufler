@@ -141,10 +141,14 @@ class ChatProvider:
             # Server bodies may contain private input; never include them in errors.
             raise RuntimeError("LLM вернула пустой или некорректный ответ") from exc
 
-    def generate(self, question, history=(), *, token=None, stream=None, tools=()):
+    def generate(self, question, history=(), *, token=None, stream=None, tools=(), messages=None):
         token = token or CancellationToken()
         stream = self.settings.get("stream_answers", True) if stream is None else stream
         payload = build_llm_request(self.wire_settings(), question, list(history))
+        if messages is not None:
+            if self.settings["llm_api_type"] == "ollama_generate":
+                raise RuntimeError("Агентный диалог требует chat API; используйте обычный режим")
+            payload["messages"] = list(messages)
         payload["stream"] = bool(stream)
         if self.settings["llm_api_type"] == "ollama":
             payload["think"] = bool(self.settings.get("ollama_think", False))

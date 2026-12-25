@@ -161,7 +161,8 @@ class ProfileStore:
 
 def save_global_settings(runtime_settings):
     """Keep the old EXE's connection and credential; persist only global options."""
+    from .stt_profiles import STT_PROFILE_KEYS
     legacy = config.load_config()
-    excluded = PROFILE_KEYS | {"openai_api_key", "connection_scope", "active_profile_id", "profile_name"}
+    excluded = PROFILE_KEYS | STT_PROFILE_KEYS | {"openai_api_key", "connection_scope", "active_profile_id", "profile_name", "active_stt_profile_id"}
     legacy.update({key: value for key, value in runtime_settings.items() if key not in excluded})
     config.save_config(legacy)
