@@ -7,7 +7,7 @@ from urllib.parse import urlsplit, urlunsplit
 import requests
 
 from meeting_helper import build_llm_request, parse_llm_response
-from .hub_contract import CHAT_PATH, list_hub_models
+from .hub_contract import CHAT_PATH, hub_headers, list_hub_models
 from .streaming import CancellationToken, GenerationEvent, http_events, parse_tool_calls
 
 
@@ -69,6 +69,8 @@ class ChatProvider:
 
     def headers(self):
         key = self.settings.get("openai_api_key", "")
+        if self.is_hub:
+            return hub_headers(key)
         return {"Authorization": f"Bearer {key}"} if key else {}
 
     def models_url(self):

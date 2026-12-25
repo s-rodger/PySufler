@@ -24,6 +24,9 @@ export interface VoiceProfile {
 }
 export interface SpeechState {
   active: string; profiles: VoiceProfile[]; state: string; message: string; devices: {id: string; name: string}[]
+  queued?: number; synthesisSeconds?: number | null
+  sampleIds?: string[]; recordingSample?: boolean; recordingSeconds?: number
+  catalog?: {engine:string;url:string;state:'checking'|'online'|'offline'|'unsupported';voices:string[];message?:string} | null
 }
 export interface State {
   speech?: SpeechState

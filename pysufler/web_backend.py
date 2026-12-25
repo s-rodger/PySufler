@@ -7,6 +7,7 @@ import threading
 import time
 import uuid
 import weakref
+from dataclasses import asdict
 from urllib.parse import urlsplit, urlunsplit
 from pathlib import Path
 import sys
@@ -29,7 +30,8 @@ from .agent_bridge import AgentBridge
 from .agent_answers import AgentAnswerService
 from .meeting import MeetingContext
 from .echo import PlaybackEcho
-from .speech import SpeechProfiles, SpeechService, TEST_TEXT, output_devices
+from .speech import SpeechProfile, SpeechProfiles, SpeechService, TEST_TEXT, available_voices, output_devices
+from .voice_samples import MAX_SECONDS, SampleRecorder
 
 GLOBAL_KEYS = {"whisper_url", "language", "input_device", "system_audio_device", "auto_system_loopback",
                "mic_enabled", "system_audio_enabled", "live_transcription", "live_chunk_seconds",
@@ -54,6 +56,7 @@ class Events(QObject):
     transcript = Signal(int, str, bool)
     source_transcript = Signal(int, str, str, bool, object)
     speech = Signal(str, str)
+    voice_catalog = Signal(int, object)
     generation = Signal(int, int, str, str)
     task = Signal(int, str, object)
     stt_result = Signal(int, object)
@@ -97,10 +100,14 @@ class WebBackend(QObject):
         self.events.task.connect(self._task_result)
         self.events.stt_result.connect(self._stt_result)
         self.events.speech.connect(self._speech_result)
+        self.events.voice_catalog.connect(self._voice_catalog_result)
         self.speech_profiles = SpeechProfiles(self.profiles.path.parent / "tts_profiles.json")
         self.speech_echo = PlaybackEcho()
         self.speech = SpeechService(weak_emit(self.events, "speech"), self.speech_echo)
-        self._speech_state = {"state": "idle", "message": "Готово", "devices": []}
+        self.sample_recorder = SampleRecorder()
+        self._sample_second = 0
+        self._voice_catalog_serial = 0
+        self._speech_state = {"state": "idle", "message": "Готово", "devices": [], "catalog": None}
         self.session = SessionController(
             self.settings, on_status=weak_emit(self.events, "status"),
             on_transcript=weak_emit(self.events, "transcript"), on_answer=lambda *args: None,
@@ -156,7 +163,7 @@ class WebBackend(QObject):
 
     def snapshot(self):
         return {**self.state, "about":build_info(), "meeting": self._public_meeting(), "integrations": self.agent.public(), "sttProfiles": self._public_stt(), "profiles": self.public_profiles(), "activeProfile": self.profiles.active_id,
-                "speech": {**self._speech_state, **self.speech_profiles.public()},
+                "speech": self._public_speech(),
                 "config": {key: public_url(self.settings.get(key)) if key == "whisper_url" else self.settings.get(key)
                            for key in GLOBAL_KEYS}, "ui": dict(self.ui),
                 "audio": self.audio_state(), "generating": self.session.is_generating,
@@ -245,6 +252,16 @@ class WebBackend(QObject):
                 "sysLevel": audio.sys_level if active and time.monotonic() - audio.sys_signal_at < 1 else 0}
 
     def _tick(self):
+        if self.sample_recorder.active:
+            seconds = self.sample_recorder.seconds()
+            if seconds >= MAX_SECONDS:
+                try:
+                    self._finish_voice_recording()
+                except (ValueError, OSError):
+                    self._speech_result("error", "Не удалось сохранить образец. Проверьте голос и уровень записи.")
+            elif seconds != self._sample_second:
+                self._sample_second = seconds
+                self._emit({"speech": self._public_speech()})
         self._settle_meeting_preview()
         self._advance_meeting()
         if self.session.audio.running:
@@ -688,6 +705,8 @@ class WebBackend(QObject):
                 self.state["stt"]={"state":"processing","message":"Распознаю…","seconds":None}
                 self.session.stop_recording()
             else:
+                if self.sample_recorder.active:
+                    raise RuntimeError("Сначала завершите запись голосового образца.")
                 self._require_stt()
                 self.agent.cancel()
                 self._cancel_stt_probe()
@@ -810,29 +829,80 @@ class WebBackend(QObject):
         else:
             raise ValueError("unknown action")
 
+    def _public_speech(self):
+        store = self.speech_profiles
+        return {**self._speech_state, **store.public(), **self.speech.telemetry(),
+                "sampleIds": list(store.profiles[store.active].samples),
+                "recordingSample": self.sample_recorder.active, "recordingSeconds": self.sample_recorder.seconds()}
+
     def _speech_result(self, state, message):
         if not self._closed:
             self._speech_state.update(state=state, message=message)
-            self._emit({"speech": {**self._speech_state, **self.speech_profiles.public()}})
+            self._emit({"speech": self._public_speech()})
 
-    def _speak(self, text, *, answer=False):
+    def _speech_draft(self, data):
+        profile = self.speech_profiles.profiles[self.speech_profiles.active]
+        draft = data.get("profile")
+        if not isinstance(draft, dict):
+            return profile
+        identifier = draft.get("id") or uuid.uuid4().hex
+        samples = profile.samples if identifier == profile.id else ()
+        return SpeechProfiles.validate({**asdict(SpeechProfile(identifier)), **draft,
+                                        "id": identifier, "samples": samples})
+
+    def _voice_catalog(self, profile):
+        if self.settings.get("connection_scope") == "work" and profile.engine != "windows":
+            raise ValueError("Для рабочего AI-профиля доступна озвучка Windows на этом ПК.")
+        self._voice_catalog_serial += 1
+        serial = self._voice_catalog_serial
+        key = {"engine": profile.engine, "url": profile.url}
+        self._speech_state["catalog"] = {**key, "state": "checking", "voices": []}
+        done = weak_emit(self.events, "voice_catalog")
+        def retrieve():
+            try:
+                voices = available_voices(profile)
+                done(serial, {**key, "state": "online" if voices is not None else "unsupported",
+                              "voices": voices or []})
+            except ValueError as exc:
+                done(serial, {**key, "state": "offline", "voices": [], "message": str(exc)})
+        threading.Thread(target=retrieve, daemon=True).start()
+
+    def _voice_catalog_result(self, serial, data):
+        if not self._closed and serial == self._voice_catalog_serial:
+            self._speech_state["catalog"] = data
+            self._emit({"speech": self._public_speech()})
+
+    def _finish_voice_recording(self):
+        data = self.sample_recorder.finish()
+        self.speech_profiles.add_samples([data], consent=True)
+        self._speech_result("idle", "Голосовой образец сохранён.")
+
+    def _speak(self, text, *, answer=False, profile=None):
+        if self.sample_recorder.active:
+            raise ValueError("Сначала завершите запись голосового образца.")
         if answer:
             text = re.sub(r"```[\s\S]*?```", " ", text)
             text = re.sub(r"!?\[([^\]]+)\]\([^)]*\)", r"\1", text)
             text = re.split(r"\n\s*Источники:", text, maxsplit=1, flags=re.I)[0]
             text = re.sub(r"(?m)^[\s>#*|]+|[*_`]", "", text)
-        profile = self.speech_profiles.profiles[self.speech_profiles.active]
+        profile = profile or self.speech_profiles.profiles[self.speech_profiles.active]
+        if profile.engine == "xtts" and not profile.samples:
+            raise ValueError("Добавьте образец своего голоса перед синтезом XTTS.")
         self.speech.enqueue(text, profile, tuple(self.speech_profiles.sample_path(s) for s in profile.samples),
                             work=self.settings.get("connection_scope") == "work")
 
     def _dispatch_speech(self, action, data):
         store = self.speech_profiles
+        if self.sample_recorder.active and action not in ("speech:recordStop", "speech:recordCancel", "speech:stop"):
+            raise ValueError("Сначала завершите запись голосового образца.")
         if action == "speech:devices":
             try:
                 self._speech_state["devices"] = output_devices()
             except Exception:
                 self._speech_result("error", "Не удалось получить устройства вывода.")
         elif action in ("speech:select", "speech:save", "speech:delete", "speech:clearSamples"):
+            self._voice_catalog_serial += 1
+            self._speech_state["catalog"] = None
             self.speech.stop()
             if action == "speech:select":
                 store.select(data.get("id"))
@@ -851,8 +921,34 @@ class WebBackend(QObject):
             if paths:
                 self.speech.stop()
                 store.import_sample(paths, consent=True)
+        elif action == "speech:recordStart":
+            profile = store._sample_profile(data.get("consent"))
+            if self.session.audio.running:
+                raise ValueError("Остановите запись совещания, чтобы записать образец.")
+            if self._speech_state["state"] in ("synthesizing", "playing"):
+                raise ValueError("Остановите озвучивание перед записью образца.")
+            if len(profile.samples) >= 5:
+                raise ValueError("Можно добавить до пяти WAV-образцов.")
+            self.speech.stop()
+            self._sample_second = 0
+            self.sample_recorder.start(device=self.settings.get("input_device"))
+        elif action == "speech:recordStop":
+            self._finish_voice_recording()
+        elif action == "speech:recordCancel":
+            self.sample_recorder.cancel()
+            self._speech_result("idle", "Запись образца отменена.")
+        elif action == "speech:samplePlay":
+            if self.session.audio.running:
+                raise ValueError("Остановите запись совещания перед прослушиванием образца.")
+            profile = store.profiles[store.active]
+            self.speech.preview(store.read_sample(data.get("id")), profile)
+        elif action == "speech:sampleDelete":
+            self.speech.stop()
+            store.delete_sample(data.get("id"))
+        elif action == "speech:voices":
+            self._voice_catalog(self._speech_draft(data))
         elif action == "speech:test":
-            self._speak(str(data.get("text") or TEST_TEXT))
+            self._speak(str(data.get("text") or TEST_TEXT), profile=self._speech_draft(data))
         elif action == "speech:answer":
             if not self.session.is_generating:
                 self._speak(self.state["answer"], answer=True)
@@ -865,6 +961,7 @@ class WebBackend(QObject):
         self._closed = True
         self._cancel_stt_probe()
         self.agent.cancel()
+        self.sample_recorder.cancel()
         self.speech.stop()
         self.timer.stop()
         self._job += 1

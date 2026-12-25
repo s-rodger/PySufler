@@ -1,5 +1,5 @@
-import { useEffect, useState, type CSSProperties } from 'react'
-import { Plus, RefreshCw, Square, Trash2, Volume2 } from 'lucide-react'
+import { useEffect, useRef, useState, type CSSProperties } from 'react'
+import { Mic, Plus, RefreshCw, Square, Trash2, Volume2 } from 'lucide-react'
 import { Button, Combo, Confirm, Field, IconButton, Section, Toggle } from './components'
 import type { Send, SpeechState, VoiceProfile } from './types'
 
@@ -15,14 +15,25 @@ const defaults: VoiceProfile = {
   id:'', name:'Новый голос', engine:'windows', url:'', model:'', voice:'', device:'',
   volume:70, speed:1, auto:false, virtual:false, pcm_stream:false, pcm_rate:24000, samples:0,
 }
+const phrases = [
+  'Сегодня мы проверяем звук. Сначала обсудим повестку, затем распределим задачи и согласуем сроки.',
+  'В четверг в девять утра я подготовлю короткий отчёт. Если появятся вопросы, отвечу после встречи.',
+  'Подскажите, пожалуйста, кто отвечает за следующий этап? Нам нужно учесть замечания и выбрать удобное время.',
+  'За окном тихо шумит дождь. В комнате тепло, и можно спокойно прочитать несколько предложений.',
+]
 
-export function SpeechControls({speech, send, disabled}: {speech?:SpeechState;send:Send;disabled:boolean}) {
+export function SpeechControls({speech, send, disabled, compact=false}: {speech?:SpeechState;send:Send;disabled:boolean;compact?:boolean}) {
   if (!speech) return null
   const active = ['synthesizing','playing'].includes(speech.state)
   return <div className="speech-controls">
     <span className="speech-inline-status" role="status">{speech.state==='idle'?'':speech.message}</span>
-    <IconButton label="Озвучить ответ" disabled={disabled} onClick={()=>void send('speech:answer')}><Volume2 size={16}/></IconButton>
-    {active&&<IconButton label="Остановить озвучивание" onClick={()=>void send('speech:stop')}><Square size={15}/></IconButton>}
+    {compact
+      ? <Button variant={active?'danger':''} aria-label={active?'Остановить озвучивание':'Озвучить ответ'}
+          disabled={!active&&disabled} onClick={()=>void send(active?'speech:stop':'speech:answer')}>
+          {active?<Square size={14}/>:<Volume2 size={15}/>} {active?'Стоп':'Озвучить'}
+        </Button>
+      : <><IconButton label="Озвучить ответ" disabled={disabled} onClick={()=>void send('speech:answer')}><Volume2 size={16}/></IconButton>
+          {active&&<IconButton label="Остановить озвучивание" onClick={()=>void send('speech:stop')}><Square size={15}/></IconButton>}</>}
   </div>
 }
 
@@ -30,7 +41,10 @@ export function Voice({speech,send}: {speech:SpeechState;send:Send}) {
   const current = speech.profiles.find(p=>p.id===speech.active)
   const [draft,setDraft] = useState<VoiceProfile>(current||defaults)
   const [text,setText] = useState('')
-  const [confirm,setConfirm] = useState<'import'|'clear'|'delete'|null>(null)
+  const [confirm,setConfirm] = useState<'import'|'clear'|'delete'|'record'|'sample'|null>(null)
+  const [sample,setSample] = useState('')
+  const [phrase,setPhrase] = useState(0)
+  const recordingRef = useRef(false)
   useEffect(()=>{void send('speech:devices')},[send])
   useEffect(()=>{setDraft(current||defaults)},[current?.id,current?.samples])
   const update = (patch:Partial<VoiceProfile>)=>setDraft(p=>({...p,...patch}))
@@ -38,7 +52,13 @@ export function Voice({speech,send}: {speech:SpeechState;send:Send}) {
   const active = ['synthesizing','playing'].includes(speech.state)
   const remote = draft.engine!=='windows'
   const owner = draft.engine==='xtts'
-  const actions = {import:'speech:samples', clear:'speech:clearSamples', delete:'speech:delete'}
+  const recording = Boolean(speech.recordingSample)
+  recordingRef.current = recording
+  useEffect(()=>()=>{if(recordingRef.current)void send('speech:recordCancel')},[send])
+  const catalog = speech.catalog?.engine===draft.engine&&speech.catalog?.url===draft.url?speech.catalog:null
+  const catalogStatus = catalog?.state==='online'?'Каталог доступен':catalog?.state==='checking'?'Проверяю подключение…'
+    :catalog?.state==='offline'?catalog.message||'Каталог недоступен':catalog?.state==='unsupported'?'Каталог не поддерживается':'Каталог не проверен'
+  const actions = {import:'speech:samples', clear:'speech:clearSamples', delete:'speech:delete', record:'speech:recordStart', sample:'speech:sampleDelete'}
   return <>
     <Section title="Профиль озвучивания" action={<Button onClick={()=>setDraft({...defaults})}><Plus size={16}/>Добавить</Button>}>
       <div className="form-grid">
@@ -51,6 +71,11 @@ export function Voice({speech,send}: {speech:SpeechState;send:Send}) {
         {remote&&<Field label="Адрес TTS" hint={owner?'Адрес локального сервера XTTS на 127.0.0.1 или ::1.':'Текст озвучивания передаётся по этому адресу.'}><input value={draft.url} onChange={e=>update({url:e.target.value})}/></Field>}
         {remote&&!owner&&<Field label={draft.engine==='piper'?'Голос Piper (ID)':'Модель (ID)'}><input value={draft.model} onChange={e=>update({model:e.target.value})}/></Field>}
       </div>
+      {!owner&&<div className="setting-row"><div><strong>{catalogStatus}</strong>{!!catalog?.voices.length&&<Combo searchable label="Выбрать голос из каталога"
+        value={draft.voice} options={catalog.voices.map(voice=>({id:voice,label:voice}))} onChange={voice=>update({voice})}/>}</div>
+        <Button disabled={recording||catalog?.state==='checking'||(remote&&!draft.url.trim())} onClick={()=>void send('speech:voices',{profile:draft})}>
+          <RefreshCw size={15}/>Проверить и загрузить голоса
+        </Button></div>}
       {remote&&!owner&&draft.engine!=='piper'&&<div className="setting-row"><div><strong>Потоковый PCM</strong><p>Требуется ответ в формате mono PCM 16 бит.</p></div><Toggle label="Потоковый PCM" checked={draft.pcm_stream} onChange={pcm_stream=>update({pcm_stream})}/></div>}
       {remote&&!owner&&draft.pcm_stream&&<Field label="Частота PCM, Гц"><input type="number" min={8000} max={96000} value={draft.pcm_rate} onChange={e=>update({pcm_rate:Number(e.target.value)})}/></Field>}
     </Section>
@@ -69,21 +94,34 @@ export function Voice({speech,send}: {speech:SpeechState;send:Send}) {
       <div className="setting-row"><div><strong>Озвучивать готовые ответы автоматически</strong></div><Toggle label="Автоматическое озвучивание" checked={draft.auto} onChange={auto=>update({auto})}/></div>
       <div className="setting-row"><div><strong>Разрешить виртуальный выход</strong><p>Используйте только если хотите передавать синтетический голос в совещание.</p></div><Toggle label="Разрешить виртуальный выход" checked={draft.virtual} onChange={virtual=>update({virtual})}/></div>
     </Section>
-    {owner&&<Section title="Образцы вашего голоса" description="До пяти WAV-файлов по 3–30 секунд. Образцы хранятся на этом ПК.">
-      <div className="setting-row"><span>Добавлено: {draft.samples}</span><div className="speech-controls"><Button disabled={changed} onClick={()=>setConfirm('import')}>Добавить WAV</Button><Button disabled={changed||!draft.samples} onClick={()=>setConfirm('clear')}>Удалить образцы</Button></div></div>
+    {owner&&<Section title="Образцы вашего голоса" description="До пяти образцов по 3–30 секунд. Записи хранятся на этом ПК.">
+      <div className="voice-prompt"><p>{phrases[phrase]}</p><Button disabled={recording} onClick={()=>setPhrase((phrase+1)%phrases.length)}>Другая фраза</Button></div>
+      <div className="setting-row"><span role="status">{recording?`Запись образца · ${speech.recordingSeconds||0} с`:`Добавлено: ${draft.samples} из 5`}</span>
+        <div className="speech-controls">{recording?<><Button variant="primary" onClick={()=>void send('speech:recordStop')}><Square size={14}/>Сохранить запись</Button>
+          <Button onClick={()=>void send('speech:recordCancel')}>Отмена</Button></>:<>
+          <Button disabled={changed||active||draft.samples>=5} onClick={()=>setConfirm('record')}><Mic size={15}/>Записать</Button>
+          <Button disabled={changed||active||draft.samples>=5} onClick={()=>setConfirm('import')}>Добавить WAV</Button></>}</div></div>
+      {!!speech.sampleIds?.length&&<ul className="voice-samples">{speech.sampleIds.map((id,i)=><li key={id}><span>Образец {i+1}</span><div className="speech-controls">
+        <IconButton label={`Прослушать образец ${i+1}`} disabled={active||recording} onClick={()=>void send('speech:samplePlay',{id})}><Volume2 size={15}/></IconButton>
+        <IconButton label={`Удалить образец ${i+1}`} disabled={recording} onClick={()=>{setSample(id);setConfirm('sample')}}><Trash2 size={15}/></IconButton>
+        </div></li>)}</ul>}
+      {!!draft.samples&&<Button disabled={recording||changed} onClick={()=>setConfirm('clear')}>Удалить все образцы</Button>}
     </Section>}
     <Section title="Диагностика и прослушивание">
       <Field label="Тестовый текст"><textarea rows={2} placeholder="Проверка голоса. Помощник готов озвучить ответ." maxLength={8000} value={text} onChange={e=>setText(e.target.value)}/></Field>
-      <div className="setting-row"><span role="status">{speech.message}</span><div className="speech-controls"><Button disabled={changed||active} onClick={()=>void send('speech:test',{text})}><Volume2 size={15}/>Прослушать</Button><Button disabled={!active} onClick={()=>void send('speech:stop')}><Square size={14}/>Стоп</Button></div></div>
+      <div className="setting-row"><div><strong role="status">{speech.message}</strong>
+        <p>В очереди: {speech.queued??0}{speech.synthesisSeconds!=null?` · Синтез: ${speech.synthesisSeconds.toLocaleString('ru-RU')} с`:''}</p></div>
+        <div className="speech-controls"><Button disabled={active||recording||(remote&&!draft.url.trim())} onClick={()=>void send('speech:test',{text,profile:draft})}><Volume2 size={15}/>Прослушать</Button>
+          <Button disabled={!active} onClick={()=>void send('speech:stop')}><Square size={14}/>Стоп</Button></div></div>
     </Section>
     <div className="save-bar"><span>{changed?'Есть несохранённые изменения':'Профиль сохранён'}</span><div>
-      <Button disabled={changed||current?.id==='windows'} onClick={()=>setConfirm('delete')}><Trash2 size={16}/>Удалить профиль</Button>
-      <Button variant="primary" disabled={!changed||!draft.name.trim()||(remote&&!draft.url.trim())} onClick={()=>void send('speech:save',draft)}>Сохранить</Button>
+      <Button disabled={recording||changed||current?.id==='windows'} onClick={()=>setConfirm('delete')}><Trash2 size={16}/>Удалить профиль</Button>
+      <Button variant="primary" disabled={recording||!changed||!draft.name.trim()||(remote&&!draft.url.trim())} onClick={()=>void send('speech:save',draft)}>Сохранить</Button>
     </div></div>
-    {confirm&&<Confirm title={confirm==='import'?'Ваш голос':confirm==='clear'?'Удалить образцы?':'Удалить профиль?'}
-      confirm={confirm==='import'?'Согласен, выбрать WAV':'Удалить'} onCancel={()=>setConfirm(null)}
-      onConfirm={()=>{void send(actions[confirm],confirm==='import'?{consent:true}:{});setConfirm(null)}}>
-      <p>{confirm==='import'?'Подтверждаю, что это мой голос и я разрешаю использовать выбранные образцы для локального синтеза.':confirm==='clear'?'PySufler удалит свои копии образцов. Исходные файлы останутся на месте.':'Настройки профиля и копии его образцов будут удалены.'}</p>
+    {confirm&&<Confirm title={confirm==='import'||confirm==='record'?'Ваш голос':confirm==='delete'?'Удалить профиль?':'Удалить образцы?'}
+      confirm={confirm==='import'?'Согласен, выбрать WAV':confirm==='record'?'Согласен, записать':'Удалить'} onCancel={()=>setConfirm(null)}
+      onConfirm={()=>{void send(actions[confirm],confirm==='import'||confirm==='record'?{consent:true}:confirm==='sample'?{id:sample}:{});setConfirm(null)}}>
+      <p>{confirm==='import'||confirm==='record'?'Подтверждаю, что это мой голос и я разрешаю использовать его для локального синтеза.':confirm==='delete'?'Настройки профиля и копии его образцов будут удалены.':'PySufler удалит свои копии выбранных образцов. Исходные файлы останутся на месте.'}</p>
     </Confirm>}
   </>
 }

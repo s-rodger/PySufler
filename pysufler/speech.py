@@ -14,7 +14,7 @@ import queue
 import subprocess
 import threading
 import time
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 import uuid
 import wave
 
@@ -23,6 +23,8 @@ import numpy as np
 from scipy.signal import resample_poly
 
 from .streaming import CancellationToken, GenerationCancelled
+from .profiles import _atomic_json
+from .voice_samples import assess_voice
 
 ENGINES = ("windows", "piper", "silero", "kokoro", "xtts", "http")
 MAX_AUDIO = 24 * 1024 * 1024
@@ -139,11 +141,7 @@ class SpeechProfiles:
             {**asdict(p), "samples": len(p.samples)} for p in self.profiles.values()]}
 
     def _commit(self, profiles, active):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"active": active, "profiles": [asdict(p) for p in profiles.values()]},
-                                  ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(self.path)
+        _atomic_json(self.path, {"active": active, "profiles": [asdict(p) for p in profiles.values()]})
         self.profiles, self.active = profiles, active
 
     def save(self, data):
@@ -156,22 +154,37 @@ class SpeechProfiles:
         if identifier in self.profiles:
             self._commit(self.profiles, identifier)
 
-    def import_sample(self, paths, *, consent):
+    def _sample_profile(self, consent):
         profile = self.profiles[self.active]
         if consent is not True or profile.engine != "xtts":
             raise ValueError("Подтвердите, что образцы содержат ваш собственный голос.")
         voice_url(profile.url, samples=True)
+        return profile
+
+    def import_sample(self, paths, *, consent):
+        profile = self._sample_profile(consent)
         if len(paths) + len(profile.samples) > 5:
             raise ValueError("Можно добавить до пяти WAV-образцов.")
-        items = []
+        recordings = []
         for path in map(Path, paths):
             with path.open("rb") as file:
                 data = file.read(MAX_SAMPLE + 1)
             if len(data) > MAX_SAMPLE:
                 raise ValueError("Один образец может занимать до 4 МБ.")
-            rate, audio = wav_audio(data)
-            if not 3 <= len(audio) / rate <= 30 or not np.any(audio):
-                raise ValueError("Нужен WAV с голосом продолжительностью 3–30 секунд.")
+            recordings.append(data)
+        self.add_samples(recordings, consent=consent)
+
+    def add_samples(self, recordings, *, consent):
+        profile = self._sample_profile(consent)
+        if not recordings or len(recordings) + len(profile.samples) > 5:
+            raise ValueError("Можно добавить до пяти WAV-образцов.")
+        items = []
+        for data in recordings:
+            try:
+                rate, audio = wav_audio(data)
+            except (ValueError, wave.Error, EOFError):
+                raise ValueError("Нужен читаемый PCM WAV 16 бит.") from None
+            assess_voice(rate, audio)
             items.append((uuid.uuid4().hex, data))
         self.voices.mkdir(parents=True, exist_ok=True)
         stored = []
@@ -188,6 +201,30 @@ class SpeechProfiles:
 
     def sample_path(self, identifier):
         return self.voices / (uuid.UUID(identifier).hex + ".wav")
+
+    def read_sample(self, identifier):
+        if identifier not in self.profiles[self.active].samples:
+            raise ValueError("Образец не принадлежит активному профилю.")
+        try:
+            with self.sample_path(identifier).open("rb") as file:
+                data = file.read(MAX_SAMPLE + 1)
+            if len(data) > MAX_SAMPLE:
+                raise ValueError("Образец превышает допустимый размер.")
+            return data
+        except OSError:
+            raise ValueError("Не удалось открыть локальный образец.") from None
+
+    def delete_sample(self, identifier):
+        profile = self.profiles[self.active]
+        if identifier not in profile.samples:
+            raise ValueError("Образец не принадлежит активному профилю.")
+        prepared = SpeechProfile(**{**asdict(profile), "samples": tuple(s for s in profile.samples if s != identifier)})
+        self._commit({**self.profiles, profile.id: prepared}, self.active)
+        try:
+            self.sample_path(identifier).unlink(missing_ok=True)
+        except OSError:
+            self._commit({**self.profiles, profile.id: profile}, self.active)
+            raise ValueError("Не удалось удалить локальный файл образца.") from None
 
     def clear_samples(self):
         profile = self.profiles[self.active]
@@ -345,6 +382,57 @@ def output_devices():
             if item["max_output_channels"] > 0]
 
 
+def available_voices(profile):
+    """Return a voice list or None when the provider offers no catalog."""
+    if profile.engine == "xtts":
+        return None
+    if profile.engine == "windows":
+        exe = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        script = ("[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); "
+                  "$voice=New-Object -ComObject SAPI.SpVoice; "
+                  "$items=@($voice.GetVoices() | ForEach-Object { $_.GetDescription() }); "
+                  "ConvertTo-Json -Compress -InputObject $items")
+        try:
+            raw = subprocess.check_output([str(exe), "-NoProfile", "-NonInteractive", "-Command", script],
+                                          timeout=8, stderr=subprocess.DEVNULL,
+                                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            names = json.loads(raw.decode("utf-8-sig"))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            raise ValueError("Не удалось получить установленные голоса Windows.") from None
+    else:
+        parts = urlsplit(voice_url(profile.url))
+        stem = parts.path.rstrip("/")
+        if stem.endswith("/audio/speech"):
+            path = stem.rsplit("/", 1)[0] + "/voices"
+        elif profile.engine == "piper":
+            path = stem.removesuffix("/synthesize") + "/voices"
+        else:
+            return None
+        url = urlunsplit((parts.scheme, parts.netloc, path, "", ""))
+        try:
+            with httpx.Client(timeout=5, follow_redirects=False, trust_env=False) as client:
+                with client.stream("GET", url) as response:
+                    if response.status_code in (404, 405, 501):
+                        return None
+                    if response.status_code != 200:
+                        raise ValueError(f"Каталог голосов TTS вернул HTTP {response.status_code}.")
+                    data = bytearray()
+                    for block in response.iter_bytes():
+                        data.extend(block)
+                        if len(data) > 262144:
+                            raise ValueError("Каталог голосов TTS превышает лимит.")
+                payload = json.loads(data)
+        except (httpx.HTTPError, json.JSONDecodeError):
+            raise ValueError("Не удалось получить каталог голосов TTS.") from None
+        names = payload.get("data", payload.get("voices")) if isinstance(payload, dict) else payload
+        if isinstance(names, dict):
+            names = list(names)
+    if not isinstance(names, list):
+        raise ValueError("Неизвестный формат каталога голосов TTS.")
+    ids = (row.get("id", row.get("name")) if isinstance(row, dict) else row for row in names[:250])
+    return list(dict.fromkeys(x for x in ids if isinstance(x, str) and 0 < len(x) <= 150 and x.isprintable()))
+
+
 def play_pcm(blocks, rate, channels, profile, token):
     import sounddevice as sd
     device = int(profile.device) if profile.device else None
@@ -375,9 +463,14 @@ class SpeechService:
         self.notify, self.echo, self.play = notify, echo, play
         self.local, self.remote = local, remote
         self._jobs = deque()
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._token = None
         self._running = False
+        self.synthesis_seconds = None
+
+    def telemetry(self):
+        with self._lock:
+            return {"queued": len(self._jobs), "synthesisSeconds": self.synthesis_seconds}
 
     def enqueue(self, text, profile, files=(), *, work=False):
         if work and profile.engine != "windows":
@@ -385,10 +478,16 @@ class SpeechService:
         text = text.strip()
         if not text or len(text) > 8000:
             raise ValueError("Введите текст длиной от 1 до 8000 символов.")
+        self._enqueue((text, profile, files, None))
+
+    def preview(self, data, profile):
+        self._enqueue(("", profile, (), data))
+
+    def _enqueue(self, job):
         with self._lock:
             if len(self._jobs) >= 5:
                 raise ValueError("Очередь озвучивания заполнена.")
-            self._jobs.append((text, profile, files))
+            self._jobs.append(job)
             if self._running:
                 return
             self._running = True
@@ -407,12 +506,15 @@ class SpeechService:
                 if not self._jobs:
                     self._running, self._token = False, None
                     return
-                text, profile, files = self._jobs.popleft()
+                text, profile, files, preview = self._jobs.popleft()
                 token = self._token = CancellationToken()
-                self.notify("synthesizing", "Синтез речи…")
+                self.synthesis_seconds = None
+                if preview is None:
+                    self.notify("synthesizing", "Синтез речи…")
+            started = time.monotonic()
             try:
-                if profile.engine == "windows":
-                    rate, samples = wav_audio(self.local(profile, text, token))
+                if preview is not None or profile.engine == "windows":
+                    rate, samples = wav_audio(preview if preview is not None else self.local(profile, text, token))
                     frames, channels = (samples,), samples.shape[1]
                 elif profile.pcm_stream and profile.engine != "xtts":
                     rate, channels = profile.pcm_rate, 1
@@ -420,7 +522,7 @@ class SpeechService:
                 else:
                     rate, samples = wav_audio(b"".join(self.remote(profile, text, files, token)))
                     frames, channels = (samples,), samples.shape[1]
-                with closing(self._tracked(frames, text, token, rate)) as tracked:
+                with closing(self._tracked(frames, text, token, rate, started if preview is None else None)) as tracked:
                     self.play(tracked, rate, channels, profile, token)
                 token.check()
                 with self._lock:
@@ -451,7 +553,7 @@ class SpeechService:
         if tail:
             raise ValueError("TTS вернул неполный PCM.")
 
-    def _tracked(self, frames, text, token, rate):
+    def _tracked(self, frames, text, token, rate, started=None):
         handle = None
         factor = gcd(rate, 16000)
         try:
@@ -460,6 +562,8 @@ class SpeechService:
                     token.check()
                     if handle is None:
                         handle = self.echo.begin(text)
+                        if started is not None:
+                            self.synthesis_seconds = round(time.monotonic() - started, 2)
                         self.notify("playing", "Воспроизведение")
                 if len(block):
                     mono = block.mean(axis=1, dtype=np.float32)

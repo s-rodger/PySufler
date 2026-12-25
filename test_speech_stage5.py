@@ -16,7 +16,9 @@ def sample_wav():
     output = io.BytesIO()
     with wave.open(output, "wb") as stream:
         stream.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
-        stream.writeframes(b"\x00\x01" * 48000)
+        t = np.arange(48000) / 16000
+        envelope = (np.sin(2 * np.pi * 3 * t) + 1) ** 2
+        stream.writeframes((450 * envelope * np.sin(2 * np.pi * 175 * t)).astype("<i2").tobytes())
     return output.getvalue()
 
 

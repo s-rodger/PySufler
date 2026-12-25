@@ -148,3 +148,8 @@
 .voice-output > .combo { flex: 1 1 auto; min-width: 0; }
 .speech-inline-status { max-width: 11rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .75rem; }
 .compact .speech-inline-status { max-width: 5rem; }
+.voice-prompt { display: flex; align-items: center; gap: .75rem; justify-content: space-between; flex-wrap: wrap; }
+.voice-prompt p { margin: 0; max-width: 62ch; }
+.voice-samples { list-style: none; padding: 0; }
+.voice-samples li { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding: .3rem 0; }
+.compact .speech-controls .button { min-height: 28px; padding: 3px 8px; }

@@ -25,4 +25,25 @@ describe('Voice workspace',()=>{
     fireEvent.click(screen.getByRole('button',{name:'Остановить озвучивание'}))
     expect(send).toHaveBeenCalledWith('speech:stop')
   })
+
+  it('requires explicit consent before starting microphone sample capture',()=>{
+    const send = vi.fn(async()=>true)
+    const owner = {...profile,id:'owner',engine:'xtts',url:'http://127.0.0.1:8019/tts'}
+    render(<Voice speech={{...speech,active:'owner',profiles:[owner]}} send={send}/>)
+    fireEvent.click(screen.getByRole('button',{name:'Записать'}))
+    expect(send).not.toHaveBeenCalledWith('speech:recordStart',expect.anything())
+    fireEvent.click(screen.getByRole('button',{name:'Согласен, записать'}))
+    expect(send).toHaveBeenLastCalledWith('speech:recordStart',{consent:true})
+  })
+
+  it('sends the preview text with the current unsaved voice settings',()=>{
+    const send = vi.fn(async()=>true)
+    render(<Voice speech={speech} send={send}/>)
+    fireEvent.change(screen.getByLabelText('Громкость TTS'),{target:{value:'45'}})
+    fireEvent.change(screen.getByLabelText('Тестовый текст'),{target:{value:'Проверка выбранного голоса'}})
+    fireEvent.click(screen.getByRole('button',{name:'Прослушать'}))
+    expect(send).toHaveBeenLastCalledWith('speech:test',{
+      text:'Проверка выбранного голоса',profile:expect.objectContaining({volume:45}),
+    })
+  })
 })

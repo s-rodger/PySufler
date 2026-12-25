@@ -49,7 +49,7 @@ _NOISE = re.compile(
 _INCOMPLETE = re.compile(
     r"\b(?:а|и|или|но|чтобы|что|как|какой|какая|какие|какое|каких|когда|если|"
     r"ли|в|на|по|про|без|до|за|для|из|от|к|ко|о|об|у|с|со|это|"
-    r"нам|мне|вам|тебе|будем|будете|должны|нужно|можете|можешь)$"
+    r"нам|мне|вам|тебе|будем|будете|должны|нужно|можете|можешь|следующему|следующей)$"
 )
 _SHORT_FOLLOWUP = re.compile(
     r"^(?:а |и |тогда )?(?:почему|зачем|откуда|когда|где именно|сколько|что дальше|"
@@ -61,6 +61,11 @@ _REFERENCE = re.compile(r"\b(?:это|этот|эта|эти|этого|этой
 _REPORTED = re.compile(
     r"^(?:(?:он[аи]?|мы|вы|я)\s+)?(?:[\w-]+\s+)?"
     r"(?:спросил[аи]?|уточнил[аи]?|сказал[аи]?|задал[аи]? вопрос)\s*[:,—–]"
+)
+_UNPUNCTUATED = re.compile(
+    r"\b(?:как (?:правило|обычно)|(?:сроки|дату|это)\s+(?:мы\s+)?(?:уточним|согласуем)|"
+    r"(?:подскажите|уточните|объясните|скажите)\s*,?\s*(?=кто\b|что\b|когда\b|"
+    r"как\b|где\b|сколько\b|зачем\b|почему\b))\b", re.I
 )
 
 
@@ -87,6 +92,34 @@ def _sentences(text, *, truncated, complete):
         start = boundary.end()
     if complete and not truncated and (tail := text[start:].strip()):
         yield start, len(text), tail
+
+
+def _timed_clauses(start, end, sentence):
+    """Split clear ASR-joined turns before comparing echo candidates."""
+    cursor = 0
+    for boundary in _UNPUNCTUATED.finditer(sentence):
+        middle = boundary.start()
+        prefix = sentence[cursor:middle].strip()
+        if len(_words(prefix).split()) < 4 or _REPORTED.match(prefix.casefold().replace("ё", "е")):
+            continue
+        yield start + cursor, start + middle, prefix
+        cursor = middle
+    yield start + cursor, end, sentence[cursor:].strip()
+
+
+def _question_words(text):
+    result = []
+    for word in echo_words(text):
+        if result and result[-1] == word:
+            continue
+        if (result and min(len(result[-1]), len(word)) >= 5 and not any(c.isdigit() for c in word)
+                and abs(len(result[-1]) - len(word)) == 1
+                and (word.startswith(result[-1]) or result[-1].startswith(word))):
+            if len(word) > len(result[-1]):
+                result[-1] = word
+            continue
+        result.append(word)
+    return tuple(result)
 
 
 def _classify(sentence, has_context):
@@ -302,7 +335,11 @@ class MeetingContext:
 
     def _scan(self, source, stream, confirmed_until, *, complete=False):
         found = []
-        for start, end, sentence in _sentences(stream.text, truncated=bool(stream.offset), complete=complete):
+        sentences = _sentences(stream.text, truncated=bool(stream.offset), complete=complete)
+        if stream.ranges:
+            sentences = (part for start, end, _ in sentences
+                         for part in _timed_clauses(start, end, stream.text[start:end]))
+        for start, end, sentence in sentences:
             end += stream.offset
             if end > confirmed_until:
                 break
@@ -338,7 +375,7 @@ class MeetingContext:
             return None
         followup_to = parent["id"] if kind == "followup" else None
         if span is not None:
-            words = echo_words(text)
+            words = _question_words(text)
             for capture, start_end, previous, row in reversed(self._timed):
                 # Final STT can replace a live question clipped at the chunk
                 # boundary, and a participant can repeat the same question later.
@@ -365,5 +402,5 @@ class MeetingContext:
         self._recent.append((self._capture, key, followup_to))
         self._questions.append(row)
         if span is not None:
-            self._timed.append((self._capture, span, echo_words(text), row))
+            self._timed.append((self._capture, span, _question_words(text), row))
         return row

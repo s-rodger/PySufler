@@ -2,6 +2,7 @@
 
 import threading
 import time
+from math import gcd
 
 import numpy as np
 import sounddevice as sd
@@ -86,10 +87,18 @@ class _AudioBuffer:
         self.samples = self.cursor = 0
         self.origin = None
 
-    def append(self, chunk):
+    def append(self, chunk, *, end_time=None):
         if chunk.size:
             if self.origin is None:
-                self.origin = time.monotonic() - len(chunk) / SAMPLE_RATE
+                self.origin = (time.monotonic() if end_time is None else end_time) - len(chunk) / SAMPLE_RATE
+            elif end_time is not None:
+                # WASAPI loopback need not emit frames during device silence.
+                # Restore a discontinuity without treating callback jitter as silence.
+                gap = round((end_time - self.origin) * SAMPLE_RATE) - self.samples - len(chunk)
+                if gap > SAMPLE_RATE // 3:
+                    count = min(gap, len(self.data) - self.samples)
+                    self.data[self.samples:self.samples + count].fill(0)
+                    self.samples += count
             mono = np.asarray(chunk, dtype=np.int16).reshape(len(chunk), -1)
             if mono.shape[1] > 1:
                 mono = mono.astype(np.int32).mean(axis=1).astype(np.int16)
@@ -227,14 +236,25 @@ class AudioCapture:
         self._system_reader_thread.start()
 
     def _system_audio_reader(self, channels, source_rate, stream, stop_event):
+        divisor = source_rate // gcd(source_rate, SAMPLE_RATE)
+        pending = np.empty((0, channels), dtype=np.int16)
         while not stop_event.is_set():
             try:
                 available = stream.get_read_available()
                 if available <= 0:
                     stop_event.wait(0.01)
                     continue
-                data = stream.read(min(1024, available), exception_on_overflow=False)
+                frames = min(1024, available)
+                data = stream.read(frames, exception_on_overflow=False)
+                received = time.monotonic() - (available - frames) / source_rate
                 chunk = np.frombuffer(data, dtype=np.int16).reshape(-1, channels)
+                if len(pending):
+                    chunk = np.concatenate((pending, chunk), axis=0)
+                count = len(chunk) // divisor * divisor
+                pending = chunk[count:].copy()
+                if not count:
+                    continue
+                chunk = chunk[:count]
                 chunk = np.asarray(resample_audio(chunk, source_rate, SAMPLE_RATE), dtype=np.int16)
                 self.system_audio_seen = True
                 peak = int(np.max(np.abs(chunk))) if chunk.size else 0
@@ -248,7 +268,7 @@ class AudioCapture:
                 with self.system_frames_lock:
                     if self._sys_buffer is None:
                         self._sys_buffer = _AudioBuffer(self.max_seconds)
-                    full = self._sys_buffer.append(chunk)
+                    full = self._sys_buffer.append(chunk, end_time=received - len(pending) / source_rate)
                 if full:
                     self._buffer_full()
             except Exception:

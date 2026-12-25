@@ -4,9 +4,18 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
+from .app_info import VERSION
+
 
 CHAT_PATH = "/hub/v1/pysufler/chat/completions"
 CATALOG_PATH = "/hub/v1/pysufler/catalog"
+
+
+def hub_headers(api_key):
+    headers = {"X-Hub-Client-Version": VERSION}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    return headers
 
 
 def list_hub_models(chat_url, *, api_key, timeout=30, connect_timeout=10, transport=None):
@@ -41,7 +50,7 @@ def list_hub_models(chat_url, *, api_key, timeout=30, connect_timeout=10, transp
         raise RuntimeError("Некорректный ключ Hub")
 
     catalog_url = urlunsplit((parts.scheme, parts.netloc, CATALOG_PATH, "", ""))
-    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    headers = hub_headers(api_key)
     try:
         with httpx.Client(transport=transport, follow_redirects=False, trust_env=False,
                           timeout=httpx.Timeout(timeout, connect=min(timeout, connect_timeout))) as client:
