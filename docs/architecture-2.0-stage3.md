@@ -49,7 +49,7 @@ Secrets: прежний Windows DPAPI, отдельные ключи подкл�
 | Проверка | Результат |
 | --- | --- |
 | Предыдущие 87 Python / 17 frontend | PASS, сохранены |
-| Новые STT, MCP, Agent, bridge тесты | PASS; полный Python-прогон 153 теста, frontend 37 тестов |
+| Новые STT, MCP, Agent, bridge тесты | PASS; заключительный полный Python-прогон 157 тестов, frontend 38 тестов |
 | Дополнительный fix отмены STT-проверки | PASS; 30 затронутых bridge/UI-тестов, включая новый regression-test |
 | Заключительные переходы состояния MCP | Сначала воспроизведены падениями новых тестов; после исправления 31 bridge/UI-тест и все 38 frontend-тестов PASS |
 | Разделение planning/final и ручной контекст | PASS; 25 Agent/bridge-тестов после изменения |
@@ -73,4 +73,22 @@ Secrets: прежний Windows DPAPI, отдельные ключи подкл�
 
 Официальные контракты: [MCP transport](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports), [MCP lifecycle](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle), [MCP tools](https://modelcontextprotocol.io/specification/2025-11-25/server/tools), [Ollama tool calling](https://github.com/ollama/ollama/blob/main/docs/capabilities/tool-calling.mdx).
 
-Скриншоты содержат только синтетические данные: [STT](screenshots/stage3/stt-profiles-dark.png), [MCP](screenshots/stage3/mcp-dark.png), [инструменты](screenshots/stage3/tools-dark.png), [главный экран](screenshots/stage3/assistant-dark.png). Метаданные сборки, путь ZIP и SHA256 фиксируются после упаковки.
+Скриншоты содержат только синтетические данные: [STT](screenshots/stage3/stt-profiles-dark.png), [MCP](screenshots/stage3/mcp-dark.png), [инструменты](screenshots/stage3/tools-dark.png), [главный экран](screenshots/stage3/assistant-dark.png), [About окончательного EXE](screenshots/stage3/portable-about.png).
+
+## Окончательная portable-приёмка
+
+- Runtime: `6fa970062e68`, `2.0.0.30 preview`, сборка `2026-12-25T16:29:06+00:00`.
+- Запуск: `dist/preview-3/PySufler/PySufler.exe` в обычном графическом сеансе Windows с отдельными тестовыми APPDATA/LOCALAPPDATA и PATH без Python/Node. Открытие MCP, STT-редактора и About — PASS. Кириллическое имя тестового STT-профиля сохранено через GUI, повторно открыто и подтверждено после перезапуска окончательного EXE.
+- Сверка frozen: 26 Python-модулей и 3 frontend-файла совпали с исходниками, семь размеров иконки присутствуют. Установленный v0.1.2 сохранил прежний SHA256.
+- Архив: `dist/PySufler-2.0-stage3-experimental-portable.zip`, 295690099 байт, 3177 файлов. ZIP CRC PASS; MIT LICENSE и инструкция включены. Конфигураций пользователя, истории, логов и ярлыков нет. Единственный аудиофайл — прежний синтетический `assets/stt-probe.wav` для явной STT-диагностики.
+- Scan 155 отслеживаемых файлов и frontend-bundle — PASS; действующие credentials не обнаружены ни в одном из 3177 файлов portable. `.env` и старые пользовательские данные не менялись и не удалялись.
+
+SHA256 ZIP:
+
+```text
+ea059b69787371d0604a613bae4d793fdb553fff365f81e04c1a5dc1a43d0184
+```
+
+Рядом с архивом сохранён `.sha256`. Итоговый commit отчёта меняет только документацию и безопасный снимок About; runtime остаётся `6fa970062e68`. Push, теги и публикация не выполнялись.
+
+Дополнительные границы: stdio требует доверенный абсолютный executable, рабочий каталог и JSON-массив аргументов; секреты окружения не наследуются. Долгоживущие stateful stdio-сценарии отдельно не проверены: сейчас соединение открывается на операцию. Источники в UI обозначают подключение и реально вызванный инструмент; извлечение богатых document-level ссылок из произвольных результатов остаётся дальнейшим улучшением.
