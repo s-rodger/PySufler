@@ -1,0 +1,57 @@
+"""Opt-in per-profile history; legacy flat files are never imported/deleted."""
+
+import json
+import re
+import threading
+import uuid
+from datetime import datetime, timezone
+
+import config_manager as config
+
+
+class HistoryStore:
+    def __init__(self, root=None):
+        self.root = root or config.DATA_DIR / "profiles"
+        self._lock = threading.Lock()
+
+    def path(self, identifier):
+        if not re.fullmatch(r"[a-f0-9]{32}", identifier or ""):
+            raise OSError("Некорректный профиль истории")
+        path = self.root / identifier / "sessions.jsonl"
+        if not path.resolve().is_relative_to(self.root.resolve()):
+            raise OSError("Недопустимый путь истории")
+        return path
+
+    def append(self, settings, filename, text):
+        if not settings.get("save_history", False):
+            return False
+        path = self.path(settings["active_profile_id"])
+        entry = {"id": uuid.uuid4().hex, "session": settings.get("_history_session", ""),
+                 "time": datetime.now(timezone.utc).isoformat(),
+                 "kind": "question" if filename == "transcript.txt" else "answer", "text": text}
+        with self._lock:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as target:
+                target.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        return True
+
+    def list(self, identifier):
+        path = self.path(identifier)
+        if not path.exists():
+            return []
+        from collections import deque
+        with self._lock, path.open(encoding="utf-8") as source:
+            lines = deque(source, maxlen=200)
+        entries = []
+        for line in lines:
+            try:
+                item = json.loads(line)
+                if isinstance(item, dict) and isinstance(item.get("text"), str):
+                    entries.append({key: item.get(key, "") for key in ("id", "session", "time", "kind", "text")})
+            except (ValueError, TypeError):
+                continue
+        return list(reversed(entries))
+
+    def clear(self, identifier):
+        with self._lock:
+            self.path(identifier).unlink(missing_ok=True)

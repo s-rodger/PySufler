@@ -33,6 +33,7 @@ class AudioCapture:
         self.system_audio_has_signal = self._system_status_reported = False
         self.mic_signal_at = self.sys_signal_at = 0.0
         self.audio_level = 0.0
+        self.mic_level = self.sys_level = 0.0
 
     def start(self, settings, stop_event):
         self.close()
@@ -44,8 +45,11 @@ class AudioCapture:
         self.system_audio_seen = self.system_audio_has_signal = False
         self._system_status_reported = False
         self.audio_level = 0.0
+        self.mic_level = self.sys_level = 0.0
         system_enabled = settings.get("system_audio_enabled", False)
-        mic_enabled = not system_enabled or settings.get("mix_mic_and_system_audio", True)
+        mic_enabled = settings.get("mic_enabled", not system_enabled or settings.get("mix_mic_and_system_audio", True))
+        if not mic_enabled and not system_enabled:
+            raise RuntimeError("Выберите MIC или SYS перед записью")
         try:
             if mic_enabled:
                 self.stream = sd.InputStream(
@@ -120,7 +124,7 @@ class AudioCapture:
                     if not self._system_status_reported:
                         self._system_status_reported = True
                         self.on_status("Системный звук: запись идёт")
-                self._update_audio_level(chunk)
+                self._update_audio_level(chunk, "sys")
                 with self.system_frames_lock:
                     self.system_frames.append(chunk.copy())
                     self.full_system_frames.append(chunk.copy())
@@ -155,10 +159,11 @@ class AudioCapture:
             self.stream.close()
             self.stream = None
 
-    def _update_audio_level(self, indata):
+    def _update_audio_level(self, indata, source="mic"):
         samples = indata.astype(np.float32)
         rms = float(np.sqrt(np.mean(samples * samples)) / 32768.0)
         self.audio_level = max(min(1.0, rms * 9.0), self.audio_level * 0.82)
+        setattr(self, source + "_level", min(1.0, rms * 9.0))
 
     def take_frames(self, final=False):
         with self.frames_lock:
@@ -178,7 +183,7 @@ class AudioCapture:
         tracks = []
         system_enabled = settings.get("system_audio_enabled", False)
         mix_sources = settings.get("mix_mic_and_system_audio", True)
-        if frames and (not system_enabled or mix_sources):
+        if frames and settings.get("mic_enabled", not system_enabled or mix_sources):
             tracks.append(np.concatenate(frames, axis=0))
         if system_frames and system_enabled:
             tracks.append(np.concatenate(system_frames, axis=0))

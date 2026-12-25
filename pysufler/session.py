@@ -13,10 +13,11 @@ from .streaming import CancellationToken, GenerationCancelled
 class SessionController:
     def __init__(self, settings, *, on_status, on_transcript, on_answer,
                  diagnostic=lambda *args, **kwargs: None, audio=None,
-                 transcription=None, answers=None, on_generation=None):
+                 transcription=None, answers=None, on_generation=None, history_writer=None):
         self.settings = dict(settings)
         self.on_status, self.on_transcript, self.on_answer = on_status, on_transcript, on_answer
         self.on_generation = on_generation
+        self.history_writer = history_writer
         self.diagnostic = diagnostic
         self.audio = audio or AudioCapture(self._capture_status)
         self.transcription = transcription or TranscriptionService()
@@ -228,7 +229,10 @@ class SessionController:
 
     def _save(self, settings, filename, text):
         try:
-            save_history_entry(settings, filename, text)
+            if self.history_writer is None:
+                save_history_entry(settings, filename, text)
+            else:
+                self.history_writer(settings, filename, text)
             return True
         except OSError:
             return False

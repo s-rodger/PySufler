@@ -1,0 +1,470 @@
+"""Allowlisted QWebChannel application API. Credentials never cross this boundary."""
+
+import copy
+import json
+import threading
+import time
+import uuid
+import weakref
+from urllib.parse import urlsplit, urlunsplit
+
+from PySide6.QtCore import QObject, QTimer, Signal, Slot
+from PySide6.QtWidgets import QApplication, QInputDialog, QLineEdit
+
+import config_manager as config
+from .capabilities import CapabilityChecker
+from .history import HistoryStore
+from .diagnostics import diagnostic_event
+from .profiles import PROFILE_KEYS, ProfileStore, save_global_settings
+from .providers import ProviderRegistry
+from .session import SessionController
+from .streaming import CancellationToken
+
+GLOBAL_KEYS = {"whisper_url", "language", "input_device", "system_audio_device", "auto_system_loopback",
+               "mic_enabled", "system_audio_enabled", "live_transcription", "live_chunk_seconds",
+               "save_history", "diagnostic_mode", "hotkey", "buffer_minutes", "chunk_seconds"}
+
+
+def public_url(value):
+    """Never expose legacy URL credentials/query tokens to the renderer."""
+    parts = urlsplit(str(value or ""))
+    return urlunsplit((parts.scheme, parts.netloc.rsplit("@", 1)[-1], parts.path, "", ""))
+
+
+def contains_secret(value):
+    if isinstance(value, dict):
+        return any(k.lower() in ("api_key", "apikey", "openai_api_key", "password", "token", "api_key_dpapi")
+                   or contains_secret(v) for k, v in value.items())
+    return isinstance(value, list) and any(contains_secret(v) for v in value)
+
+
+class Events(QObject):
+    status = Signal(int, str)
+    transcript = Signal(int, str, bool)
+    generation = Signal(int, int, str, str)
+    task = Signal(int, str, object)
+
+
+def weak_emit(target, name):
+    reference = weakref.ref(target)
+    def emit(*args):
+        value = reference()
+        if value is not None:
+            try:
+                getattr(value, name).emit(*args)
+            except RuntimeError:
+                pass
+    return emit
+
+
+class WebBackend(QObject):
+    changed = Signal(str)
+    ready = Signal()
+    window_action = Signal(str, str)
+
+    def __init__(self, parent=None, *, settings=None, profiles=None, history=None, answers=None):
+        super().__init__(parent)
+        legacy = settings if settings is not None else config.load_config()
+        self.profiles = profiles or ProfileStore().load(legacy, persist_migration=True)
+        self.settings = self.profiles.runtime_settings(legacy)
+        self.settings.setdefault("mic_enabled", not self.settings["system_audio_enabled"] or
+                                 self.settings.get("mix_mic_and_system_audio", True))
+        self.history = history or HistoryStore()
+        self.events = Events(self)
+        self.events.status.connect(self._status)
+        self.events.transcript.connect(self._transcript)
+        self.events.generation.connect(self._generation)
+        self.events.task.connect(self._task_result)
+        self.session = SessionController(
+            self.settings, on_status=weak_emit(self.events, "status"),
+            on_transcript=weak_emit(self.events, "transcript"), on_answer=lambda *args: None,
+            on_generation=weak_emit(self.events, "generation"), answers=answers,
+            history_writer=self.history.append, diagnostic=diagnostic_event,
+        )
+        self.state = {"question": "", "transcript": "", "answer": "", "questionEdited": False,
+                      "status": "Готов к работе", "error": None,
+                      "connection": {"state": "unknown", "checks": {}},
+                      "devices": {"inputs": [], "loopbacks": []}}
+        self._job = 0
+        self._job_token = None
+        self._retry = None
+        self._record_started = None
+        self._closed = False
+        self._pending_answer = None
+        self.ui = {"theme": "dark", "collapsed": False, "mode": "full", "topmost": False, "split": 43}
+        self.timer = QTimer(self)
+        self.timer.setInterval(100)
+        self.timer.timeout.connect(self._tick)
+        self.timer.start()
+
+    def public_profiles(self):
+        result = []
+        for meta in self.profiles.list_profiles():
+            item = self.profiles.record(meta["id"])
+            result.append({**meta, "settings": {key: copy.deepcopy(value) for key, value in item["settings"].items()
+                                               if key in PROFILE_KEYS},
+                           "hasKey": bool(item.get("api_key_dpapi")),
+                           "checks": {key: value for key, value in item.get("checks", {}).items()
+                                      if key in ("server", "authorization", "models", "generation", "streaming", "tools")},
+                           "models": item.get("model_ids", [])})
+            result[-1]["settings"]["llm_url"] = public_url(item["settings"].get("llm_url", ""))
+        return result
+
+    def snapshot(self):
+        return {**self.state, "profiles": self.public_profiles(), "activeProfile": self.profiles.active_id,
+                "config": {key: public_url(self.settings.get(key)) if key == "whisper_url" else self.settings.get(key)
+                           for key in GLOBAL_KEYS}, "ui": dict(self.ui),
+                "audio": self.audio_state(), "generating": self.session.is_generating,
+                "history": self._history_entries()}
+
+    def _history_entries(self):
+        try:
+            return self.history.list(self.profiles.active_id)
+        except OSError:
+            self.state["error"] = {"message": "Не удалось прочитать историю. Исходные файлы сохранены.", "retry": False}
+            return []
+
+    @Slot(result=str)
+    def bootstrap(self):
+        return json.dumps(self.snapshot(), ensure_ascii=False)
+
+    def _emit(self, patch=None):
+        if not self._closed:
+            message = {"patch": patch} if patch is not None else {"state": self.snapshot()}
+            self.changed.emit(json.dumps(message, ensure_ascii=False))
+
+    def audio_state(self):
+        audio = self.session.audio
+        active = audio.running
+        return {"recording": active, "seconds": int(time.monotonic() - self._record_started)
+                if active and self._record_started else 0,
+                "micOpen": active and audio.stream is not None,
+                "sysOpen": active and audio.system_audio_active,
+                "micLevel": audio.mic_level if active and time.monotonic() - audio.mic_signal_at < 1 else 0,
+                "sysLevel": audio.sys_level if active and time.monotonic() - audio.sys_signal_at < 1 else 0}
+
+    def _tick(self):
+        if self.session.audio.running:
+            self._emit({"audio": self.audio_state()})
+        if self._pending_answer is not None:
+            generation, serial, text = self._pending_answer
+            self._pending_answer = None
+            if self.session.answer_is_current(generation, serial):
+                self._emit({"answer": text})
+
+    def _status(self, generation, text):
+        if self.session.is_current(generation):
+            self.state["status"] = text
+            if text.startswith("Ошибка"):
+                self._error(text)
+            else:
+                self._emit({"status": text, "history": self._history_entries()})
+
+    def _transcript(self, generation, text, final):
+        if self.session.is_current(generation):
+            self.state["transcript"] = text
+            if not self.state["questionEdited"]:
+                self.state["question"] = text
+            self._emit({"transcript": text, "question": self.state["question"]})
+
+    def _generation(self, generation, serial, kind, text):
+        if not self.session.answer_is_current(generation, serial):
+            return
+        if kind == "text":
+            self.state["answer"] = text
+            self._pending_answer = (generation, serial, text)
+            return
+        self._pending_answer = None
+        if kind == "started":
+            self.state.update(answer="", status="Готовлю ответ", error=None)
+            self.state["connection"]["state"] = "busy"
+        elif kind == "completed":
+            self.state.update(answer=text, status="Ответ готов")
+            self.state["connection"]["state"] = "online"
+        elif kind == "cancelled":
+            self.state["status"] = "Генерация остановлена. Частичный ответ не сохранён."
+            self.state["connection"]["state"] = "unknown"
+        else:
+            self.state["connection"]["state"] = "offline"
+            self._error(text)
+        self._emit()
+
+    def _error(self, text):
+        self.state["error"] = {"message": text, "retry": self._retry is not None}
+        self.state["status"] = text if text.startswith("Ошибка") else "Ошибка: " + text
+        self._emit({"error": self.state["error"], "status": self.state["status"], "generating": self.session.is_generating})
+
+    def _configure(self, settings, draft=None):
+        if self.session.audio.running:
+            raise RuntimeError("Остановите запись перед изменением подключения или устройств")
+        if draft is not None:
+            draft.persist()
+            self.profiles = draft
+        changed = self.session.configure(settings)
+        self.settings = settings
+        self._job += 1
+        if self._job_token:
+            self._job_token.cancel()
+        self.state.update(error=None, connection={"state": "unknown", "checks": {}})
+        if changed:
+            self.settings["_history_session"] = uuid.uuid4().hex
+            self.session.settings["_history_session"] = self.settings["_history_session"]
+            self.state.update(question="", answer="", transcript="", questionEdited=False)
+        self._pending_answer = self._retry = None
+
+    def _background(self, kind, identifier=None):
+        self._job += 1
+        self._job_profile = identifier or self.profiles.active_id
+        serial, settings = self._job, self.profiles.runtime_settings(self.settings, self._job_profile)
+        if self._job_token:
+            self._job_token.cancel()
+        token = self._job_token = CancellationToken()
+        emit = weak_emit(self.events, "task")
+        if self._job_profile == self.profiles.active_id:
+            self.state["connection"]["state"] = "busy"
+        self._emit()
+        def run():
+            try:
+                provider = ProviderRegistry().create(settings)
+                result = CapabilityChecker().check(settings, token) if kind == "check" else provider.list_models()
+            except Exception:
+                result = {"error": "Сервис недоступен. Проверьте адрес, авторизацию и модель."}
+            if not token.event.is_set():
+                emit(serial, kind, result)
+        threading.Thread(target=run, daemon=True).start()
+
+    def _task_result(self, serial, kind, result):
+        if serial != self._job or self._closed:
+            return
+        record = self.profiles.record(self._job_profile)
+        if isinstance(result, dict) and result.get("error"):
+            if self._job_profile == self.profiles.active_id:
+                self.state["connection"]["state"] = "offline"
+            self._error(result["error"])
+            return
+        if kind == "check":
+            record["checks"] = result
+            record["model_ids"] = result.get("model_ids", [])
+            if self._job_profile == self.profiles.active_id:
+                self.state["connection"] = {"state": "online" if result.get("generation") == "PASS" else "offline",
+                                        "checks": {k: result[k] for k in ("server", "authorization", "models", "generation", "streaming", "tools")}}
+        else:
+            record["model_ids"] = [p.get("id") or p.get("name") or p.get("model") for p in result if isinstance(p, dict)]
+            if self._job_profile == self.profiles.active_id:
+                self.state["connection"]["state"] = "unknown"
+        try:
+            self.profiles.persist()
+        except OSError:
+            self._error("Не удалось сохранить результат проверки. Проверьте доступ к файлу профилей.")
+            return
+        self._emit()
+
+    def _devices(self):
+        import sounddevice as sd
+        from .audio import pyaudio
+        inputs = [{"id": i, "name": d["name"]} for i, d in enumerate(sd.query_devices()) if d["max_input_channels"] > 0]
+        loopbacks = []
+        if pyaudio:
+            pa = pyaudio.PyAudio()
+            try:
+                loopbacks = [{"id": int(d["index"]), "name": d["name"]} for d in pa.get_loopback_device_info_generator()]
+            finally:
+                pa.terminate()
+        self.state["devices"] = {"inputs": inputs, "loopbacks": loopbacks}
+
+    def _secret(self, identifier, remove=False):
+        draft = self.profiles.fork()
+        if remove:
+            key = ""
+        else:
+            dialog = QInputDialog(self.parent())
+            dialog.setWindowTitle("PySufler · защищённый ключ")
+            dialog.setLabelText("API-ключ вводится только в Python и хранится через Windows DPAPI.")
+            dialog.setTextEchoMode(QLineEdit.Password)
+            dialog.setOkButtonText("Сохранить")
+            dialog.setCancelButtonText("Отмена")
+            dialog.setStyleSheet("QDialog{background:#191b20;color:#ededf2} QLabel{color:#ededf2} QLineEdit{background:#272a31;color:white;border:1px solid #444854;border-radius:8px;padding:10px} QPushButton{padding:9px 20px;background:#343947;color:white;border:0;border-radius:8px}")
+            dialog.resize(520, 160)
+            if not dialog.exec():
+                dialog.setTextValue("")
+                dialog.deleteLater()
+                return
+            key = dialog.textValue().strip()
+            dialog.setTextValue("")
+            dialog.deleteLater()
+            if not key:
+                return
+        draft.update(identifier, {}, api_key=key)
+        if identifier == draft.active_id:
+            self._configure(draft.runtime_settings(self.settings), draft)
+        else:
+            draft.persist()
+            self.profiles = draft
+
+    @Slot(str, str, result=str)
+    def dispatch(self, action, payload):
+        try:
+            if len(payload) > 2_000_000:
+                raise ValueError("request too large")
+            data = json.loads(payload or "{}")
+            if not isinstance(data, dict) or contains_secret(data):
+                raise ValueError("credentials cannot cross QWebChannel")
+            self._dispatch(action, data)
+            if action.startswith(("profile:", "secret:")) or action == "model:select":
+                self._job += 1
+                if self._job_token:
+                    self._job_token.cancel()
+                if self.state["connection"]["state"] == "busy" and not self.session.is_generating:
+                    self.state["connection"]["state"] = "unknown"
+            self._emit()
+            return '{"ok":true}'
+        except Exception as exc:
+            message = str(exc) if isinstance(exc, RuntimeError) else "Не удалось выполнить действие. Проверьте параметры и доступ к локальным файлам."
+            self._error(message)
+            return '{"ok":false}'
+
+    def _dispatch(self, action, data):
+        if action == "ui:ready":
+            self.ready.emit()
+        elif action == "ui:update":
+            patch = {key: value for key, value in data.items() if key in ("theme", "collapsed", "split", "topmost")}
+            if patch.get("theme", "dark") not in ("dark", "light", "system"):
+                raise ValueError("theme")
+            if "split" in patch:
+                patch["split"] = max(25, min(70, float(patch["split"])))
+            for key in ("topmost", "collapsed"):
+                if key in patch and not isinstance(patch[key], bool):
+                    raise ValueError("boolean preference")
+            self.ui.update(patch)
+            self.window_action.emit("preferences", json.dumps(self.ui))
+        elif action == "window:mode":
+            self.ui["mode"] = "compact" if self.ui["mode"] == "full" else "full"
+            self.window_action.emit("mode", self.ui["mode"])
+        elif action in ("window:minimize", "window:close"):
+            self.window_action.emit(action.split(":")[1], "")
+        elif action == "question:set":
+            self.state.update(question=str(data.get("text", "")), questionEdited=True)
+        elif action == "question:transcript":
+            self.state.update(question=self.state["transcript"], questionEdited=False)
+        elif action == "answer:request":
+            question = str(data.get("question", self.state["question"])).strip()
+            if not question:
+                raise RuntimeError("Введите вопрос или запишите речь")
+            if self.session.is_generating:
+                return
+            self.state["question"] = question
+            self.settings.setdefault("_history_session", uuid.uuid4().hex)
+            self.session.settings["_history_session"] = self.settings["_history_session"]
+            self._retry = ("answer:request", {"question": question})
+            if self.state["questionEdited"]:
+                self.history.append(self.settings, "transcript.txt", question)
+            self.session.request_answer(question)
+        elif action == "answer:cancel":
+            self.session.cancel_answer()
+        elif action == "session:clear":
+            self.session.clear()
+            self.state.update(question="", answer="", transcript="", questionEdited=False, error=None)
+            self._retry = self._pending_answer = None
+            self.settings.pop("_history_session", None)
+        elif action == "record:toggle":
+            if self.session.audio.running:
+                self.session.stop_recording()
+            else:
+                self.settings["_history_session"] = uuid.uuid4().hex
+                self.session.start_recording(self.settings)
+                self._record_started = time.monotonic()
+            self._emit({"audio": self.audio_state()})
+        elif action == "devices:refresh":
+            if self.session.audio.running:
+                raise RuntimeError("Остановите запись перед обновлением устройств")
+            self._devices()
+        elif action == "settings:save":
+            updates = {key: value for key, value in data.items() if key in GLOBAL_KEYS}
+            for key in ("mic_enabled", "system_audio_enabled", "auto_system_loopback", "live_transcription", "save_history", "diagnostic_mode"):
+                if key in updates and not isinstance(updates[key], bool):
+                    raise ValueError("boolean setting")
+            for key in ("input_device", "system_audio_device"):
+                if key in updates and updates[key] is not None and (type(updates[key]) is not int or updates[key] < 0):
+                    raise ValueError("device setting")
+            for key, (low, high) in {"live_chunk_seconds": (1, 30), "chunk_seconds": (1, 120), "buffer_minutes": (1, 120)}.items():
+                if key in updates and (type(updates[key]) not in (int, float) or not low <= updates[key] <= high):
+                    raise ValueError("numeric setting")
+            if "system_audio_device" in updates:
+                updates["auto_system_loopback"] = updates["system_audio_device"] is None
+            if "whisper_url" in updates:
+                if updates["whisper_url"] == public_url(self.settings["whisper_url"]):
+                    updates["whisper_url"] = self.settings["whisper_url"]
+                elif public_url(updates["whisper_url"]) != updates["whisper_url"]:
+                    raise RuntimeError("Не указывайте секреты в URL сервиса")
+            if not isinstance(updates.get("mic_enabled", True), bool):
+                raise ValueError("mic flag")
+            settings = {**self.settings, **updates}
+            settings["mix_mic_and_system_audio"] = bool(settings["mic_enabled"] and settings["system_audio_enabled"])
+            self._configure(settings)
+            save_global_settings({k: v for k, v in self.settings.items() if not k.startswith("_")})
+        elif action == "profile:activate":
+            draft = self.profiles.fork()
+            draft.activate(data["id"])
+            self._configure(draft.runtime_settings(self.settings), draft)
+        elif action == "model:select":
+            draft = self.profiles.fork()
+            draft.update(draft.active_id, {"llm_model": str(data["model"])})
+            self._configure(draft.runtime_settings(self.settings), draft)
+        elif action == "profile:save":
+            draft = self.profiles.fork()
+            identifier = data.get("id") or draft.create(str(data.get("name", "Новый профиль")), data["settings"]["llm_api_type"])
+            current_url = draft.record(identifier)["settings"]["llm_url"]
+            if data["settings"].get("llm_url") == public_url(current_url):
+                data["settings"]["llm_url"] = current_url
+            elif public_url(data["settings"].get("llm_url", "")) != data["settings"].get("llm_url", ""):
+                raise RuntimeError("Введите API-ключ в защищённом окне, а не в URL")
+            draft.update(identifier, data["settings"], name=str(data.get("name", "Профиль")), scope=data.get("scope", "personal"))
+            if identifier == draft.active_id:
+                self._configure(draft.runtime_settings(self.settings), draft)
+            else:
+                draft.persist()
+                self.profiles = draft
+        elif action in ("profile:duplicate", "profile:delete"):
+            draft = self.profiles.fork()
+            if action.endswith("duplicate"):
+                draft.duplicate(data["id"])
+            else:
+                draft.delete(data["id"])
+            if draft.active_id != self.profiles.active_id:
+                self._configure(draft.runtime_settings(self.settings), draft)
+            else:
+                draft.persist()
+                self.profiles = draft
+        elif action in ("secret:edit", "secret:remove"):
+            self._secret(data["id"], action.endswith("remove"))
+        elif action in ("models:refresh", "connection:check"):
+            self._retry = (action, {"id": data["id"]} if data.get("id") else {})
+            self._background("models" if action.startswith("models") else "check", data.get("id"))
+        elif action == "clipboard:copy":
+            field = data.get("field")
+            if field not in ("answer", "question"):
+                raise ValueError("clipboard field")
+            QApplication.clipboard().setText(self.state[field])
+        elif action == "history:clear":
+            self.history.clear(self.profiles.active_id)
+        elif action == "history:open":
+            entry = next(item for item in self.history.list(self.profiles.active_id) if item["id"] == data["id"])
+            self.session.clear()
+            self.state.update(question=entry["text"] if entry["kind"] == "question" else "",
+                              answer=entry["text"] if entry["kind"] == "answer" else "", questionEdited=True)
+        elif action == "error:retry":
+            if self._retry:
+                retry, values = self._retry
+                self._dispatch(retry, values)
+        elif action == "error:dismiss":
+            self.state["error"] = None
+        else:
+            raise ValueError("unknown action")
+
+    def close(self):
+        self._closed = True
+        self.timer.stop()
+        self._job += 1
+        if self._job_token:
+            self._job_token.cancel()
+        self.session.close()

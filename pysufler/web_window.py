@@ -1,0 +1,144 @@
+"""Local-only React host. One window/view/backend for full and compact modes."""
+
+import base64
+import json
+import sys
+from pathlib import Path
+
+from PySide6.QtCore import QByteArray, QTimer, QUrl, Qt
+from PySide6.QtGui import QColor, QIcon
+from PySide6.QtWidgets import QApplication, QMainWindow
+from PySide6.QtWebChannel import QWebChannel
+from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineSettings, QWebEngineUrlRequestInterceptor
+from PySide6.QtWebEngineWidgets import QWebEngineView
+
+import config_manager as config
+from .profiles import _atomic_json
+from .web_backend import WebBackend
+
+ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
+FRONTEND = ROOT / "frontend" / "dist"
+
+
+class LocalRequests(QWebEngineUrlRequestInterceptor):
+    def interceptRequest(self, info):
+        url = info.requestUrl()
+        allowed = url.scheme() in ("qrc", "data", "blob")
+        if url.isLocalFile():
+            allowed = Path(url.toLocalFile()).resolve().is_relative_to(FRONTEND.resolve())
+        if not allowed:
+            info.block(True)
+
+
+class LocalPage(QWebEnginePage):
+    def acceptNavigationRequest(self, url, kind, main):
+        return url.isLocalFile() and Path(url.toLocalFile()).resolve() == (FRONTEND / "index.html").resolve()
+
+    def javaScriptConsoleMessage(self, level, message, line, source):
+        # Never log page content, model output or arguments of JS exceptions.
+        pass
+
+
+class WebWindow(QMainWindow):
+    def __init__(self, *, backend_factory=WebBackend):
+        super().__init__()
+        self.setWindowTitle("PySufler")
+        self.setWindowIcon(QIcon(str(ROOT / "meeting_helper.ico")))
+        self.setMinimumSize(720, 580)
+        self.resize(1240, 900)
+        self.preferences_path = config.APP_DIR / "ui.json"
+        try:
+            self.preferences = json.loads(self.preferences_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            self.preferences = {}
+        self.backend = backend_factory(self)
+        self.backend.ui.update({k: v for k, v in self.preferences.items()
+                                if k in ("theme", "collapsed", "mode", "topmost", "split")})
+        self.backend.window_action.connect(self._window_action)
+        self.view = QWebEngineView(self)
+        self.profile = QWebEngineProfile(self)  # off-the-record: no cookie/cache profile
+        self.profile.setPersistentCookiesPolicy(QWebEngineProfile.NoPersistentCookies)
+        self.interceptor = LocalRequests(self.profile)
+        self.profile.setUrlRequestInterceptor(self.interceptor)
+        self.page = LocalPage(self.profile, self.view)
+        self.view.setPage(self.page)
+        self.page.setBackgroundColor(QColor("#101114"))
+        options = self.page.settings()
+        for flag in (QWebEngineSettings.LocalStorageEnabled, QWebEngineSettings.LocalContentCanAccessRemoteUrls,
+                     QWebEngineSettings.JavascriptCanOpenWindows, QWebEngineSettings.JavascriptCanAccessClipboard,
+                     QWebEngineSettings.PluginsEnabled):
+            options.setAttribute(flag, False)
+        self.channel = QWebChannel(self.page)
+        self.channel.registerObject("backend", self.backend)
+        self.page.setWebChannel(self.channel)
+        self.setCentralWidget(self.view)
+        self._restore_mode(initial=True)
+        self.page.renderProcessTerminated.connect(self._renderer_failed)
+        if not (FRONTEND / "index.html").exists():
+            raise RuntimeError("Frontend не собран. Выполните npm ci и npm run build в frontend, либо запустите --classic.")
+        self.view.load(QUrl.fromLocalFile(str(FRONTEND / "index.html")))
+
+    def _save_preferences(self):
+        mode = self.backend.ui["mode"]
+        self.preferences.update(self.backend.ui)
+        self.preferences[mode + "Geometry"] = bytes(self.saveGeometry().toBase64()).decode("ascii")
+        try:
+            _atomic_json(self.preferences_path, self.preferences)
+        except OSError:
+            self.backend._error("Не удалось сохранить положение окна. Проверьте права на каталог настроек.")
+
+    def _restore_mode(self, initial=False):
+        compact = self.backend.ui["mode"] == "compact"
+        self.setMinimumSize(400 if compact else 720, 430 if compact else 580)
+        geometry = self.preferences.get(self.backend.ui["mode"] + "Geometry")
+        if geometry:
+            self.restoreGeometry(QByteArray.fromBase64(geometry.encode("ascii")))
+        else:
+            self.resize(480, 650) if compact else self.resize(1240, 900)
+        available = QApplication.primaryScreen().availableGeometry()
+        self.resize(min(self.width(), available.width()), min(self.height(), available.height()))
+        if not available.intersects(self.frameGeometry()):
+            self.move(available.topLeft())
+        self.setWindowFlag(Qt.WindowStaysOnTopHint, bool(self.backend.ui.get("topmost", False)))
+        if not initial:
+            self.show()
+
+    def _window_action(self, action, payload):
+        if action == "close":
+            self.close()
+        elif action == "minimize":
+            self.showMinimized()
+        elif action == "mode":
+            old = "full" if payload == "compact" else "compact"
+            self.preferences[old + "Geometry"] = bytes(self.saveGeometry().toBase64()).decode("ascii")
+            self._restore_mode()
+            self._save_preferences()
+        else:
+            self.setWindowFlag(Qt.WindowStaysOnTopHint, bool(self.backend.ui.get("topmost", False)))
+            self.show()
+            self._save_preferences()
+        self.page.setBackgroundColor(QColor("#f4f5f8" if self.backend.ui["theme"] == "light" else "#101114"))
+
+    def _renderer_failed(self, *args):
+        self.backend.session.cancel_answer()
+        if self.backend.session.audio.running:
+            self.backend.session.audio.close()
+        self.backend.state["error"] = {"message": "Окно интерфейса перезапущено. Запись и AI остановлены.", "retry": False}
+        QTimer.singleShot(300, self.view.reload)
+
+    def closeEvent(self, event):
+        self._save_preferences()
+        self.backend.close()
+        event.accept()
+
+
+def main():
+    if sys.platform == "win32":
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("PySufler")
+    app = QApplication.instance() or QApplication(sys.argv)
+    app.setApplicationName("PySufler")
+    app.setWindowIcon(QIcon(str(ROOT / "meeting_helper.ico")))
+    window = WebWindow()
+    window.show()
+    app.exec()

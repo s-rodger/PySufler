@@ -6,7 +6,7 @@ set "PYTHON_EXE=python.exe"
 if exist ".venv\Scripts\python.exe" set "PYTHON_EXE=.venv\Scripts\python.exe"
 
 echo Checking PySufler Python files...
-"%PYTHON_EXE%" -m compileall -q meeting_helper.py meeting_helper_modern_gui.py config_manager.py pysufler
+"%PYTHON_EXE%" -m compileall -q meeting_helper.py meeting_helper_modern_gui.py meeting_helper_web_gui.py config_manager.py pysufler
 if errorlevel 1 goto fail
 
 echo.
