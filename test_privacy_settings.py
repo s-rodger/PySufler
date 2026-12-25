@@ -14,7 +14,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import config_manager
 import meeting_helper
 import meeting_helper_modern_gui
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtCore import QCoreApplication, QEvent
 
 
 class _FakeMicStream:
@@ -45,6 +46,56 @@ class _FakePyAudio:
 
 
 class PrivacySettingsTest(unittest.TestCase):
+    def test_connection_change_clears_displayed_context(self):
+        from unittest.mock import Mock
+        config_manager.save_config({"live_transcription": False})
+        window = meeting_helper_modern_gui.ModernMeetingHelperGui()
+        window.question_box.setPlainText("previous connection question")
+        window.answer_box.setPlainText("previous connection answer")
+        window.session.history.add_exchange("previous q", "previous a")
+        dialog = Mock()
+        dialog.exec.return_value = meeting_helper_modern_gui.QDialog.Accepted
+        dialog.settings_result = {**window.settings, "connection_scope": "work"}
+        with patch.object(meeting_helper_modern_gui, "SettingsDialog", return_value=dialog):
+            window.open_settings()
+        self.assertEqual(window.question_box.toPlainText(), "")
+        self.assertEqual(window.answer_box.toPlainText(), "")
+        self.assertEqual(len(window.session.history), 0)
+        window.close()
+
+    def test_ui_events_are_window_scoped_and_stale_results_are_ignored(self):
+        config_manager.save_config({"live_transcription": False})
+        first = meeting_helper_modern_gui.ModernMeetingHelperGui()
+        second = meeting_helper_modern_gui.ModernMeetingHelperGui()
+        try:
+            generation = first.session.generation
+            first.bridge.transcript_event.emit(generation, "synthetic preview", False)
+            self.app.processEvents()
+            self.assertEqual(first.question_box.toPlainText(), "synthetic preview")
+            self.assertEqual(second.question_box.toPlainText(), "")
+            first.clear_fields()
+            first.bridge.transcript_event.emit(generation, "stale result", True)
+            first.bridge.answer_event.emit(generation, "stale answer")
+            self.app.processEvents()
+            self.assertEqual(first.question_box.toPlainText(), "")
+            self.assertEqual(first.answer_box.toPlainText(), "")
+        finally:
+            first.close()
+            second.close()
+
+    def test_settings_keep_connection_scope_and_extension_settings(self):
+        settings = config_manager.normalize_settings({
+            "connection_scope": "work", "extension_setting": {"enabled": True},
+        })
+        with patch.object(meeting_helper_modern_gui.SettingsDialog, "_fill_audio_devices"):
+            dialog = meeting_helper_modern_gui.SettingsDialog(settings)
+        try:
+            collected = dialog._collect()
+            self.assertEqual(collected["connection_scope"], "work")
+            self.assertEqual(collected["extension_setting"], {"enabled": True})
+        finally:
+            dialog.close()
+
     def test_wasapi_reader_finishes_before_stream_close(self):
         config_manager.save_config({"live_transcription": False})
         window = meeting_helper_modern_gui.ModernMeetingHelperGui()
@@ -61,7 +112,7 @@ class PrivacySettingsTest(unittest.TestCase):
                 return np.zeros(count, dtype=np.int16).tobytes()
 
             def stop_stream(self):
-                if window._system_reader_thread is not None:
+                if window.audio._system_reader_thread is not None:
                     raise AssertionError("reader must be joined first")
                 stopped.set()
 
@@ -69,20 +120,20 @@ class PrivacySettingsTest(unittest.TestCase):
                 if not stopped.is_set():
                     raise AssertionError("stop must precede close")
 
-        window.system_stream = Stream()
-        window.system_pa = _FakePyAudio()
-        window._recording_stop = threading.Event()
-        reader = threading.Thread(target=window._system_audio_reader, args=(
-            1, 16000, window.system_stream, window._recording_stop
+        window.audio.system_stream = Stream()
+        window.audio.system_pa = _FakePyAudio()
+        window.audio.stop_event = threading.Event()
+        reader = threading.Thread(target=window.audio._system_audio_reader, args=(
+            1, 16000, window.audio.system_stream, window.audio.stop_event
         ))
-        window._system_reader_thread = reader
+        window.audio._system_reader_thread = reader
         reader.start()
         self.assertTrue(entered.wait(1))
         window._close_audio_streams()
         self.assertFalse(reader.is_alive())
         self.assertTrue(stopped.is_set())
-        self.assertIsNone(window.system_stream)
-        self.assertIsNone(window.system_pa)
+        self.assertIsNone(window.audio.system_stream)
+        self.assertIsNone(window.audio.system_pa)
         window.close()
 
     def test_openwebui_standalone_chat_id(self):
@@ -111,6 +162,13 @@ class PrivacySettingsTest(unittest.TestCase):
             item.start()
 
     def tearDown(self):
+        # close() only hides QWidget; dispose native objects on Qt's UI thread,
+        # before Python cyclic GC or the temporary config is torn down.
+        for widget in self.app.topLevelWidgets():
+            if isinstance(widget, QWidget):
+                widget.close()
+                widget.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
         for item in reversed(self.path_patches):
             item.stop()
         self.temp_dir.cleanup()
@@ -166,11 +224,11 @@ class PrivacySettingsTest(unittest.TestCase):
                 window = meeting_helper_modern_gui.ModernMeetingHelperGui()
 
                 def start_fake_system():
-                    window.system_stream = _FakeSystemStream()
-                    window.system_pa = _FakePyAudio()
+                    window.audio.system_stream = _FakeSystemStream()
+                    window.audio.system_pa = _FakePyAudio()
 
                 with patch.object(meeting_helper_modern_gui.sd, "InputStream", _FakeMicStream), patch.object(
-                    window, "_start_system_audio_loopback", side_effect=start_fake_system
+                    window.audio, "start_system_audio", side_effect=start_fake_system
                 ) as system_start:
                     window.start_recording()
                     self.assertTrue(window.is_recording)

@@ -1,6 +1,6 @@
 import unittest
 
-from meeting_helper_modern_gui import merge_transcription_chunks
+from pysufler.transcription import merge_transcription_chunks
 
 
 class MergeTranscriptionChunksTest(unittest.TestCase):

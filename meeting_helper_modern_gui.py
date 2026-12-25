@@ -1,8 +1,8 @@
 import math
 import os
-import re
 import threading
 import time
+import weakref
 from pathlib import Path
 
 import numpy as np
@@ -39,21 +39,18 @@ from config_manager import (
     normalize_settings,
     save_config,
 )
+from pysufler.audio import AudioCapture
+from pysufler.providers import ProviderRegistry
+from pysufler.session import SessionController
+
 from meeting_helper import (
-    audio_to_wav_bytes,
     build_llm_request,
-    ConversationHistory,
     get_system_audio_device,
     load_settings,
-    mix_audio_tracks,
-    parse_llm_response,
     record_system_audio_loopback,
-    resample_audio,
-    save_history_entry,
 )
 
 SAMPLE_RATE = 16000
-CHANNELS = 1
 APP_NAME = "PySufler"
 APP_DISPLAY_NAME = "PySufler — Суфлёр совещаний"
 APP_ID = "PySufler"
@@ -104,71 +101,28 @@ class _Bridge(QObject):
     set_question_sig    = Signal(str)
     set_answer_sig      = Signal(str)
     append_question_sig = Signal(str)
-
-_bridge = _Bridge()
-
-
-def _normalize_transcription_text(text: str) -> str:
-    return re.sub(r"\s+", " ", (text or "").strip())
+    status_event = Signal(int, str)
+    transcript_event = Signal(int, str, bool)
+    answer_event = Signal(int, str)
 
 
-def _clean_live_transcription_text(text: str) -> str:
-    text = _normalize_transcription_text(text)
-    # Whisper sometimes emits "..." as a no-speech or unfinished-preview marker.
-    if re.fullmatch(r"[.\s…]+", text):
-        return ""
-    return re.sub(r"\s*\.{3,}\s*$", "", text).strip()
+def _signal_sender(bridge, name):
+    """Workers must not retain an owning reference to a Qt window/bridge."""
+    reference = weakref.ref(bridge)
+
+    def send(*args):
+        target = reference()
+        if target is not None:
+            try:
+                getattr(target, name).emit(*args)
+            except RuntimeError:
+                # The C++ window may already be destroyed while HTTP completes.
+                pass
+
+    return send
 
 
-def _word_key(word: str) -> str:
-    return re.sub(r"^[^\wа-яА-ЯёЁ]+|[^\wа-яА-ЯёЁ]+$", "", word, flags=re.UNICODE).lower()
-
-
-def _has_meaningful_text(text: str) -> bool:
-    return bool(re.search(r"[\wа-яА-ЯёЁ]", text or "", flags=re.UNICODE))
-
-
-def _dedupe_boundary_words(existing: str, tail: str, max_words=4) -> str:
-    existing_words = existing.split()
-    tail_words = tail.split()
-    if not existing_words or not tail_words:
-        return tail
-    existing_keys = [_word_key(word) for word in existing_words]
-    tail_keys = [_word_key(word) for word in tail_words]
-    for size in range(min(max_words, len(existing_words), len(tail_words)), 0, -1):
-        if existing_keys[-size:] == tail_keys[:size]:
-            return " ".join(tail_words[size:])
-    return tail
-
-
-def merge_transcription_chunks(existing: str, new_chunk: str) -> str:
-    """Merge Whisper chunks without truncating text or duplicating overlap."""
-    existing = _normalize_transcription_text(existing)
-    new_chunk = _clean_live_transcription_text(new_chunk)
-    if not _has_meaningful_text(new_chunk):
-        return existing
-    if not existing:
-        return new_chunk
-    if new_chunk == existing or new_chunk in existing:
-        return existing
-    if new_chunk.startswith(existing):
-        return new_chunk
-    if existing.endswith(new_chunk):
-        return existing
-
-    existing_words = existing.split()
-    new_words = new_chunk.split()
-    existing_keys = [_word_key(word) for word in existing_words]
-    new_keys = [_word_key(word) for word in new_words]
-
-    max_overlap = min(len(existing_words), len(new_words))
-    for size in range(max_overlap, 0, -1):
-        if existing_keys[-size:] == new_keys[:size]:
-            tail = " ".join(new_words[size:])
-            return f"{existing} {tail}".strip() if tail else existing
-
-    tail = _dedupe_boundary_words(existing, new_chunk)
-    return f"{existing} {tail}".strip() if tail else existing
+from pysufler.transcription import merge_transcription_chunks, _clean_live_transcription_text
 
 
 def log_whisper_diagnostic(enabled: bool, event: str, **metrics):
@@ -1989,6 +1943,7 @@ class SettingsDialog(QDialog):
         if not api_key and self._initial_api_key:
             api_key = self._initial_api_key
         return normalize_settings({
+            **self._initial_settings,
             "whisper_url": self.whisper_url.text().strip(),
             "llm_url": self.llm_url.text().strip(),
             "llm_api_type": self.llm_api_type.currentText().strip().lower(),
@@ -2068,30 +2023,10 @@ class SettingsDialog(QDialog):
         self.model_status.setStyleSheet(f"color: {colors.get(level, '#93c5fd')}; background: transparent;")
 
     def _request_models(self):
-        settings = self._collect()
-        url = settings["llm_url"].rstrip("/")
-        if settings["llm_api_type"] in ("openwebui", "openai"):
-            if "/api/chat/completions" in url:
-                models_url = url.replace("/api/chat/completions", "/api/models")
-            elif "/v1/chat/completions" in url:
-                models_url = url.replace("/v1/chat/completions", "/v1/models")
-            else:
-                models_url = url.rsplit("/", 1)[0] + "/models"
-        elif settings["llm_api_type"] == "ollama":
-            models_url = url.replace("/api/chat", "/api/tags")
-        else:
-            models_url = url.replace("/api/generate", "/api/tags")
-        headers = {}
-        if settings["openai_api_key"]:
-            headers["Authorization"] = f"Bearer {settings['openai_api_key']}"
-        response = requests.get(models_url, headers=headers, timeout=min(settings["llm_timeout"], 30))
-        response.raise_for_status()
-        data = response.json()
-        if "data" in data:
-            return [item.get("id") for item in data["data"] if item.get("id")]
-        if "models" in data:
-            return [item.get("name") or item.get("model") for item in data["models"] if item.get("name") or item.get("model")]
-        return []
+        models = ProviderRegistry().create(self._collect()).list_models()
+        return [item.get("id") or item.get("name") or item.get("model")
+                for item in models if isinstance(item, dict)
+                and (item.get("id") or item.get("name") or item.get("model"))]
 
     def check_connection(self):
         lines = []
@@ -2166,30 +2101,22 @@ class ModernMeetingHelperGui(QWidget):
 
         self.settings = load_settings()
 
-        self.stream = None
-        self.system_stream = None
-        self.system_pa = None
-        self.frames = []
-        self.system_frames = []
-        self.full_frames = []
-        self.full_system_frames = []
-        self.frames_lock = threading.Lock()
-        self.system_frames_lock = threading.Lock()
-        self.is_recording = False
-        self.system_audio_active = False
-        self.system_audio_seen = False
-        self.system_audio_has_signal = False
-        self._system_status_reported = False
+        self.bridge = _Bridge(self)
+        self.session = SessionController(
+            self.settings,
+            on_status=_signal_sender(self.bridge, "status_event"),
+            on_transcript=_signal_sender(self.bridge, "transcript_event"),
+            on_answer=_signal_sender(self.bridge, "answer_event"),
+            diagnostic=log_whisper_diagnostic,
+        )
+        self.audio = self.session.audio
         self.recording_started_at = None
-        self.audio_level = 0.0
         self._drag_pos = None
         self._resize_margin = 10
         self._resize_edges = ""
         self._resize_start_global = None
         self._resize_start_geom = None
-        self._last_live_text = ""
-        self._llm_checked = False
-        self.conversation_history = ConversationHistory(max_exchanges=5)
+        self.conversation_history = self.session.history
 
         self._build_ui()
         self._connect_bridge()
@@ -2202,11 +2129,40 @@ class ModernMeetingHelperGui(QWidget):
 
     # ── Bridge ────────────────────────────────────────────────────────────────
 
+    @property
+    def is_recording(self):
+        return self.audio.running
+
+    @property
+    def audio_level(self):
+        return self.audio.audio_level
+
+    @audio_level.setter
+    def audio_level(self, value):
+        self.audio.audio_level = value
+
+    def _receive_status(self, generation, text):
+        if self.session.is_current(generation):
+            self.set_status(text)
+
+    def _receive_transcript(self, generation, text, final):
+        if not self.session.is_current(generation):
+            return
+        self._append_question_text(text)
+
+    def _receive_answer(self, generation, text):
+        if self.session.is_current(generation):
+            self._set_answer_text(text)
+            self._refresh_mode_label()
+
     def _connect_bridge(self):
-        _bridge.set_status_sig.connect(self.set_status)
-        _bridge.set_question_sig.connect(self._set_question_text)
-        _bridge.set_answer_sig.connect(self._set_answer_text)
-        _bridge.append_question_sig.connect(self._append_question_text)
+        self.bridge.set_status_sig.connect(self.set_status)
+        self.bridge.set_question_sig.connect(self._set_question_text)
+        self.bridge.set_answer_sig.connect(self._set_answer_text)
+        self.bridge.append_question_sig.connect(self._append_question_text)
+        self.bridge.status_event.connect(self._receive_status)
+        self.bridge.transcript_event.connect(self._receive_transcript)
+        self.bridge.answer_event.connect(self._receive_answer)
 
     # ── Build UI ──────────────────────────────────────────────────────────────
 
@@ -2607,6 +2563,7 @@ class ModernMeetingHelperGui(QWidget):
     def _on_toggle(self, v: bool):
         self.settings["system_audio_enabled"] = v
         save_config(self.settings)
+        self.session.configure(self.settings)
         self._refresh_mode_label()
 
     def _refresh_mode_label(self):
@@ -2630,8 +2587,11 @@ class ModernMeetingHelperGui(QWidget):
         if dialog.exec() != QDialog.Accepted:
             return
         self.settings = dialog.settings_result
+        if self.session.configure(self.settings):
+            # Do not submit a previous connection's visible text to a new one.
+            self.question_box.clear()
+            self.answer_box.clear()
         self.toggle.setChecked(bool(self.settings["system_audio_enabled"]))
-        self._llm_checked = False
         self._refresh_mode_label()
         self.set_status("Настройки сохранены")
 
@@ -2644,183 +2604,32 @@ class ModernMeetingHelperGui(QWidget):
             self.start_recording()
 
     def start_recording(self):
-        if self.stream is not None or self.system_stream is not None:
-            try:
-                self._close_audio_streams()
-            except Exception:
-                self.set_error("предыдущий аудиопоток ещё завершается")
-                return
-        self._recording_id = getattr(self, "_recording_id", 0) + 1
-        self._recording_stop = threading.Event()
-        self._mic_signal_at = 0.0
-        self._sys_signal_at = 0.0
-        with self.frames_lock:
-            self.frames = []
-            self.full_frames = []
-        with self.system_frames_lock:
-            self.system_frames = []
-            self.full_system_frames = []
         self.settings["system_audio_enabled"] = self.toggle.isChecked()
-        self.system_audio_active = False
-        self.system_audio_seen = False
-        self.system_audio_has_signal = False
-        self._system_status_reported = False
-
         try:
-            self.stream = sd.InputStream(
-                samplerate=SAMPLE_RATE, channels=CHANNELS, dtype="int16",
-                device=self.settings["input_device"],
-                callback=self.audio_callback,
-            )
-            self.stream.start()
-        except Exception as exc:
-            self.stream = None
-            self.set_error(f"не удалось начать запись: {exc}")
+            status = self.session.start_recording(self.settings)
+        except Exception:
+            self.set_error("не удалось начать запись; проверьте аудиоустройства")
             return
-
-        self.is_recording = True
         self.toggle.setEnabled(False)
         self.recording_started_at = time.time()
-        self._last_live_text = ""
+        self.listen_btn.configure(text="Стоп", fg_color=QColor(74, 20, 40), border_color=RED)
+        self.set_status(status)
 
-        system_warning = None
-        if self.settings.get("system_audio_enabled", True):
-            try:
-                self._start_system_audio_loopback()
-                self.system_audio_active = True
-                self.set_status("Системный звук: обнаружен")
-            except Exception as exc:
-                self.system_stream = None
-                self.system_pa = None
-                self.system_audio_active = False
-                system_warning = f"Звук системы недоступен, слушаю микрофон: {str(exc)[:60]}"
-
-        self.listen_btn.configure(
-            text="Стоп",
-            fg_color=QColor(74, 20, 40),
-            border_color=RED,
-        )
-        if system_warning:
-            self.set_status(system_warning)
-        elif not self.settings.get("system_audio_enabled", True):
-            self.set_status("Слушаю...")
-
-        if self.settings.get("live_transcription", False):
-            threading.Thread(target=self._live_transcription_worker,
-                             args=(self._recording_id, self._recording_stop), daemon=True).start()
-
-    def audio_callback(self, indata, frames, time_info, status):
-        if indata.size and np.max(np.abs(indata.astype(np.int32))) > 120:
-            self._mic_signal_at = time.monotonic()
-        if status:
-            _bridge.set_status_sig.emit("Предупреждение аудиопотока")
-        self._update_audio_level(indata)
-        with self.frames_lock:
-            self.frames.append(indata.copy())
-            self.full_frames.append(indata.copy())
-
-    def system_audio_callback(self, indata, frames, time_info, status):
-        if status:
-            _bridge.set_status_sig.emit("Звук системы нестабилен")
-        self._update_audio_level(indata)
-        with self.system_frames_lock:
-            self.system_frames.append(indata.copy())
 
     def _start_system_audio_loopback(self):
-        if pyaudio is None:
-            raise RuntimeError("pyaudiowpatch не установлен")
-        self.system_pa = pyaudio.PyAudio()
-        device_index = get_system_audio_device(self.settings)
-        if device_index is None:
-            raise RuntimeError("loopback device не найден")
-        info = self.system_pa.get_device_info_by_index(device_index)
-        if not info.get("isLoopbackDevice"):
-            try:
-                info = self.system_pa.get_wasapi_loopback_analogue_by_index(device_index)
-                device_index = int(info["index"])
-            except Exception as exc:
-                raise RuntimeError(f"выбрано не loopback-устройство: {device_index}") from exc
-        channels = max(1, min(2, int(info.get("maxInputChannels", 1))))
-        source_rate = int(info.get("defaultSampleRate", SAMPLE_RATE))
-        self.system_stream = self.system_pa.open(
-            format=pyaudio.paInt16,
-            channels=channels,
-            rate=source_rate,
-            input=True,
-            input_device_index=device_index,
-            frames_per_buffer=1024,
-        )
-        self._system_reader_thread = threading.Thread(
-            target=self._system_audio_reader,
-            args=(channels, source_rate, self.system_stream, self._recording_stop),
-            daemon=True,
-        )
-        self._system_reader_thread.start()
+        self.audio.start_system_audio()
 
-    def _system_audio_reader(self, channels, source_rate, stream, stop_event):
-        while not stop_event.is_set():
-            try:
-                # Never block in read while the UI is waiting to close WASAPI.
-                available = stream.get_read_available()
-                if available <= 0:
-                    stop_event.wait(0.01)
-                    continue
-                data = stream.read(min(1024, available), exception_on_overflow=False)
-                chunk = np.frombuffer(data, dtype=np.int16).reshape(-1, channels)
-                chunk = resample_audio(chunk, source_rate, SAMPLE_RATE)
-                chunk = np.asarray(chunk, dtype=np.int16)
-                self.system_audio_seen = True
-                peak = int(np.max(np.abs(chunk))) if chunk.size else 0
-                if peak > 120:
-                    self._sys_signal_at = time.monotonic()
-                    self.system_audio_has_signal = True
-                    if not self._system_status_reported:
-                        self._system_status_reported = True
-                        _bridge.set_status_sig.emit("Системный звук: запись идёт")
-                self._update_audio_level(chunk)
-                with self.system_frames_lock:
-                    self.system_frames.append(chunk.copy())
-                    self.full_system_frames.append(chunk.copy())
-            except Exception as exc:
-                self.system_audio_active = False
-                _bridge.set_status_sig.emit(f"Звук системы недоступен: {str(exc)[:70]}")
-                break
 
     def _close_audio_streams(self):
-        stop_event = getattr(self, "_recording_stop", None)
-        if stop_event is not None:
-            stop_event.set()
-        reader = getattr(self, "_system_reader_thread", None)
-        if reader is not None:
-            reader.join(timeout=3)
-            if reader.is_alive():
-                raise RuntimeError("системный аудиопоток ещё завершается; повторите остановку")
-            self._system_reader_thread = None
-        # No PortAudio read may remain in flight before close/terminate.
-        errors = []
-        for attr, stop_method in (("stream", "stop"), ("system_stream", "stop_stream")):
-            stream = getattr(self, attr, None)
-            if stream is not None:
-                try:
-                    getattr(stream, stop_method)()
-                    stream.close()
-                    setattr(self, attr, None)
-                except Exception as exc:
-                    errors.append(type(exc).__name__)
-        if self.system_pa is not None and self.system_stream is None:
-            self.system_pa.terminate()
-            self.system_pa = None
-        self.system_audio_active = False
-        if errors:
-            raise RuntimeError("не удалось освободить аудиопоток: " + ", ".join(errors))
+        self.audio.close()
 
     def _refresh_source_indicators(self):
         now = time.monotonic()
         for label, name, active, last_signal in (
-            (self.mic_indicator, "MIC", self.is_recording and self.stream is not None,
-             getattr(self, "_mic_signal_at", 0.0)),
-            (self.sys_indicator, "SYS", self.is_recording and self.system_audio_active,
-             getattr(self, "_sys_signal_at", 0.0)),
+            (self.mic_indicator, "MIC", self.is_recording and self.audio.stream is not None,
+             self.audio.mic_signal_at),
+            (self.sys_indicator, "SYS", self.is_recording and self.audio.system_audio_active,
+             self.audio.sys_signal_at),
         ):
             state = "Выключен" if not active else (
                 "Есть сигнал" if last_signal > 0 and now - last_signal < 1.0 else "Поток открыт"
@@ -2829,207 +2638,24 @@ class ModernMeetingHelperGui(QWidget):
             color = GREEN if active and state == "Есть сигнал" else CYAN if active else MUTED
             label.setStyleSheet(f"color: {color.name()}; background: transparent;")
 
-    def _update_audio_level(self, indata):
-        try:
-            samples = indata.astype(np.float32)
-            rms = float(np.sqrt(np.mean(samples * samples)) / 32768.0)
-        except Exception:
-            return
-        level = min(1.0, rms * 9.0)
-        self.audio_level = max(level, self.audio_level * 0.82)
 
     def stop_recording(self):
-        self.is_recording = False
         self.toggle.setEnabled(True)
-        was_system_audio_active = self.system_audio_active
-        self.listen_btn.configure(
-            text="Запись",
-            fg_color=CYAN_DIM,
-            border_color=CYAN,
-        )
+        self.listen_btn.configure(text="Запись", fg_color=CYAN_DIM, border_color=CYAN)
         self.audio_level = 0.0
-
         try:
-            self._close_audio_streams()
-        except Exception as exc:
-            self.set_error(f"не удалось остановить запись: {exc}")
-            return
-
-        with self.frames_lock:
-            frames = list(self.frames)
-            self.frames = []
-            full_frames = list(self.full_frames)
-            self.full_frames = []
-        with self.system_frames_lock:
-            system_frames = list(self.system_frames)
-            self.system_frames = []
-            full_system_frames = list(self.full_system_frames)
-            self.full_system_frames = []
-
-        if self.settings.get("system_audio_enabled", True) and was_system_audio_active:
-            if not system_frames or not self.system_audio_has_signal:
-                self.set_status("Системный звук: тишина/нет данных")
-
-        # ── Live mode: after Stop, replace the preview with full final transcription ──
-        if self.settings.get("live_transcription", False):
-            self.set_status("Запись остановлена")
-            if full_frames or full_system_frames:
-                audio = self._mix_frames(full_frames, full_system_frames)
-                if audio is not None:
-                    threading.Thread(target=self._live_final_worker,
-                                     args=(audio, self._recording_id), daemon=True).start()
-            return
-
-        # ── Normal mode: transcribe everything at once ─────────────────────────────
-        if not frames and not system_frames:
-            self.set_status("Ничего не распознано")
-            return
-
-        audio = self._mix_frames(frames, system_frames)
-        if audio is None:
-            self.set_status("Ничего не распознано")
-            return
-        self.set_status("Распознаю...")
-        threading.Thread(target=self._transcribe_worker, args=(audio, self._recording_id), daemon=True).start()
+            self.session.stop_recording()
+        except Exception:
+            self.set_error("не удалось остановить аудиопоток; повторите остановку")
 
     def _mix_frames(self, frames, system_frames):
-        """Mix mic and system frame lists into a single int16 array, or None if empty."""
-        tracks = []
-        system_enabled = self.settings.get("system_audio_enabled", False)
-        mix_sources = self.settings.get("mix_mic_and_system_audio", True)
-        if frames and (not system_enabled or mix_sources):
-            tracks.append(np.concatenate(frames, axis=0))
-        if system_frames and system_enabled:
-            tracks.append(np.concatenate(system_frames, axis=0))
-        return mix_audio_tracks(tracks) if tracks else None
+        return AudioCapture.mix_frames(self.settings, frames, system_frames)
 
     # ── Transcription ─────────────────────────────────────────────────────────
 
-    def _live_transcription_worker(self, recording_id, stop_event):
-        """Background loop: grab a chunk every N seconds and send to Whisper."""
-        chunk_sec = max(1, self.settings.get("live_chunk_seconds", 2))
-        while not stop_event.wait(chunk_sec):
-            if stop_event.is_set():
-                break
-            with self.frames_lock:
-                frames = list(self.frames)
-                self.frames = []
-            with self.system_frames_lock:
-                system_frames = list(self.system_frames)
-                self.system_frames = []
-
-            audio = self._mix_frames(frames, system_frames)
-            if audio is None:
-                continue
-
-            _bridge.set_status_sig.emit("Распознавание в реальном времени...")
-            try:
-                raw_response, text = self.transcribe_audio_with_raw(audio)
-            except Exception as exc:
-                log_whisper_diagnostic(
-                    self.settings.get("diagnostic_mode", False),
-                    "whisper_live_error",
-                    error_type=type(exc).__name__,
-                )
-                if not stop_event.is_set():
-                    _bridge.set_status_sig.emit(f"Ошибка: {str(exc)[:90]}")
-                continue
-
-            if stop_event.is_set() or recording_id != self._recording_id:
-                return
-            cleaned = _clean_live_transcription_text(text)
-            merged = merge_transcription_chunks(self._last_live_text, cleaned)
-            log_whisper_diagnostic(
-                self.settings.get("diagnostic_mode", False),
-                "whisper_live_chunk",
-                raw_bytes=len(raw_response.encode("utf-8")),
-                extracted_chars=len(text),
-                cleaned_chars=len(cleaned),
-                merged_chars=len(merged),
-            )
-            if merged == self._last_live_text:
-                if self.is_recording:
-                    _bridge.set_status_sig.emit("Слушаю...")
-                continue
-
-            self._last_live_text = merged
-            _bridge.append_question_sig.emit(merged)
-            _bridge.set_status_sig.emit("Промежуточный текст")
-
-    def _live_final_worker(self, audio, recording_id):
-        """Transcribe the full recording after Stop and replace the live preview."""
-        _bridge.set_status_sig.emit("Распознаю...")
-        try:
-            text = self.transcribe_audio(audio)
-        except Exception as exc:
-            log_whisper_diagnostic(
-                self.settings.get("diagnostic_mode", False),
-                "whisper_final_error",
-                error_type=type(exc).__name__,
-            )
-            if recording_id == self._recording_id:
-                _bridge.set_status_sig.emit(f"Ошибка: {str(exc)[:90]}")
-            return
-        if recording_id != self._recording_id:
-            return
-        if not text:
-            _bridge.set_status_sig.emit("Ничего не распознано")
-            return
-        self._last_live_text = text
-        _bridge.set_question_sig.emit(text)
-        _bridge.set_status_sig.emit("Финальный текст готов")
-
-    def _transcribe_worker(self, audio, recording_id):
-        try:
-            text = self.transcribe_audio(audio)
-        except Exception as exc:
-            log_whisper_diagnostic(
-                self.settings.get("diagnostic_mode", False),
-                "whisper_error",
-                error_type=type(exc).__name__,
-            )
-            if recording_id == self._recording_id:
-                _bridge.set_status_sig.emit(f"Ошибка: {str(exc)[:90]}")
-            return
-        if recording_id != self._recording_id:
-            return
-        if not text:
-            _bridge.set_status_sig.emit("Ничего не распознано")
-            return
-        _bridge.set_question_sig.emit(text)
-        _bridge.set_status_sig.emit("Готов")
-
-    def transcribe_audio(self, audio):
-        _, text = self.transcribe_audio_with_raw(audio)
-        return text
-
-    def transcribe_audio_with_raw(self, audio):
-        wav_buffer = audio_to_wav_bytes(audio, SAMPLE_RATE)
-        files = {"file": ("question.wav", wav_buffer, "audio/wav")}
-        data = {"model": "whisper-1", "language": self.settings["language"]}
-        try:
-            response = requests.post(
-                self.settings["whisper_url"], files=files, data=data, timeout=120)
-            response.raise_for_status()
-        except requests.HTTPError as exc:
-            code = exc.response.status_code if exc.response is not None else "unknown"
-            body = exc.response.text if exc.response is not None else ""
-            raise RuntimeError(f"Whisper HTTP {code}: {body[:300]}") from exc
-        except requests.RequestException as exc:
-            raise RuntimeError(f"ошибка подключения к Whisper: {exc}") from exc
-        raw_response = response.text
-        try:
-            payload = response.json()
-        except ValueError as exc:
-            raise RuntimeError(f"Whisper вернул не JSON: {response.text[:300]}") from exc
-        return raw_response, payload.get("text", "").strip()
 
     def _set_question_text(self, text: str):
         self.question_box.setPlainText(text)
-        try:
-            save_history_entry(self.settings, "transcript.txt", text)
-        except OSError:
-            self.set_error("не удалось сохранить локальную историю")
 
     def _set_answer_text(self, text: str):
         self.answer_box.setPlainText(text)
@@ -3050,33 +2676,13 @@ class ModernMeetingHelperGui(QWidget):
     # ── LLM ──────────────────────────────────────────────────────────────────
 
     def _models_url(self):
-        url = self.settings["llm_url"]
-        if "/api/chat/completions" in url:
-            return url.split("/api/chat/completions")[0] + "/api/models"
-        if "/v1/chat/completions" in url:
-            return url.split("/v1/chat/completions")[0] + "/v1/models"
-        return url.rstrip("/") + "/api/models"
+        return self.session.answers.registry.create(self.settings).models_url()
 
     def _auth_headers(self):
-        headers = {}
-        if self.settings["openai_api_key"]:
-            headers["Authorization"] = f"Bearer {self.settings['openai_api_key']}"
-        return headers
+        return self.session.answers.registry.create(self.settings).headers()
 
     def _check_llm_ready(self):
-        response = requests.get(
-            self._models_url(),
-            headers=self._auth_headers(),
-            timeout=10,
-        )
-        response.raise_for_status()
-        data = response.json()
-        models = data.get("data", [])
-        model_ids = {item.get("id") or item.get("name") for item in models}
-        if self.settings["llm_model"] not in model_ids:
-            raise RuntimeError(f"модель {self.settings['llm_model']} не найдена на сервере")
-        self._llm_checked = True
-        return models
+        return self.session.answers.registry.create(self.settings).check_ready()
 
     def run_diagnostics(self):
         self.set_status("Проверяю подключение...")
@@ -3136,79 +2742,35 @@ class ModernMeetingHelperGui(QWidget):
                 except Exception as exc:
                     lines.append(f"System audio capture: ошибка захвата: {exc}")
 
-            _bridge.set_answer_sig.emit("\n".join(lines))
-            _bridge.set_status_sig.emit("Диагностика завершена")
+            self.bridge.set_answer_sig.emit("\n".join(lines))
+            self.bridge.set_status_sig.emit("Диагностика завершена")
         except Exception as exc:
             lines.append(f"Ошибка: {exc}")
-            _bridge.set_answer_sig.emit("\n".join(lines))
-            _bridge.set_status_sig.emit(f"Ошибка: {str(exc)[:90]}")
+            self.bridge.set_answer_sig.emit("\n".join(lines))
+            self.bridge.set_status_sig.emit(f"Ошибка: {str(exc)[:90]}")
 
     def request_answer(self):
-        question = self.question_box.toPlainText().strip()
-        if not question:
-            self.set_status("Ничего не распознано")
-            return
-        self.set_status("Запрашиваю ответ...")
-        threading.Thread(target=self._answer_worker, args=(question,), daemon=True).start()
+        self.session.request_answer(self.question_box.toPlainText())
 
-    def _answer_worker(self, question: str):
-        try:
-            answer = self.ask_llm(question)
-        except Exception as exc:
-            _bridge.set_status_sig.emit(f"Ошибка: {str(exc)[:90]}")
-            return
-        self.conversation_history.add_exchange(question, answer)
-        save_history_entry(self.settings, "suggestions.txt", answer)
-        _bridge.set_answer_sig.emit(answer)
-        _bridge.set_status_sig.emit("Ответ получен")
-        QTimer.singleShot(0, self._refresh_mode_label)
 
     def ask_llm(self, question: str):
-        if not self._llm_checked:
-            self._check_llm_ready()
-        payload = build_llm_request(self.settings, question,
-                                    self.conversation_history.get_messages())
-        if payload is None:
-            raise RuntimeError("некорректный LLM_API_TYPE")
-        try:
-            response = requests.post(
-                self.settings["llm_url"],
-                json=payload,
-                headers=self._auth_headers(),
-                timeout=min(90, self.settings["llm_timeout"]),
-            )
-            response.raise_for_status()
-        except requests.HTTPError as exc:
-            code = exc.response.status_code if exc.response is not None else "unknown"
-            if code == 404:
-                detail = "Проверьте URL и модель. В Open WebUI очистите chat_id."
-            elif code in (401, 403):
-                detail = "Проверьте API-ключ и права доступа к модели."
-            else:
-                detail = "Сервер не выполнил запрос. Проверьте настройки LLM и доступность сервиса."
-            raise RuntimeError(f"LLM HTTP {code}. {detail}") from exc
-        except requests.RequestException as exc:
-            raise RuntimeError(f"ошибка подключения к LLM: {exc}") from exc
-        try:
-            return parse_llm_response(self.settings, response)
-        except (ValueError, KeyError, IndexError, TypeError) as exc:
-            raise RuntimeError(
-                f"не удалось разобрать ответ LLM: {response.text[:300]}") from exc
+        return self.session.answers.answer(
+            self.settings, question, self.conversation_history.get_messages())
 
     # ── Misc ─────────────────────────────────────────────────────────────────
 
     def clear_fields(self):
+        self.session.clear()
         self.question_box.clear()
         self.answer_box.clear()
-        self.conversation_history.clear()
         self._refresh_mode_label()
         self.set_status("Готов")
 
     def on_close(self):
-        self.is_recording = False
-        self._recording_id = getattr(self, "_recording_id", 0) + 1
+        for timer in self.findChildren(QTimer):
+            timer.stop()
         try:
-            self._close_audio_streams()
+            self.session.close()
         except Exception:
             pass
 

@@ -1,0 +1,98 @@
+"""Whisper HTTP adapter. Future local STT can replace this service contract."""
+
+import re
+
+import requests
+
+from meeting_helper import audio_to_wav_bytes
+
+
+class TranscriptionService:
+    def __init__(self, transport=requests):
+        self.transport = transport
+
+    def transcribe_with_raw(self, settings, audio, sample_rate=16000):
+        files = {"file": ("question.wav", audio_to_wav_bytes(audio, sample_rate), "audio/wav")}
+        data = {"model": "whisper-1", "language": settings["language"]}
+        try:
+            response = self.transport.post(settings["whisper_url"], files=files, data=data, timeout=120)
+            response.raise_for_status()
+        except requests.HTTPError as exc:
+            code = exc.response.status_code if exc.response is not None else "unknown"
+            raise RuntimeError(f"Whisper HTTP {code}. Проверьте настройки сервиса распознавания.") from exc
+        except requests.RequestException as exc:
+            raise RuntimeError("Ошибка подключения к Whisper. Проверьте доступность сервиса.") from exc
+        try:
+            payload = response.json()
+            text = payload.get("text", "")
+            if not isinstance(text, str):
+                raise ValueError("invalid text")
+            return response.text, text.strip()
+        except (ValueError, AttributeError) as exc:
+            raise RuntimeError("Whisper вернул некорректный ответ") from exc
+
+    def transcribe(self, settings, audio, sample_rate=16000):
+        return self.transcribe_with_raw(settings, audio, sample_rate)[1]
+
+
+def _normalize_transcription_text(text: str) -> str:
+    return re.sub(r"\s+", " ", (text or "").strip())
+
+
+def _clean_live_transcription_text(text: str) -> str:
+    text = _normalize_transcription_text(text)
+    # Whisper sometimes emits "..." as a no-speech or unfinished-preview marker.
+    if re.fullmatch(r"[.\s…]+", text):
+        return ""
+    return re.sub(r"\s*\.{3,}\s*$", "", text).strip()
+
+
+def _word_key(word: str) -> str:
+    return re.sub(r"^[^\wа-яА-ЯёЁ]+|[^\wа-яА-ЯёЁ]+$", "", word, flags=re.UNICODE).lower()
+
+
+def _has_meaningful_text(text: str) -> bool:
+    return bool(re.search(r"[\wа-яА-ЯёЁ]", text or "", flags=re.UNICODE))
+
+
+def _dedupe_boundary_words(existing: str, tail: str, max_words=4) -> str:
+    existing_words = existing.split()
+    tail_words = tail.split()
+    if not existing_words or not tail_words:
+        return tail
+    existing_keys = [_word_key(word) for word in existing_words]
+    tail_keys = [_word_key(word) for word in tail_words]
+    for size in range(min(max_words, len(existing_words), len(tail_words)), 0, -1):
+        if existing_keys[-size:] == tail_keys[:size]:
+            return " ".join(tail_words[size:])
+    return tail
+
+
+def merge_transcription_chunks(existing: str, new_chunk: str) -> str:
+    """Merge Whisper chunks without truncating text or duplicating overlap."""
+    existing = _normalize_transcription_text(existing)
+    new_chunk = _clean_live_transcription_text(new_chunk)
+    if not _has_meaningful_text(new_chunk):
+        return existing
+    if not existing:
+        return new_chunk
+    if new_chunk == existing or new_chunk in existing:
+        return existing
+    if new_chunk.startswith(existing):
+        return new_chunk
+    if existing.endswith(new_chunk):
+        return existing
+
+    existing_words = existing.split()
+    new_words = new_chunk.split()
+    existing_keys = [_word_key(word) for word in existing_words]
+    new_keys = [_word_key(word) for word in new_words]
+
+    max_overlap = min(len(existing_words), len(new_words))
+    for size in range(max_overlap, 0, -1):
+        if existing_keys[-size:] == new_keys[:size]:
+            tail = " ".join(new_words[size:])
+            return f"{existing} {tail}".strip() if tail else existing
+
+    tail = _dedupe_boundary_words(existing, new_chunk)
+    return f"{existing} {tail}".strip() if tail else existing
