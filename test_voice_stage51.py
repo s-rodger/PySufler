@@ -102,6 +102,27 @@ class CaptureEchoTests(unittest.TestCase):
                          "Когда сдаём смету?")
         self.assertEqual(guard.exclude("Как работает тестовый голос?", (9, 12)), "Как работает тестовый голос?")
 
+    def test_quieter_known_playback_can_be_removed_under_independent_speech(self):
+        rng = np.random.default_rng(16)
+        speech = rng.integers(-3000, 3000, (32000, 1), dtype=np.int16)
+        playback = rng.integers(-1500, 1500, (32000, 1), dtype=np.int16)
+        delay = 483
+        mixed = speech.copy()
+        mixed[delay:] += playback[:-delay]
+        result = _subtract_spill(mixed, playback, (1, 3), (1, 3), min_similarity=.40)
+        self.assertLess(float(np.mean(np.abs(result.astype(float)-speech))), 15)
+
+    def test_missed_word_and_short_tail_match_own_tts_only_during_playback(self):
+        now = [5.0]
+        guard = PlaybackEcho(lambda: now[0])
+        reference = guard.begin("Как работает тестовый голос помощника?")
+        now[0] = 8.0
+        guard.end(reference)
+        self.assertEqual(guard.exclude("Как работает голос помощника? Где согласовать отчёт?", (6, 8)),
+                         "Где согласовать отчёт?")
+        self.assertEqual(guard.exclude("Голос помощника.", (6, 8)), "")
+        self.assertEqual(guard.exclude("Голос помощника.", (9, 10)), "Голос помощника.")
+
     def test_audio_timeline_preserves_loopback_gaps(self):
         buffer = _AudioBuffer(10)
         chunk = np.full((1600, 1), 750, dtype=np.int16)

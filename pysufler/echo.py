@@ -64,6 +64,19 @@ def matching(left, right, *, fragment=True):
     return False
 
 
+def _own_clause(clause, reference):
+    if len(clause) == 2 and all(len(w) >= 5 and not w.isdecimal() for w in clause):
+        return any(clause == reference[i:i + 2] for i in range(len(reference) - 1))
+    if len(clause) < 3 or len(clause) > len(reference):
+        return False
+    if matching(clause, reference):
+        return True
+    if len(clause) >= 4 and len(reference) == len(clause) + 1:
+        return any(clause == reference[:i] + reference[i + 1:]
+                   for i, word in enumerate(reference) if word not in _IMPORTANT and not word.isdecimal())
+    return False
+
+
 class PlaybackEcho:
     def __init__(self, clock=time.monotonic):
         self._clock = clock
@@ -111,7 +124,7 @@ class PlaybackEcho:
         kept = []
         for clause in _CLAUSE.findall(text):
             key = words(clause)
-            if len(key) >= 3 and any(len(key) <= len(part) and matching(key, part) for part in candidates):
+            if any(_own_clause(key, part) for part in candidates):
                 continue
             # Whisper can omit the sentence boundary between our playback and
             # an interlocutor. Remove only the confirmed playback subsequence.

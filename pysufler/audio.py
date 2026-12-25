@@ -30,7 +30,7 @@ def speech_tracks(frames, system_frames, spans=None):
             yield source, samples
 
 
-def _subtract_spill(mic, system, mic_span, sys_span):
+def _subtract_spill(mic, system, mic_span, sys_span, *, min_similarity=.68):
     """Subtract coherent SYS spill from MIC. Leave unrelated speech in the residual."""
     start = max(mic_span[0], sys_span[0])
     length = int((min(mic_span[1], sys_span[1]) - start) * SAMPLE_RATE)
@@ -38,17 +38,17 @@ def _subtract_spill(mic, system, mic_span, sys_span):
         return mic
     a = round((start - mic_span[0]) * SAMPLE_RATE)
     b = round((start - sys_span[0]) * SAMPLE_RATE)
-    count = min(length, len(mic) - a, len(system) - b, SAMPLE_RATE * 6) // 4 * 4
-    x = mic[a:a + count].reshape(-1, 4).mean(axis=1, dtype=np.float32)
-    y = system[b:b + count].reshape(-1, 4).mean(axis=1, dtype=np.float32)
+    count = min(length, len(mic) - a, len(system) - b, SAMPLE_RATE * 6)
+    x = mic[a:a + count].reshape(-1).astype(np.float32)
+    y = system[b:b + count].reshape(-1).astype(np.float32)
     if not np.any(x) or not np.any(y):
         return mic
     x -= x.mean()
     y -= y.mean()
     lags = correlation_lags(len(x), len(y))
-    nearby = np.abs(lags) <= SAMPLE_RATE // 4 * .30
+    nearby = np.abs(lags) <= SAMPLE_RATE * .40
     correlation = correlate(x, y, method="fft")
-    lag = int(lags[nearby][np.argmax(np.abs(correlation[nearby]))]) * 4 + a - b
+    lag = int(lags[nearby][np.argmax(np.abs(correlation[nearby]))]) + a - b
     left = max(0, lag)
     right = min(len(mic), len(system) + lag)
     if right - left < SAMPLE_RATE // 2:
@@ -58,7 +58,7 @@ def _subtract_spill(mic, system, mic_span, sys_span):
     dot = float(np.sum(signal * reference))
     ref_power = float(np.sum(reference * reference))
     mic_power = float(np.sum(signal * signal))
-    if not ref_power or not mic_power or abs(dot) < .68 * np.sqrt(ref_power * mic_power):
+    if not ref_power or not mic_power or abs(dot) < min_similarity * np.sqrt(ref_power * mic_power):
         return mic
     cleaned = mic.copy()
     cleaned[left:right] = np.clip(signal - (dot / ref_power) * reference, -32768, 32767).astype(np.int16)

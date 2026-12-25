@@ -231,7 +231,9 @@ class SessionController:
         span = self._audio_span(spans, source)
         residual = samples
         for reference, timing in self.echo.audio_references(span):
-            residual = _subtract_spill(residual, reference, span, timing)
+            # The playback reference is exact application audio. A lower
+            # threshold retains the overlapping speaker after subtraction.
+            residual = _subtract_spill(residual, reference, span, timing, min_similarity=.40)
         if residual is not samples and not _has_speech_signal(residual):
             return None
         return residual
