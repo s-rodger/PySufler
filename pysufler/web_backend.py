@@ -21,8 +21,8 @@ from .diagnostics import diagnostic_event
 from .profiles import PROFILE_KEYS, ProfileStore, save_global_settings
 from .providers import ProviderRegistry
 from .session import SessionController
-from .streaming import CancellationToken
-from .stt_profiles import SttProfileStore
+from .streaming import CancellationToken, GenerationCancelled
+from .stt_profiles import SttProfileStore, STT_PROFILE_KEYS
 from .agent_bridge import AgentBridge
 from .agent_answers import AgentAnswerService
 
@@ -101,6 +101,7 @@ class WebBackend(QObject):
         self.state.update(stt={"state":"idle", "message":"Не проверено", "seconds":None},
                           ai={"state":"idle", "message":"Готов", "seconds":None})
         self._stt_serial = 0
+        self._probe_token = None
         self._stt_started = self._ai_started = None
         self._job = 0
         self._job_token = None
@@ -290,8 +291,9 @@ class WebBackend(QObject):
             self.profiles = draft
         self._apply_stt(settings)
         changed = self.session.configure(settings)
-        if settings.get("whisper_url") != self.settings.get("whisper_url"):
-            self._stt_serial += 1
+        if (settings.get("active_profile_id") != self.settings.get("active_profile_id") or
+                any(settings.get(key) != self.settings.get(key) for key in STT_PROFILE_KEYS)):
+            self._cancel_stt_probe()
             self.state["stt"]={"state":"idle","message":"Не проверено","seconds":None}
         self.settings = settings
         self._job += 1
@@ -356,18 +358,27 @@ class WebBackend(QObject):
             return
         self._emit()
 
+    def _cancel_stt_probe(self):
+        self._stt_serial += 1
+        if self._probe_token:
+            self._probe_token.cancel()
+        self._probe_token = None
+
     def _probe_stt(self):
         self._require_stt()
         if self.session.audio.running or self.state["stt"]["state"] == "checking":
             raise RuntimeError("Остановите запись или дождитесь проверки STT")
-        self._stt_serial += 1
+        self._cancel_stt_probe()
         serial, settings = self._stt_serial, dict(self.settings)
+        token = self._probe_token = CancellationToken()
         settings.update(language="en",stt_timeout=45)
         self.state["stt"]={"state":"checking","message":"Проверяю синтетическую речь…","seconds":None}
         emit = weak_emit(self.events,"stt_result")
         def run():
             started=time.monotonic()
             initial_health=self.session.transcription.diagnostic_health(settings)
+            if token.event.is_set():
+                return
             if initial_health["reachable"] and initial_health["loaded"] is False:
                 emit(serial,{"state":"checking","message":"Сервер доступен, модель ещё не загружена. Проверяю речь…","seconds":None})
             try:
@@ -376,8 +387,10 @@ class WebBackend(QObject):
                 root=Path(getattr(sys,"_MEIPASS",Path(__file__).resolve().parents[1]))
                 rate,audio=wavfile.read(root / "assets" / "stt-probe.wav")
                 if audio.ndim==1:audio=audio[:,None]
-                text=self.session.transcription.transcribe(settings,resample_audio(audio,rate,16000))
+                text=self.session._stt_call(self.session.transcription.transcribe,settings,resample_audio(audio,rate,16000),token)
                 result={"state":"ready" if text else "error","message":"Синтетическая речь распознана" if text else "Whisper вернул пустой текст"}
+            except GenerationCancelled:
+                return
             except Exception as exc:
                 result={"state":"error","message":str(exc) if isinstance(exc,RuntimeError) else "STT недоступен. Проверьте endpoint и наличие файла проверки."}
                 health=self.session.transcription.diagnostic_health(settings)
@@ -388,7 +401,8 @@ class WebBackend(QObject):
                     result["message"]="Таймаут STT. До запроса модель не была загружена; проверьте состояние сервера."
                     result["loadedAtStart"]=False
             result["seconds"]=round(time.monotonic()-started,1)
-            emit(serial,result)
+            if not token.event.is_set():
+                emit(serial,result)
         threading.Thread(target=run,daemon=True).start()
 
     def _stt_result(self, serial, result):
@@ -520,7 +534,7 @@ class WebBackend(QObject):
             else:
                 self._require_stt()
                 self.agent.cancel()
-                self._stt_serial += 1
+                self._cancel_stt_probe()
                 self.settings["_history_session"] = uuid.uuid4().hex
                 self.session.start_recording(self.settings)
                 self._record_started = time.monotonic()
@@ -639,6 +653,7 @@ class WebBackend(QObject):
 
     def close(self):
         self._closed = True
+        self._cancel_stt_probe()
         self.agent.cancel()
         self.timer.stop()
         self._job += 1

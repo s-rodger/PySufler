@@ -87,6 +87,17 @@ class AgentBridgeTests(unittest.TestCase):
                                    enabled=True, scope="personal"))
         self.assertIn("HTTPS", self.backend.state["error"]["message"])
 
+    def test_stt_model_change_cancels_probe_on_same_endpoint(self):
+        token = self.backend._probe_token = CancellationToken()
+        serial = self.backend._stt_serial
+        endpoint = self.backend.settings["whisper_url"]
+        identifier = self.backend.snapshot()["sttProfiles"]["activeId"]
+        self.assertTrue(self.send("stt:save", id=identifier, name="Synthetic", settings={"stt_model": "another-model"}))
+        self.assertEqual(self.backend.settings["whisper_url"], endpoint)
+        self.assertTrue(token.event.is_set())
+        self.assertGreater(self.backend._stt_serial, serial)
+        self.assertEqual(self.backend.state["stt"]["state"], "idle")
+
     def test_confirmation_only_from_matching_ui_request(self):
         self.backend.agent.prepare()
         settings = dict(self.backend.session.settings)
