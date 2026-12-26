@@ -13,6 +13,7 @@ import httpx
 
 from meeting_helper import audio_to_wav_bytes
 from .streaming import GenerationCancelled
+from .stt_profiles import idp_headers
 
 
 class TranscriptionService:
@@ -36,19 +37,36 @@ class TranscriptionService:
         if token is not None:
             token.check()
         files = {"file": ("question.wav", audio_to_wav_bytes(audio, sample_rate), "audio/wav")}
+        return self._send(settings, files, token, on_retry)
+
+    def transcribe_file(self, settings, path, *, token, on_retry=None):
+        with path.open("rb") as audio:
+            return self._send(settings, {"file": ("meeting.wav", audio, "audio/wav")}, token, on_retry)
+
+    def _send(self, settings, files, token, on_retry):
         data = {"model": settings.get("stt_model", "whisper-1")}
-        if settings.get("language") not in (None, "", "auto"):
+        idp = settings.get("stt_api_type") == "idp"
+        if idp:
+            headers = idp_headers(settings)
+            if settings.get("stt_diarize"):
+                data["diarize"] = "true"
+        if settings.get("_meeting_segments") or idp:
+            data["response_format"] = "verbose_json"
+        if not idp and settings.get("language") not in (None, "", "auto"):
             data["language"] = settings["language"]
-        if settings.get("stt_vad") is not None:
+        if not idp and settings.get("stt_vad") is not None:
             data["vad_filter"] = "true" if settings["stt_vad"] else "false"
         try:
             for attempt in range(self.MAX_BUSY_RETRIES + 1):
+                if attempt and hasattr(files["file"][1], "seek"):
+                    files["file"][1].seek(0)
                 if token is not None:
                     token.check()
                 if token is not None and self.transport is requests:
                     response = asyncio.run(self._post(settings, files, data, token))
                 else:
-                    response = self.transport.post(settings["whisper_url"], files=files, data=data,
+                    options = {"headers": headers, "allow_redirects": False} if idp else {}
+                    response = self.transport.post(settings["whisper_url"], files=files, data=data, **options,
                                                    timeout=(settings.get("stt_connect_timeout", 10), settings.get("stt_timeout", 120)))
                 if token is not None:
                     token.check()
@@ -67,14 +85,24 @@ class TranscriptionService:
             response.raise_for_status()
         except (requests.HTTPError, httpx.HTTPStatusError) as exc:
             code = exc.response.status_code if exc.response is not None else "unknown"
+            if idp:
+                reason = {401: "Проверьте ключ рабочего профиля.", 403: "Нет доступа к выбранной модели STT.",
+                          413: "Размер записи превышает лимит сервиса."}.get(code, "Проверьте модель и адрес STT.")
+                raise RuntimeError(f"IDP HTTP {code}. {reason}") from exc
             raise RuntimeError(f"Whisper HTTP {code}. Проверьте настройки сервиса распознавания.") from exc
         except (requests.Timeout, httpx.TimeoutException) as exc:
+            if idp:
+                raise RuntimeError("Таймаут IDP. Проверьте сеть и таймаут STT.") from exc
             raise RuntimeError("Whisper: таймаут обработки. Сервер не ответил вовремя; проверьте загрузку STT-модели.") from exc
         except (requests.RequestException, httpx.RequestError) as exc:
+            if idp:
+                raise RuntimeError("Рабочий сервис STT недоступен. Проверьте подключение и VPN.") from exc
             raise RuntimeError("Ошибка подключения к Whisper. Проверьте доступность сервиса.") from exc
         try:
             payload = response.json()
             text = payload.get("text", "")
+            if not text and isinstance(payload.get("segments"), list):
+                text = " ".join(str(s.get("text", "")).strip() for s in payload["segments"] if isinstance(s, dict))
             if not isinstance(text, str):
                 raise ValueError("invalid text")
             return response.text, text.strip()
@@ -86,11 +114,13 @@ class TranscriptionService:
         try:
             token.check()
             ca = os.getenv("REQUESTS_CA_BUNDLE") or os.getenv("SSL_CERT_FILE")
-            verify = ssl.create_default_context(cafile=ca) if ca else True
+            idp = settings.get("stt_api_type") == "idp"
+            verify = ssl.create_default_context(cafile=ca) if ca or idp else True
             timeout = settings.get("stt_timeout", 120)
-            async with httpx.AsyncClient(verify=verify, follow_redirects=False,
+            async with httpx.AsyncClient(verify=verify, follow_redirects=False, trust_env=not idp,
                                         timeout=httpx.Timeout(timeout, connect=min(timeout, settings.get("stt_connect_timeout", 10)))) as client:
-                return await client.post(settings["whisper_url"], files=files, data=data)
+                options = {"headers": idp_headers(settings)} if idp else {}
+                return await client.post(settings["whisper_url"], files=files, data=data, **options)
         except asyncio.CancelledError:
             raise GenerationCancelled() from None
         finally:
@@ -101,6 +131,8 @@ class TranscriptionService:
 
     def diagnostic_health(self, settings):
         """Best effort only; health=200 does not prove inference is ready."""
+        if settings.get("stt_api_type") == "idp":
+            return {"reachable": None, "state": "unknown", "loaded": None, "ready": None, "inference_ready": None}
         parts=urlsplit(settings["whisper_url"])
         try:
             response=self.transport.get(parts.scheme+"://"+parts.netloc+"/health",timeout=3)

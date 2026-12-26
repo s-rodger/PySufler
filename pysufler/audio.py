@@ -445,6 +445,7 @@ class AudioCapture:
         self.live_spans = {}
         self.continuous = False
         self._origin = None
+        self.tap = None
 
     @property
     def max_seconds(self):
@@ -463,8 +464,7 @@ class AudioCapture:
         self.on_status("Достигнут лимит записи; захват остановлен. Продолжение не записано.")
         self.on_limit()
 
-    def start(self, settings, stop_event):
-        self.close()
+    def _prepare(self, settings, stop_event):
         self.discard_audio()
         self.settings = dict(settings)
         # A final-only profile must never send speech before the user stops.
@@ -479,18 +479,25 @@ class AudioCapture:
         self._system_status_reported = False
         self.audio_level = 0.0
         self.mic_level = self.sys_level = 0.0
+
+    def _open_mic(self):
+        self.stream = sd.InputStream(
+            samplerate=SAMPLE_RATE, channels=CHANNELS, dtype="int16",
+            device=self.settings["input_device"], callback=self.audio_callback,
+        )
+        self._origin = time.monotonic()
+        self.stream.start()
+
+    def start(self, settings, stop_event):
+        self.close()
+        self._prepare(settings, stop_event)
         system_enabled = settings.get("system_audio_enabled", False)
         mic_enabled = settings.get("mic_enabled", not system_enabled or settings.get("mix_mic_and_system_audio", True))
         if not mic_enabled and not system_enabled:
             raise RuntimeError("Выберите MIC или SYS перед записью")
         try:
             if mic_enabled:
-                self.stream = sd.InputStream(
-                    samplerate=SAMPLE_RATE, channels=CHANNELS, dtype="int16",
-                    device=settings["input_device"], callback=self.audio_callback,
-                )
-                self._origin = time.monotonic()
-                self.stream.start()
+                self._open_mic()
             else:
                 self._origin = time.monotonic()
             self.running = True
@@ -517,6 +524,12 @@ class AudioCapture:
         if status:
             self.on_status("Предупреждение аудиопотока")
         self._update_audio_level(indata)
+        if self.tap is not None:
+            self.tap("mic", indata, time.monotonic())
+            return
+        self._append_mic(indata)
+
+    def _append_mic(self, indata):
         with self.frames_lock:
             if self._mic_buffer is None:
                 self._mic_buffer = self._new_buffer()
@@ -577,16 +590,23 @@ class AudioCapture:
                         self._system_status_reported = True
                         self.on_status("Системный звук: запись идёт")
                 self._update_audio_level(chunk, "sys")
-                with self.system_frames_lock:
-                    if self._sys_buffer is None:
-                        self._sys_buffer = self._new_buffer()
-                    full = self._sys_buffer.append(chunk, end_time=received - len(pending) / source_rate)
-                if full:
-                    self._buffer_full()
+                end = received - len(pending) / source_rate
+                if self.tap is not None:
+                    self.tap("sys", chunk, end)
+                else:
+                    self._append_sys(chunk, end)
             except Exception:
                 self.system_audio_active = False
                 self.on_status("Звук системы недоступен: ошибка захвата")
                 break
+
+    def _append_sys(self, chunk, end):
+        with self.system_frames_lock:
+            if self._sys_buffer is None:
+                self._sys_buffer = self._new_buffer()
+            full = self._sys_buffer.append(chunk, end_time=end)
+        if full:
+            self._buffer_full()
 
     def _close_system_audio(self):
         reader = self._system_reader_thread
@@ -609,6 +629,9 @@ class AudioCapture:
         self.stop_event.set()
         # Never close or terminate PortAudio while its reader is still running.
         self._close_system_audio()
+        self._close_mic()
+
+    def _close_mic(self):
         if self.stream is not None:
             self.stream.stop()
             self.stream.close()

@@ -19,7 +19,8 @@ const questionStatuses = new Map([
 ])
 const trackNames = new Map([['mic', 'Микрофон'], ['sys', 'Системный звук'], ['mixed', 'Смешанный звук']])
 
-export function MeetingControls({meeting, recording, generating, send, onSelect}: {
+export function MeetingControls({meeting, recording, generating, send, onSelect,quick}: {
+  quick?:boolean;
   meeting: MeetingState; recording: boolean; generating: boolean; send: Send; onSelect: (id: MeetingQuestion['id']) => void
 }) {
   const [expanded, setExpanded] = useState(false)
@@ -48,6 +49,7 @@ export function MeetingControls({meeting, recording, generating, send, onSelect}
         <ChevronRight size={14} aria-hidden="true"/>
         Вопросы и контекст{meeting.questions.length > 0 && ` · ${meeting.questions.length}`}
       </Button>
+      <Button className="quick-answer" aria-pressed={quick} title="Сначала 1–3 предложения. Подробности и источники по запросу." onClick={()=>void send('ui:update',{quickAnswers:!quick})}>Кратко</Button>
       <div className="meeting-actions">
         {!manual && <IconButton label="Остановить автоответы и перейти в ручной режим" onClick={() => void send('meeting:stop', {})}>
           <Square size={15} aria-hidden="true"/>

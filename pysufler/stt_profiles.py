@@ -13,6 +13,7 @@ import config_manager as config
 
 
 STT_DEFAULTS = {
+    "stt_api_type": "whisper", "stt_diarize": False,
     "whisper_url": config.DEFAULT_SETTINGS["whisper_url"],
     "stt_model": "whisper-1", "language": "ru", "stt_vad": None,
     "chunk_seconds": 8, "live_chunk_seconds": 2,
@@ -26,6 +27,8 @@ STT_PROFILE_KEYS = frozenset(STT_DEFAULTS)
 def normalize_stt_settings(settings):
     result = copy.deepcopy(STT_DEFAULTS)
     result.update({k: v for k, v in settings.items() if k in STT_PROFILE_KEYS})
+    if result["stt_api_type"] not in ("whisper", "idp") or type(result["stt_diarize"]) is not bool:
+        raise ValueError("Некорректный тип подключения STT")
     if "stt_processing_mode" not in settings:
         result["stt_processing_mode"] = "live" if result["live_transcription"] else "final"
     if result["stt_processing_mode"] not in ("live", "final"):
@@ -186,3 +189,23 @@ class SttProfileStore:
             os.replace(temporary, self.path)
         finally:
             Path(temporary).unlink(missing_ok=True)
+
+
+def idp_headers(settings):
+    """Reuse the active DPAPI credential only on the exact bound gateway."""
+    from .gateway import auth_headers, validate_gateway
+
+    if (settings.get("connection_scope") != "work" or not settings.get("_work_gateway")
+            or settings.get("stt_api_type") != "idp"):
+        raise RuntimeError("Для IDP выберите рабочий профиль ПочтаТех AI.")
+    method = settings.get("auth_method", "bearer")
+    validate_gateway(settings["llm_api_type"], settings["llm_url"], method)
+    llm = urlsplit(settings["llm_url"])
+    stt = urlsplit(settings["whisper_url"])
+    if (stt.scheme != "https" or stt.netloc.lower() != llm.netloc.lower()
+            or stt.path not in ("/audio/transcriptions", "/v1/audio/transcriptions")
+            or stt.query or stt.fragment or stt.username is not None):
+        raise RuntimeError("IDP принимает аудио только на HTTPS-шлюзе выбранного рабочего профиля.")
+    if not settings.get("openai_api_key"):
+        raise RuntimeError("Сохраните ключ в рабочем профиле ПочтаТех AI.")
+    return auth_headers(method, settings["openai_api_key"])

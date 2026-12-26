@@ -36,7 +36,31 @@ export interface SpeechState {
   home?:{state:string;message:string;managed:boolean;checking:boolean;pcm?:boolean;voices?:string[];device?:string;busy?:boolean;waiting?:number}
   catalog?: {engine:string;url:string;state:'checking'|'online'|'offline'|'unsupported';voices:string[];message?:string} | null
 }
+export interface Recording {
+  active:boolean; paused:boolean; title:string; seconds:number; sources:string[]; micLevel:number; sysLevel:number
+  playing:boolean; position:number; previewTrack:string
+}
+export interface MeetingEntry {
+  id:string; title:string; status:string; date:string; duration:number; tracks:Record<string,string>
+  transcribed?:boolean; analyzed?:boolean
+}
+export interface Segment {text:string; speaker:string; start:number|null; end:number|null; at:number}
+export interface Evidence {text:string;ref:number;owner?:string;due?:string}
+export interface Minutes {
+  summary:string; detail:string; model:string; discarded:number
+  details:Evidence[]; decisions:Evidence[]; actions:Evidence[]; questions:Evidence[]; jira:Evidence[]
+}
+export interface MeetingFile extends MeetingEntry {
+  participants:string[]; segments:Segment[]; minutes?:Minutes|null; warnings:string[]; diarized:boolean; selection:string
+}
+export interface Library {
+  items:MeetingEntry[]; current:MeetingFile|null; message:string; error:string; busy:string; folder:string
+  codecs:{mp4:boolean;flac:boolean}; query:string
+  answer?:{text:string;partial:boolean;sources:{id:string;title:string;at:number;ref:string;time:string;text:string}[];titles:{title:string;number:number;date:string}[]}|null
+}
 export interface State {
+  library?:Library
+  capture?:Recording
   gatewaySetup?: {id:string;revision:string}
   speech?: SpeechState
   meeting?: MeetingState
@@ -53,12 +77,13 @@ export interface State {
   audio: { recording: boolean; seconds: number; micOpen: boolean; sysOpen: boolean; micLevel: number; sysLevel: number }
   devices: { inputs: {id: number; name: string}[]; loopbacks: {id: number; name: string}[] }
   history: Entry[]
-  ui: { theme: 'dark' | 'light' | 'system'; collapsed: boolean; mode: 'full' | 'compact'; topmost: boolean; split: number;questionFont?:number;answerFont?:number;compactQuestionCollapsed?:boolean }
+  ui: { theme: 'dark' | 'light' | 'system'; collapsed: boolean; mode: 'full' | 'compact'; topmost: boolean; split: number;questionFont?:number;answerFont?:number;compactQuestionCollapsed?:boolean;quickAnswers?:boolean }
 }
 export type Send = (action: string, payload?: object) => Promise<boolean>
-export type Page = 'assistant' | 'profiles' | 'audio' | 'voice' | 'mcp' | 'history' | 'settings' | 'diagnostics'
+export type Page = 'assistant' | 'meetings' | 'profiles' | 'audio' | 'voice' | 'mcp' | 'history' | 'settings' | 'diagnostics'
 
 export interface STTSettings {
+  stt_api_type?: 'whisper'|'idp'; stt_diarize?:boolean
   whisper_url: string; stt_model: string; language: string; stt_timeout: number
   stt_connect_timeout?: number; chunk_seconds?: number
   live_chunk_seconds: number; live_transcription: boolean; stt_processing_mode?: 'live' | 'final'; stt_vad: boolean | null; stt_buffer_seconds: number

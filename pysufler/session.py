@@ -19,7 +19,7 @@ class SessionController:
     def __init__(self, settings, *, on_status, on_transcript, on_answer,
                  diagnostic=lambda *args, **kwargs: None, audio=None,
                  transcription=None, answers=None, on_generation=None, history_writer=None,
-                 on_source_transcript=None, on_timed_source=None, echo=None):
+                 on_source_transcript=None, on_timed_source=None, echo=None, audio_factory=AudioCapture):
         self.settings = dict(settings)
         self.on_status, self.on_transcript, self.on_answer = on_status, on_transcript, on_answer
         self.on_generation = on_generation
@@ -27,7 +27,7 @@ class SessionController:
         self.on_timed_source, self.echo = on_timed_source, echo
         self.history_writer = history_writer
         self.diagnostic = diagnostic
-        self.audio = audio or AudioCapture(self._capture_status)
+        self.audio = audio or audio_factory(self._capture_status)
         self.transcription = transcription or TranscriptionService()
         self.answers = answers or AnswerService()
         self.history = ConversationHistory(max_exchanges=5)
@@ -592,19 +592,26 @@ class SessionController:
                 self._live_stop = threading.Event()
                 self._spawn(self._live_worker, self.generation, dict(self.settings), self._live_stop)
 
-    def close(self):
+    def interrupt(self):
+        """Stop capture without final transcription, retaining completed turns."""
         with self._lock:
             self.cancel_transcription()
             self.cancel_answer(notify=False)
-            self._closed = True
             self.generation += 1
             self.stop_event.set()
             self._live_stop.set()
-            self.on_status = self.on_transcript = self.on_answer = lambda *args: None
-            self.on_generation = None
+            self._continuous = None
+            self._preview = ""
         self.audio.close()
         if callable(getattr(type(self.audio), "discard_audio", None)):
             self.audio.discard_audio()
+
+    def close(self):
+        with self._lock:
+            self._closed = True
+            self.on_status = self.on_transcript = self.on_answer = lambda *args: None
+            self.on_generation = None
+        self.interrupt()
 
     def wait_for_idle(self, timeout=5):
         """Bounded wait for tests/shutdown; network requests retain their timeouts."""

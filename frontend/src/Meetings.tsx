@@ -1,0 +1,345 @@
+import { useEffect, useRef, useState } from 'react'
+import { ArrowLeft, ArrowUpRight, AudioLines, BookOpen, Check, ChevronRight, Circle, Clock3, Download, FileAudio,
+  FileText, FolderOpen, Headphones, ListChecks, LoaderCircle, LockKeyhole, MessageSquare, Mic, Monitor,
+  Pause, Pencil, Play, RotateCcw, Save, Search, Send as SendIcon, Sparkles, Square, Upload, Users, X } from 'lucide-react'
+import { Button, Combo, Confirm, Field, IconButton, Toggle } from './components'
+import type { Evidence, Library, MeetingFile, Recording, Segment, Send, State } from './types'
+import { SafeMarkdown } from './Markdown'
+
+type Props = {state:State; send:Send}
+type Tab = 'record'|'library'|'ask'
+type Seek = {at:number; index:number}
+type Dialog = {title:string; body:string; action:string; run:()=>void; destructive?:boolean}
+const time = (value:number) => {
+  const n=Math.max(Math.floor(value),0)
+  return [Math.floor(n/3600), Math.floor(n/60)%60,n%60].map(x=>String(x).padStart(2,'0')).join(':')
+}
+const date = (value:string)=>new Date(value).toLocaleString('ru-RU',{day:'numeric', month:'long',year:'numeric',hour:'2-digit', minute:'2-digit'})
+const trackName:Record<string,string>={mic:'Микрофон',sys:'Системный звук',file:'Аудиофайл',mix:'Обе дорожки'}
+const detailOptions=[{id:'brief',label:'Краткий'},{id:'standard',label:'Стандартный'},{id:'detailed',label:'Подробный'}]
+const trackOptions=(item:MeetingFile, mix=true)=>{
+  const tracks=Object.keys(item.tracks)
+  return (mix&&tracks.length>1?['mix',...tracks]:tracks).map(id=>({id,label:trackName[id]}))
+}
+
+export function RecordingBar({capture:c,send,visit}:{capture:Recording;send:Send;visit:()=>void}){
+  if(!c.active)return null
+  return <section className={'archive-indicator'+(c.paused?' paused':'')} aria-label="Состояние записи встречи">
+    <button className="archive-jump" onClick={visit} title={c.title}><span className="dot recording"/>
+      <b>{c.paused?'Пауза':'Запись встречи'}</b><span>{time(c.seconds)}</span><small>{c.sources.join(' + ').toUpperCase()}</small></button>
+    <div><IconButton label={c.paused?'Продолжить запись встречи':'Пауза записи встречи'} onClick={()=>void send(c.paused?'library:resume':'library:pause')}>
+      {c.paused?<Play size={16}/>:<Pause size={16}/>}</IconButton>
+      <Button variant="danger" onClick={()=>void send('library:finish')}><Square size={13} fill="currentColor"/>Завершить</Button></div>
+  </section>
+}
+
+function Track({label,sys,checked,toggle,level,locked,paused}:{label:string;sys:boolean;checked:boolean;toggle:(v:boolean)=>void;level:number;locked:boolean;paused:boolean}){
+  const Glyph = sys ? Monitor : Mic
+  return <div className={'rec-track'+(checked?' on':'')}>
+    <div><Glyph size={18}/><strong>{label}</strong><Toggle label={label+' для встречи'} checked={checked} disabled={locked} onChange={toggle}/></div>
+    <div className="track-level" role="meter" aria-label={'Уровень '+label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(level*100)}>
+      {Array.from({length:32},(_,i)=><i key={i} className={level*32>i?'lit':''}/>)}
+    </div>
+    <small>{!checked?'Выключен':paused?'На паузе':locked?(level>0?'Есть сигнал':'Тишина'):(sys?'Звук приложений через WASAPI':'Ваш голос')}</small>
+  </div>
+}
+
+function RecorderView({state,send,lib}:{state:State;send:Send;lib:Library}){
+  const c=state.capture
+  const [title,setTitle]=useState(''),[format,setFormat]=useState('wav')
+  const [mic,setMic]=useState(state.config.mic_enabled), [sys,setSys]=useState(state.config.system_audio_enabled)
+  const active=!!c?.active, disabled=!!lib.busy||active
+  const formats=[{id:'wav',label:'WAV',description:'Без сжатия, около 115 МБ/ч на дорожку'}]
+  if(lib.codecs.flac)formats.push({id:'flac',label:'FLAC',description:'Сжатие без потерь после завершения'})
+  return <section className="recorder-box">
+    {active?<div className="live-title"><h2>{c.title}</h2><strong>{time(c.seconds)}</strong></div>:
+      <div className="rec-name"><Field label="Название встречи"><input maxLength={180} value={title} onChange={e=>setTitle(e.target.value)} placeholder="Например, планирование недели"/></Field>
+        <Field label="Формат"><Combo label="Формат записи" disabled={disabled} options={formats} value={format} onChange={setFormat}/></Field></div>}
+    <div className="rec-tracks">
+      <Track label="Микрофон" sys={false} checked={active?c.sources.includes('mic'):mic} toggle={setMic} locked={active} paused={!!c?.paused} level={c?.micLevel||0}/>
+      <Track label="Системный звук" sys checked={active?c.sources.includes('sys'):sys} toggle={setSys} locked={active} paused={!!c?.paused} level={c?.sysLevel||0}/>
+    </div>
+    {active?<p>{c.paused?'Запись встречи приостановлена.':'Каждая дорожка сохраняется отдельно.'} {state.audio.recording?'Суфлёр продолжает слушать.':'Суфлёр выключен.'}</p>:
+      <div className="rec-buttons">
+        <Button variant="primary" disabled={disabled||(!mic&&!sys)} onClick={()=>void send('library:start',{title,mic,sys,format})}><Circle size={14} fill="currentColor"/>Записать встречу</Button>
+        <Button disabled={disabled} onClick={()=>void send('library:import',{title,format})}><Upload size={16}/>Импортировать</Button>
+        <small>WAV, MP3, M4A, FLAC, MP4</small>
+      </div>}
+    <div className="archive-folder"><FolderOpen size={17}/><span><b>Хранение на компьютере</b><details className="folder-path"><summary>Показать путь к папке профиля</summary><small dir="ltr">{lib.folder}</small></details></span>
+      <Button variant="ghost" disabled={disabled} onClick={()=>void send('library:folder')}>Изменить</Button></div>
+    <p className="archive-info"><LockKeyhole size={15}/><span>Предупредите участников о записи. Отправка файла в STT требует подтверждения. {state.audio.recording?'Суфлёр отдельно обрабатывает текущую речь.':'Запись хранится на этом компьютере.'}</span></p>
+  </section>
+}
+
+export function Meetings({state,send,visible}:{visible:boolean}&Props){
+  const lib=state.library
+  const [tab,setTab]=useState<Tab>('record'),[query,setQuery]=useState(''),[question,setQuestion]=useState('')
+  const [chosen,setChosen]=useState<Map<string,string>>(new Map()), [prompt,setPrompt]=useState<Dialog|null>(null)
+  const [pendingSeek,setPendingSeek]=useState<Seek|null>(null)
+  const [unsaved,setUnsaved]=useState(false)
+  const active=state.profiles.find(p=>p.id===state.activeProfile)!
+  const initialized=useRef(false), wasRecording=useRef(false)
+  const recording=!!state.capture?.active
+  useEffect(()=>{
+    if(visible && lib && !initialized.current && !lib.busy && !recording){
+      initialized.current=true
+      void send('library:refresh')
+    }
+  },[visible,lib,send,recording])
+  useEffect(()=>{
+    if(recording)setTab('record')
+    if(!recording&&wasRecording.current){setTab('library');setQuery('')}
+    wasRecording.current=recording
+  },[recording])
+  useEffect(()=>{
+    setChosen(new Map());setQuery('');setQuestion('');setPrompt(null);setPendingSeek(null);setUnsaved(false)
+  },[lib?.folder])
+  useEffect(()=>{if(!visible&&state.capture?.playing)void send('library:stopPreview')},[visible,state.capture?.playing,send])
+  useEffect(()=>{if(lib?.current)setTab('library')},[lib?.current?.id])
+  if(!lib)return null
+  const current=lib.current, busy=!!lib.busy
+  const change=(next:Tab)=>{
+    const run=()=>{
+      if(current)void send('library:clear')
+      setPendingSeek(null);setTab(next);setUnsaved(false)
+    }
+    if(unsaved)setPrompt({title:'Оставить правки без сохранения?',destructive:true,body:'Версия на диске сохранится без последних исправлений.',action:'Выйти',run})
+    else run()
+  }
+  const go=(id:string)=>{setPendingSeek(null);void send('library:open',{id})}
+  const submit=()=>{
+    if(!question.trim()||!chosen.size||busy)return
+    setPrompt({title:'Задать вопрос по выбранным встречам?',action:'Отправить',
+      body:'Текст из выбранных встреч ('+chosen.size+') будет передан в '+active.name+' · '+active.settings.llm_model+' ('+active.settings.llm_url+'). Аудиофайлы останутся на компьютере.',
+      run:()=>void send('library:ask',{ids:[...chosen.keys()],question,confirmed:true})})
+  }
+  return <div className="archive-page" hidden={!visible}>
+    <div className="archive-head">
+      <div className="archive-tabs" aria-label="Работа со встречами">
+        {([['record','Запись',AudioLines],['library','Библиотека',BookOpen],['ask','Вопрос по встречам',MessageSquare]] as const).map(([id,title,Icon])=>
+          <button key={id} disabled={busy||recording} aria-pressed={tab===id} onClick={()=>change(id)}><Icon size={16}/>{title}</button>)}
+      </div>
+      <span className="archive-scope" title={active.name}><LockKeyhole size={14}/><span>{active.name}</span></span>
+    </div>
+    {(lib.message||lib.error||busy)&&<div className={'archive-note'+(lib.error?' failed':'')} role={lib.error?'alert':'status'}>
+      {busy?<LoaderCircle className="spin" size={17}/>:lib.error?<Circle size={13}/>:<Check size={16}/>}
+      <span>{lib.error||lib.message}</span>{busy&&<Button onClick={()=>void send('library:cancel')}>Отменить</Button>}
+    </div>}
+    {tab==='record'&&<RecorderView state={state} send={send} lib={lib}/>}
+    {tab==='library'&&current&&!recording?<MeetingDetail key={current.id} state={state} send={send} item={current} lib={lib}
+      confirm={setPrompt} back={()=>change('library')} setDirty={setUnsaved} initialSeek={pendingSeek}/>:!recording&&<>
+      {tab==='ask'&&<section className="ask-box">
+        <h2>Вопрос по расшифровкам</h2>
+        <p>Выберите встречи этого профиля в списке ниже. Ответ подготовит {active.settings.llm_model}.</p>
+        <div className="chosen-rows">{[...chosen.entries()].map(([id,name])=><button key={id} disabled={busy} aria-label={'Убрать из выбора '+name} title={name} onClick={()=>{const next=new Map(chosen);next.delete(id);setChosen(next)}}><span>{name}</span><X size={14}/></button>)}</div>
+        <div className="ask-input"><input maxLength={2500} disabled={busy} aria-label="Вопрос по встречам" placeholder="Например, что решили о сроках?" value={question} onChange={e=>setQuestion(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();submit()}}}/>
+          <IconButton label="Задать вопрос" onClick={submit} disabled={busy||!chosen.size||!question.trim()}><SendIcon size={17}/></IconButton>
+        </div>
+        {lib.answer&&<div className="ask-response">
+          <strong>Ответ по встречам</strong>
+          <p>{lib.answer.titles.map(t=>'['+t.number+'] '+t.title).join(', ')}</p>
+          {lib.answer.partial&&<p>Для длинной истории использованы подходящие фрагменты. Часть обсуждения могла не попасть в ответ.</p>}
+          <SafeMarkdown text={lib.answer.text} onCopy={text=>void send('clipboard:code',{text})}/>
+          {!lib.answer.sources.length&&<p>Подтверждённых ссылок на реплики нет. Проверьте ответ.</p>}
+          {lib.answer.sources.map(src=><button className="archive-quote" disabled={busy} key={src.ref} onClick={()=>{setPendingSeek({at:src.at,index:Number(src.ref.split(':')[1])-1});void send('library:open',{id:src.id})}}>
+            <span>[{src.ref}] {src.title} · {src.time}</span><span>{src.text}</span></button>)}
+        </div>}
+      </section>}
+      <div className="archive-list-head"><h2>{tab==='record'?'Недавние встречи':'Встречи профиля'}</h2>
+        {tab==='record'?<Button variant="ghost" disabled={busy} onClick={()=>change('library')}>Все встречи<ChevronRight size={14}/></Button>:
+        <form className="library-search" onSubmit={e=>{e.preventDefault();if(!busy)void send('library:search',{query})}}>
+          <input aria-label="Поиск по встречам" placeholder="Дата, участники, текст, поручения или Jira" value={query} onChange={e=>setQuery(e.target.value)}/>
+          {query&&<IconButton label="Сбросить поиск" disabled={busy} onClick={()=>{setQuery('');void send('library:search',{query:''})}} type="button"><X size={16}/></IconButton>}
+          <IconButton label="Найти встречи" type="submit" disabled={busy}><Search size={16}/></IconButton>
+        </form>}
+      </div>
+      <div className="meeting-list">{lib.items.slice(0,tab==='record'?3:undefined).map(item=>{
+        const ready=['ready','recovered'].includes(item.status), checked=chosen.has(item.id)
+        return <div className="meeting-row" key={item.id}>
+          {tab==='ask'&&<button className="choose-meeting" role="checkbox" aria-label={'Выбрать '+item.title} disabled={!item.transcribed||busy||(!checked&&chosen.size>=20)}
+            aria-checked={checked} onClick={()=>{const m=new Map(chosen);if(checked)m.delete(item.id);else m.set(item.id,item.title);setChosen(m)}}>{checked&&<Check size={14}/>}</button>}
+          <button className="open-meeting" disabled={busy||!ready} onClick={()=>go(item.id)}>
+            <span className="archive-file"><FileAudio size={19}/></span>
+            <span className="meeting-caption"><strong>{item.title}</strong><small>{date(item.date)} · {time(item.duration)} · {Object.keys(item.tracks).map(k=>trackName[k]).join(' + ')}</small></span>
+            {ready&&<><span className="rec-tag">{item.analyzed?'Протокол':item.transcribed?'Текст':'Аудио'}</span><ChevronRight size={16}/></>}
+          </button>
+          {!ready&&<Button disabled={busy} onClick={()=>void send('library:recover',{id:item.id})}><RotateCcw size={15}/>Восстановить</Button>}
+        </div>})}
+        {!busy&&!lib.items.length&&<p className="archive-empty">{lib.query?'Ничего не найдено. Измените запрос.':'Здесь появятся записи и импортированные встречи.'}</p>}
+      </div>
+    </>}
+    {visible&&prompt&&<Confirm title={prompt.title} variant={prompt.destructive?'danger':'primary'} onCancel={()=>setPrompt(null)} confirm={prompt.action} onConfirm={()=>{setPrompt(null);prompt.run()}}>{prompt.body}</Confirm>}
+  </div>
+}
+
+type DetailTab='transcript'|'minutes'|'export'
+interface DetailProps extends Props {
+  item:MeetingFile; lib:Library; confirm:(v:Dialog)=>void; back:()=>void; setDirty:(v:boolean)=>void; initialSeek:Seek|null
+}
+function MeetingDetail({item,lib,state,send,confirm,back,setDirty,initialSeek}:DetailProps){
+  const [page,setPage]=useState<DetailTab>('transcript'),[edit,setEdit]=useState(false)
+  const [title,setTitle]=useState(item.title),[people,setPeople]=useState(item.participants.join(', '))
+  const [changes,setChanges]=useState<Record<number,Segment>>({})
+  const [track,setTrack]=useState(item.selection in item.tracks?item.selection:trackOptions(item,false)[0].id)
+  const [position,setPosition]=useState(initialSeek?.at||0)
+  const [selection,setSelection]=useState(item.selection in item.tracks?item.selection:trackOptions(item)[0].id)
+  const [detail,setDetail]=useState(item.minutes?.detail||'standard')
+  const [chunk,setChunk]=useState(initialSeek?Math.floor(initialSeek.index/40):0),[find,setFind]=useState('')
+  const [kind,setKind]=useState(item.minutes?'minutes':item.segments.length?'transcript':'audio')
+  const [ext,setExt]=useState(kind==='audio'?'wav':'docx')
+  const [highlight,setHighlight]=useState(initialSeek?.index??-1)
+  const active=state.profiles.find(p=>p.id===state.activeProfile)!
+  const stt=state.sttProfiles?.profiles.find(x=>x.id===state.sttProfiles?.activeId&&x.scope===active.scope)
+  const busy=!!lib.busy, playing=!!state.capture?.playing, current=playing?state.capture!.position:position
+  const canPlay=!busy&&!state.audio.recording
+  const count=item.segments.length, dirty=title!==item.title||people!==item.participants.join(', ')||!!Object.keys(changes).length
+  const viewRef=useRef<HTMLDivElement>(null)
+  useEffect(()=>{setDirty(dirty)},[dirty,setDirty])
+  useEffect(()=>{
+    if(page==='transcript'&&highlight>=0){
+      viewRef.current?.querySelector('[data-index="'+highlight+'"]')?.scrollIntoView?.({block:'nearest'})
+    }
+  },[page,highlight,chunk])
+  useEffect(()=>{
+    if(item.minutes&&initialSeek===null)setPage('minutes')
+    else if(!count)setPage('transcript')
+  },[item.minutes?.summary])
+  const action=(what:string,data={})=>send('library:'+what,{id:item.id,...data})
+  const changeTab=(next:DetailTab)=>{
+    if(next==='export'){
+      const prefer=item.minutes?'minutes':count?'transcript':'audio'
+      setKind(prefer);setExt(prefer==='audio'?'wav':'docx')
+    }
+    setPage(next)
+  }
+  const jump=(t:number)=>{
+    setPosition(t)
+    if(canPlay)void action('play',{track,at:t})
+  }
+  const reference=(row:Evidence)=>{
+    const index=row.ref-1
+    setFind('');setPage('transcript');setChunk(Math.floor(index/40));setHighlight(index)
+    setPosition(item.segments[index].at)
+    if(playing)void action('stopPreview')
+  }
+  const update=(index:number,row:Segment)=>{
+    const copy={...changes,[index]:row}
+    if(item.segments[index].speaker===row.speaker&&item.segments[index].text===row.text)delete copy[index]
+    setChanges(copy)
+  }
+  const rename=(name:string,value:string)=>{
+    const copy={...changes}
+    item.segments.forEach((s,i)=>{
+      if(s.speaker!==name)return
+      const row={...(copy[i]||s),speaker:value}
+      if(row.speaker===s.speaker&&row.text===s.text)delete copy[i]
+      else copy[i]=row
+    })
+    setChanges(copy)
+  }
+  const save=async()=>{
+    if(await action('edit',{title,participants:people.split(',').map(p=>p.trim()).filter(Boolean),changes})){
+      setPeople(people.split(',').map(p=>p.trim()).filter(Boolean).join(', '))
+      setTitle(title.trim());setEdit(false);setChanges({})
+    }
+  }
+  const rows=item.segments.map((seg,i)=>({i,seg:changes[i]||seg})).filter(({seg})=>!find||
+    (seg.speaker+' '+seg.text).toLocaleLowerCase().includes(find.trim().toLocaleLowerCase()))
+  const groups=[...new Set(item.segments.map(s=>s.speaker).filter(Boolean))]
+  const timed=count>0&&item.segments.every(s=>s.start!==null&&s.end!==null&&s.start>=0&&s.end>s.start)
+  const formats=kind==='audio'?['wav',...(lib.codecs.flac?['flac']:[]),...(lib.codecs.mp4?['mp4']:[])]:
+    ['docx','md','txt','json',...(kind==='transcript'&&timed?['srt','vtt']:[])]
+  const dialect=stt?.settings.stt_api_type==='idp'?'IDP':'STT'
+  const noteGroups:[string,Evidence[]][]=item.minutes?[
+    ['Ход обсуждения',item.minutes.details],['Принятые решения',item.minutes.decisions],
+    ['Поручения',item.minutes.actions],['Открытые вопросы',item.minutes.questions],['Задачи Jira',item.minutes.jira]]:[]
+  return <section className="meeting-detail" ref={viewRef}>
+    <div className="detail-caption">
+      <IconButton label="К списку встреч" disabled={busy} onClick={back}><ArrowLeft size={18}/></IconButton>
+      <div><h2>{item.title}</h2><p>{date(item.date)} · {time(item.duration)}{item.participants.length?' · '+item.participants.join(', '):''}</p></div>
+      {!edit&&<Button disabled={busy} variant="ghost" onClick={()=>{setPage('transcript');setEdit(true);setFind('')}}><Pencil size={15}/>Изменить</Button>}
+    </div>
+    {!!item.warnings.length&&<p>{item.warnings.join(' ')}</p>}
+    {edit&&<div className="detail-edit">
+      <div className="form-grid"><Field label="Название"><input maxLength={180} value={title} onChange={e=>setTitle(e.target.value)}/></Field>
+        <Field label="Участники через запятую"><input value={people} onChange={e=>setPeople(e.target.value)}/></Field></div>
+      {!!groups.length&&<details><summary>Переименовать спикера во всех репликах</summary>
+        <div className="form-grid">{groups.map(g=><Field label={g} key={g}><input maxLength={120} value={changes[item.segments.findIndex(s=>s.speaker===g)]?.speaker??g} onChange={e=>rename(g,e.target.value)}/></Field>)}</div></details>}
+      <div className="rec-buttons"><Button variant="primary" disabled={!dirty||!title.trim()||busy} onClick={()=>{
+        if(item.minutes&&Object.keys(changes).length)confirm({title:'Сохранить новую расшифровку?',body:'Протокол составлен по предыдущему тексту. После сохранения его нужно сформировать заново.',action:'Сохранить',run:()=>void save()})
+        else void save()
+      }}><Save size={16}/>Сохранить</Button>
+        <Button onClick={()=>{setEdit(false);setChanges({});setTitle(item.title);setPeople(item.participants.join(', '))}}>Отмена</Button></div>
+    </div>}
+    <div className="track-player">
+      <IconButton label={playing?'Остановить прослушивание':'Прослушать запись'} disabled={!canPlay}
+        onClick={()=>{if(playing){setPosition(current);void action('stopPreview')}else jump(position>=item.duration?0:position)}}>
+        {playing?<Square size={15} fill="currentColor"/>:<Play size={16} fill="currentColor"/>}</IconButton>
+      <span>{time(current)}</span>
+      <input type="range" min={0} step={0.1} style={{'--range-progress':Math.min(100,current*100/(item.duration||1))+'%'} as React.CSSProperties} max={item.duration||1} value={Math.min(current,item.duration)} aria-label="Позиция в записи"
+        onChange={e=>{const t=Number(e.target.value);if(playing)jump(t);else setPosition(t)}}/>
+      <span>{time(item.duration)}</span>
+      <Combo label="Прослушиваемая дорожка" value={track} options={trackOptions(item,false)} onChange={s=>{setTrack(s);setPosition(current);if(playing)void action('stopPreview')}}/>
+    </div>
+    {state.audio.recording&&<p>Для прослушивания остановите захват суфлёра.</p>}
+    <div className="detail-nav" role="group" aria-label="Материалы встречи">
+      {([['transcript','Расшифровка',FileText],['minutes','Протокол',ListChecks],['export','Экспорт',Download]] as const).map(([id,label,Icon])=>
+        <button key={id} disabled={edit||busy} aria-pressed={page===id} onClick={()=>changeTab(id)}><Icon size={16}/>{label}</button>)}
+    </div>
+    {page==='transcript'&&<>
+      {!edit&&<div className="material-tools"><div><strong>{stt?.name||'STT не выбран'}</strong>
+        <p>{stt?stt.settings.stt_model+' · '+dialect:'Привяжите профиль в разделе «STT и аудио»'}</p></div>
+        {Object.keys(item.tracks).length>1&&<Combo label="Звук для распознавания" value={selection} options={trackOptions(item)} onChange={setSelection}/>}
+        <Button variant="primary" disabled={busy||!stt} onClick={()=>confirm({title:'Передать аудио в '+dialect+'?',
+          body:trackName[selection]+' · '+stt?.name+' · '+stt?.settings.whisper_url+'. '+(count?'После успешной обработки текущий текст и протокол будут заменены. ':'')+'Убедитесь, что передача разрешена.',
+          action:'Распознать',run:()=>{setChunk(0);setFind('');void action('transcribe',{track:selection,confirmed:true})}})}>
+          <AudioLines size={17}/>{count?'Распознать заново':'Распознать'}</Button></div>}
+      <p className="archive-info"><Users size={15}/><span>{item.diarized?'STT разделил реплики по спикерам. Можно назначить имена.':count?'Сервис не вернул метки спикеров. Подписи можно назначить вручную.':'Спикеры появятся, если сервис поддерживает диаризацию. MIC и SYS обозначают источники звука.'}
+        {!!count&&!timed&&' Точных временных меток нет. Доступен переход к началу аудиофрагмента.'}</span></p>
+      {!!count&&<>
+        {count>6&&<input type="search" aria-label="Поиск по расшифровке" placeholder="Найти реплику или спикера" value={find} onChange={e=>{setFind(e.target.value);setChunk(0)}}/>}
+        <div className="segment-list">
+          {rows.slice(chunk*40,chunk*40+40).map(({seg,i})=><div key={i} data-index={i} className={'segment-row'+(highlight===i?' highlighted':'')}>
+            <button type="button" className="time-link" disabled={!canPlay} title={seg.start===null?'Начало аудиофрагмента':'Воспроизвести с этой реплики'}
+              onClick={()=>{setHighlight(i);jump(seg.at)}}><Play size={12}/>{seg.start===null?'≈ ':''}{time(seg.at)}</button>
+            {edit?<div className="segment-editor">
+              <input aria-label={'Спикер '+(i+1)} maxLength={120} placeholder="Спикер" value={seg.speaker} onChange={e=>update(i,{...seg,speaker:e.target.value})}/>
+              <textarea aria-label={'Реплика '+(i+1)} rows={Math.min(10,Math.max(2,Math.ceil(seg.text.length/55)))} value={seg.text} onChange={e=>update(i,{...seg,text:e.target.value})}/>
+            </div>:<div>{seg.speaker&&<strong>{seg.speaker}</strong>}<p>{seg.text}</p></div>}
+          </div>)}
+        </div>
+        {rows.length>40&&<div className="rec-buttons"><Button disabled={!chunk} onClick={()=>setChunk(chunk-1)}>Назад</Button>
+          <span>{chunk+1} из {Math.ceil(rows.length/40)}</span><Button disabled={chunk+1>=Math.ceil(rows.length/40)} onClick={()=>setChunk(chunk+1)}>Далее</Button></div>}
+      </>}
+    </>}
+    {page==='minutes'&&<>
+      <div className="material-tools"><div><strong>{active.name}</strong><p>{active.settings.llm_model}</p></div>
+        <Combo label="Детализация протокола" value={detail} options={detailOptions} onChange={setDetail}/>
+        <Button variant="primary" disabled={busy||!count} onClick={()=>confirm({title:'Сформировать протокол?',
+          body:'Текст встречи будет передан в '+active.name+' · '+active.settings.llm_model+' ('+active.settings.llm_url+'). '+(item.minutes?'Предыдущий протокол заменится после успешного анализа.':'Аудио останется на компьютере.'),
+          action:'Сформировать',run:()=>void action('analyze',{detail,confirmed:true})})}>
+          <Sparkles size={16}/>{item.minutes?'Обновить':'Сформировать'}</Button></div>
+      {!count&&<p>Сначала получите расшифровку встречи.</p>}
+      {item.minutes?<article className="minutes-body">
+        <p className="archive-info">{detailOptions.find(o=>o.id===item.minutes?.detail)?.label} протокол · {item.minutes.model}. Проверьте выводы AI по репликам.{item.minutes.discarded?' Неподтверждённые поля пропущены.':''}</p>
+        <h3>Краткое содержание</h3><p>{item.minutes.summary}</p>
+        {noteGroups.map(([name,group])=><section key={name}><h3>{name}</h3>
+          {!group.length&&<p className="nothing">В записи не указано</p>}
+          {group.map((row,i)=><div className="minute-line" key={i}><div>{row.text}
+            {name==='Поручения'&&<small>Ответственный — {row.owner||'не указан'}. Срок — {row.due||'не указан'}.</small>}</div>
+            <button className="time-link" onClick={()=>reference(row)} title="К исходной реплике">
+              {item.segments[row.ref-1]?.start!=null?time(item.segments[row.ref-1].at):'Реплика '+row.ref}<ArrowUpRight size={14}/></button>
+          </div>)}</section>)}
+      </article>:!!count&&<p className="archive-info">AI выделит решения, поручения, сроки, открытые вопросы и упомянутые задачи Jira.</p>}
+    </>}
+    {page==='export'&&<div className="export-grid">
+      <Field label="Материал"><Combo label="Материал для экспорта" value={kind} options={[...(item.minutes?[{id:'minutes',label:'Протокол'}]:[]),...(count?[{id:'transcript',label:'Полная расшифровка'}]:[]),{id:'audio',label:'Аудио'}]}
+        onChange={value=>{setKind(value);setExt(value==='audio'?'wav':'docx')}}/></Field>
+      <Field label="Тип файла"><Combo label="Тип файла" value={ext} options={formats.map(id=>({id,label:({docx:'Word (.docx)',md:'Markdown (.md)',mp4:'MP4 · аудио AAC'} as Record<string,string>)[id]||id.toUpperCase()}))} onChange={setExt}/></Field>
+      {kind==='audio'&&<Field label="Дорожка"><Combo label="Дорожка экспорта" value={selection} options={trackOptions(item)} onChange={setSelection}/></Field>}
+      <div className="rec-buttons"><Button variant="primary" disabled={busy} onClick={()=>void action('export',{kind,ext,track:selection})}><Download size={16}/>Сохранить как…</Button></div>
+      {kind==='transcript'&&!timed&&<p>Экспорт SRT и VTT доступен с временными метками STT.</p>}
+      <p>Выберите имя и папку в окне сохранения. Файл вне библиотеки доступен без переключения профиля.</p>
+    </div>}
+  </section>
+}

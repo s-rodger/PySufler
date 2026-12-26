@@ -1,0 +1,470 @@
+"""Qt boundary for opt-in recording, the profile library and explicit analysis."""
+import os
+from pathlib import Path
+import re
+import shutil
+import tempfile
+import threading
+import time
+import weakref
+
+from PySide6.QtCore import QObject, QUrl, Signal
+from PySide6.QtWidgets import QFileDialog
+from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
+
+from . import meeting_media as media
+from .meeting_export import export
+from .meeting_store import Library, Recorder, lock_record, partition
+from .meeting_stt import transcribe
+from .minutes import analyze, ask
+from .streaming import CancellationToken, GenerationCancelled
+
+
+def _safe_error(exc):
+    if isinstance(exc, RuntimeError) and not re.search(r"https?://|[\\/]|Bearer |token=", str(exc), re.I):
+        return str(exc)
+    if isinstance(exc, OSError):
+        return "Не удалось записать или прочитать файл. Проверьте путь и свободное место."
+    return "Проверьте выбранную встречу, файл и параметры операции."
+
+
+def _import(lib, title, source, fmt, token):
+    # Fail before creating any history item if a file is corrupt or cancelled.
+    root = lib.path("0" * 32).parent
+    root.mkdir(exist_ok=True, parents=True)
+    with tempfile.TemporaryDirectory(dir=root) as folder:
+        wav = Path(folder) / "file.wav"
+        duration = media.decode(source, wav, token)
+        token.check()
+        meta = lib.create(title, ["file"], importing=True)
+        os.replace(wav, lib.path(meta["id"]) / "file.wav")
+        meta.update(duration=duration, status="ready")
+        lib.save(meta)
+    return media.compress(lib, meta, token) if fmt == "flac" else meta
+
+
+def _export(lib, meta, kind, ext, track, target, token):
+    if target.suffix.casefold() != "." + ext or target.is_symlink() or target.resolve().is_relative_to(lib.root.parent.resolve()):
+        raise RuntimeError("Выберите имя с правильным расширением вне каталога библиотеки.")
+    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+        staged = Path(tmp) / ("export." + ext)
+        if kind == "audio":
+            if ext not in ("wav", "flac", "mp4"):
+                raise ValueError()
+            with media.playable(lib, meta, track, token) as audio:
+                if ext == "wav":
+                    shutil.copyfile(audio, staged)
+                else:
+                    media.encode(audio, staged, token)
+        else:
+            export(meta, kind, ext, staged)
+        token.check()
+        os.replace(staged, target)
+
+
+def _edit(meta, data):
+    name = str(data.get("title", meta["title"])).strip()
+    if not name or len(name) > 180:
+        raise RuntimeError("Введите название до 180 символов.")
+    participants = data.get("participants", meta["participants"])
+    if (not isinstance(participants, list) or len(participants) > 400
+            or not all(isinstance(p, str) and len(p) <= 120 for p in participants)):
+        raise ValueError()
+    changes = data.get("changes", {})
+    if not isinstance(changes, dict):
+        raise ValueError()
+    for key, update in changes.items():
+        i = int(key)
+        if not 0 <= i < len(meta["segments"]) or not isinstance(update, dict):
+            raise ValueError()
+        row = meta["segments"][i]
+        speaker, text = update.get("speaker", row["speaker"]), update.get("text", row["text"])
+        if not isinstance(text, str) or not text.strip() or not isinstance(speaker, str) or len(speaker) > 120:
+            raise RuntimeError("Укажите текст каждой реплики и проверьте подписи спикеров.")
+        row.update(text=text.strip(), speaker=speaker.strip())
+    if changes:
+        meta["minutes"] = None
+    meta.update(title=name, participants=list(dict.fromkeys(x.strip() for x in participants if x.strip())))
+    return meta
+
+
+class MeetingBridge(QObject):
+    finished = Signal(int, object)
+    progress = Signal(int, str)
+
+    def __init__(self, backend):
+        super().__init__(backend)
+        self.backend = backend
+        self.finished.connect(self._receive)
+        self.progress.connect(self._progress)
+        self.writer = None
+        self.player = self.output = None
+        self._played = ""
+        self._pending_start = None
+        self._tick_at = 0
+        self._ticket = 0
+        self.token = None
+        self.codecs = {"mp4": media.encodable("mp4"), "flac": media.encodable("flac")}
+        self.reset()
+
+    def reset(self):
+        self._ticket += 1
+        if self.token:
+            self.token.cancel()
+        self.token = None
+        self.stop_preview()
+        self.rows, self.current, self.answer = [], None, None
+        self.message, self.error, self.job, self.query = "", "", "", ""
+        try:
+            self.lib = Library(self.backend.profiles.path.parent, self.backend.settings)
+        except (ValueError, RuntimeError, OSError, TypeError, AttributeError):
+            self.lib = None
+            self.error = "Не удалось открыть библиотеку выбранного профиля."
+
+    def state(self):
+        current = None
+        if self.current:
+            current = {key: self.current[key] for key in ("id", "title", "date", "participants", "status",
+                "duration", "tracks", "segments", "diarized", "minutes", "warnings")}
+            current.update(selection=self.current.get("selection", "mix"))
+        return dict(items=self.rows, current=current, answer=self.answer, busy=self.job,
+                    message=self.message, error=self.error, query=self.query, codecs=self.codecs,
+                    folder=str(self.lib.root) if self.lib else "")
+
+    def meters(self):
+        capture = self.backend.session.audio
+        writer = self.writer
+        playing = self.player and self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+        data = dict(active=bool(writer), paused=bool(writer and writer.started is None),
+                    seconds=int(writer.seconds) if writer else 0,
+                    title=writer.meta["title"] if writer else "", sources=sorted(writer.sources) if writer else [],
+                    playing=bool(playing), position=self.player.position()/1000 if playing else 0,
+                    previewTrack=self._played, micLevel=0, sysLevel=0)
+        if writer and writer.started is not None:
+            device = capture.devices
+            for name in writer.sources:
+                if time.monotonic() - getattr(device, name + "_signal_at") < .65:
+                    data[name + "Level"] = getattr(device, name + "_level")
+        return data
+
+    def _emit(self):
+        self.backend._emit({"library": self.state(), "capture": self.meters()})
+
+    def tick(self, now):
+        if self.writer and self.writer.problem:
+            self._finish()
+            self._emit()
+            return
+        if self.writer and self.writer.started is not None:
+            device = self.backend.session.audio.devices
+            if "mic" in self.writer.sources:
+                try:
+                    mic_open = device.stream is not None and getattr(device.stream, "active", True)
+                except Exception:  # PortAudio can no longer query a removed input.
+                    mic_open = False
+                if not mic_open:
+                    self.writer.problem = "Микрофон отключился. Проверьте устройство и восстановите запись."
+                    return
+            if "sys" in self.writer.sources and not device.system_audio_active:
+                self.writer.problem = "Системный звук отключился. Проверьте устройство и восстановите запись."
+                return
+        if (self.writer or self._played) and now >= self._tick_at:
+            self._tick_at = now + .12
+            self.backend._emit({"capture": self.meters()})
+
+    def _progress(self, ticket, text):
+        if self._ticket == ticket and self.token:
+            self.message = text
+            self._emit()
+
+    def _recording_title(self):
+        state = ("recording" if self.writer.started is not None else "paused") if self.writer else ""
+        self.backend.window_action.emit("archive", state)
+
+    def _run(self, kind, label, work):
+        if self.token:
+            raise RuntimeError("Дождитесь завершения или отмените текущую операцию.")
+        self.stop_preview()
+        self._ticket += 1
+        serial, owner = self._ticket, weakref.ref(self)
+        self.error, self.job, self.message = "", kind, label
+        token = self.token = CancellationToken()
+        def send(signal, payload):
+            obj = owner()
+            if obj:
+                try:
+                    getattr(obj, signal).emit(serial, payload)
+                except RuntimeError:
+                    pass
+        def run():
+            try:
+                result = work(token, lambda text: send("progress", text))
+                token.check()
+            except GenerationCancelled:
+                result = {"message": "Действие отменено"}
+            except Exception as exc:
+                result = {"error": _safe_error(exc)}
+            send("finished", result)
+        threading.Thread(target=run, daemon=True, name="Meeting-" + kind).start()
+
+    def _receive(self, serial, result):
+        if serial != self._ticket or self.backend._closed:
+            return
+        kind = self.job
+        self.job, self.token = "", None
+        self.message, self.error = result.get("message", ""), result.get("error", "")
+        if "current" in result:
+            self.current = result["current"]
+            self.answer = None
+        if "answer" in result:
+            self.answer = result["answer"]
+        if "items" in result:
+            self.rows = result["items"]
+        if kind in ("import", "compress") and "current" not in result:
+            self.rows = self.lib.search(self.query)
+        self._emit()
+
+    def stop_preview(self):
+        self._played = ""
+        self._pending_start = None
+        if self.player:
+            self.player.stop()
+            self.player.setSource(QUrl())
+
+    def _media_status(self, status):
+        if status == QMediaPlayer.MediaStatus.LoadedMedia and self._pending_start is not None:
+            # setPosition() during LoadingMedia is ignored on Windows.
+            start, self._pending_start = self._pending_start, None
+            self.player.setPosition(start)
+            self.player.play()
+        elif status == QMediaPlayer.MediaStatus.EndOfMedia:
+            self._played = ""
+            self.backend._emit({"capture": self.meters()})
+
+    def _play_error(self, *_):
+        self._pending_start = None
+        self._played = ""
+        self.error = "Не удалось воспроизвести дорожку. Проверьте аудиофайл и устройство вывода."
+        self._emit()
+
+    def preview(self, lib, meta, track, seconds):
+        if self.backend.session.audio.running:
+            raise RuntimeError("Остановите захват суфлёра перед прослушиванием.")
+        if self.player is None:
+            self.player = QMediaPlayer(self)
+            self.output = QAudioOutput(self)
+            self.player.setAudioOutput(self.output)
+            self.player.mediaStatusChanged.connect(self._media_status)
+            self.player.errorOccurred.connect(self._play_error)
+        path = lib.track(meta, track)
+        start = round(max(0, min(seconds, meta["duration"])) * 1000)
+        if self._played != track:
+            self.stop_preview()
+            self._played, self._pending_start = track, start
+            self.player.setSource(QUrl.fromLocalFile(str(path)))
+        elif self._pending_start is not None:
+            self._pending_start = start
+        else:
+            self.player.setPosition(start)
+            self.player.play()
+
+    def _finish(self, closing=False):
+        writer, self.writer = self.writer, None
+        self._recording_title()
+        try:
+            try:
+                self.backend.session.audio.detach()
+            finally:
+                meta = writer.finish()
+            if closing:
+                return
+            if meta["status"] == "failed":
+                raise RuntimeError("Запись слишком короткая. Не удалось получить аудио.")
+            lib = self.lib
+            self.message = "Встреча сохранена на этом компьютере"
+            self.current = meta
+            self.query = ""
+            if meta["format"] == "flac":
+                def compact(token, _):
+                    saved = media.compress(lib, meta, token)
+                    return dict(current=saved, items=lib.search(), message="Дорожки FLAC проверены и сохранены")
+                self._run("compress", "Сжимаю дорожки и проверяю целостность", compact)
+        except Exception as exc:
+            self.error = _safe_error(exc)
+        if not closing:
+            self.rows = self.lib.search(self.query)
+
+    def close(self):
+        self._ticket += 1
+        if self.token:
+            self.token.cancel()
+        self.stop_preview()
+        if self.writer:
+            self._finish(closing=True)
+
+    def dispatch(self, action, data):
+        if not self.lib or self.lib.key != partition(self.backend.settings):
+            raise RuntimeError("Библиотека текущего профиля недоступна.")
+        lib = self.lib
+        config = dict(self.backend.settings)
+        capture = self.backend.session.audio
+        if action == "cancel":
+            if self.token:
+                self.token.cancel()
+                self.message = "Отменяю операцию…"
+            return
+        if action == "stopPreview":
+            self.stop_preview()
+            return
+        if self.token:
+            raise RuntimeError("Дождитесь завершения операции.")
+        self.message = self.error = ""
+        if self.writer:
+            if action == "pause":
+                capture.detach()
+                self.message = "Запись встречи на паузе"
+            elif action == "resume":
+                if self.writer.started is None:
+                    capture.attach(self.writer, config)
+                self.message = "Идёт запись на диск"
+            elif action == "finish":
+                self._finish()
+            elif action != "refresh":
+                raise RuntimeError("Сначала завершите запись встречи.")
+            if action in ("pause", "resume"):
+                self._recording_title()
+            return
+        fmt = data.get("format", "wav")
+        if fmt not in ("wav", "flac") or (fmt == "flac" and not self.codecs["flac"]):
+            raise RuntimeError("Формат записи недоступен.")
+        if action == "start":
+            if self.backend.sample_recorder.active:
+                raise RuntimeError("Завершите запись голосового образца.")
+            self.stop_preview()
+            sources = [k for k in ("mic", "sys") if data.get(k) is True]
+            writer = Recorder(lib, data.get("title", ""), sources, fmt)
+            try:
+                capture.attach(writer, config)
+            except Exception:
+                writer.finish()
+                raise
+            self.writer = writer
+            self._recording_title()
+            self.current = self.answer = None
+            self.message = "Идёт запись на диск"
+            return
+        if action == "folder":
+            path = QFileDialog.getExistingDirectory(self.backend.parent(), "Где хранить встречи", str(lib.parent))
+            if not path:
+                return
+            lib.choose(path)
+            self.reset()
+            lib = self.lib
+            self.message = "Предыдущие файлы остались в исходном каталоге."
+            action = "refresh"
+        if action in ("refresh", "search"):
+            if action == "search":
+                self.query = str(data.get("query", "")).strip()
+            query = self.query
+            label = self.message
+            self._run("search", "Ищу встречи", lambda token, _: {"items": lib.search(query), "message": label})
+            return
+        if action == "import":
+            file, _ = QFileDialog.getOpenFileName(self.backend.parent(), "Импорт встречи", "",
+                                                   "Медиа (*.wav *.mp3 *.m4a *.flac *.mp4)")
+            if not file:
+                return
+            source = Path(file)
+            title = str(data.get("title") or source.stem)
+            self.query = ""
+            def load(token, _):
+                meta = _import(lib, title, source, fmt, token)
+                return dict(current=meta, items=lib.search(), message="Аудио импортировано локально")
+            self._run("import", "Извлекаю аудио и сохраняю копию", load)
+            return
+        if action == "ask":
+            keys = data.get("ids")
+            if not isinstance(keys, list) or not 1 <= len(keys) <= 20 or not all(isinstance(k, str) for k in keys):
+                raise RuntimeError("Выберите от одной до двадцати встреч.")
+            if data.get("confirmed") is not True:
+                raise RuntimeError("Подтвердите отправку выбранных расшифровок.")
+            question = str(data.get("question", "")).strip()
+            if not question or len(question) > 2500:
+                raise RuntimeError("Задайте вопрос длиной до 2500 символов.")
+            self.answer = None
+            def inquire(token, _):
+                meetings = [lib.read(k) for k in dict.fromkeys(keys)]
+                return dict(answer=ask(config, meetings, question, token), message="Ответ получен")
+            self._run("ask", "Ищу ответ по выбранным встречам", inquire)
+            return
+        if action == "clear":
+            self.stop_preview()
+            self.current = self.answer = None
+            return
+        key = data.get("id")
+        meta = lib.read(key)
+        query = self.query
+        if action == "recover":
+            def fix(token, _):
+                token.check()
+                return dict(current=lib.recover(key), items=lib.search(query), message="Аудио восстановлено")
+            self._run("recover", "Проверяю дорожки", fix)
+            return
+        if meta["status"] not in ("ready", "recovered"):
+            raise RuntimeError("Восстановите незавершённую запись.")
+        if action == "open":
+            self.stop_preview()
+            self.current = meta
+            return
+        if not self.current or self.current["id"] != key:
+            raise RuntimeError("Снова откройте выбранную встречу.")
+        track = data.get("track", "mix")
+        if track != "mix" and track not in meta["tracks"]:
+            raise ValueError()
+        if action == "play":
+            self.preview(lib, meta, track, float(data.get("at", 0)))
+            return
+        if action == "edit":
+            with lock_record(lib.path(key)):
+                _edit(meta, data)
+                lib.save(meta)
+            self.current, self.answer = meta, None
+            self.message = "Изменения сохранены"
+            self.rows = lib.search(query)
+            return
+        if action == "export":
+            kind = data.get("kind")
+            ext = data.get("ext")
+            if ext not in ("docx", "md", "json", "txt", "srt", "vtt", "wav", "flac", "mp4"):
+                raise ValueError()
+            label = {"audio": "Аудио", "minutes": "Протокол", "transcript": "Расшифровка"}[kind]
+            basename = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "-", meta["title"])[:90]
+            dest, _ = QFileDialog.getSaveFileName(self.backend.parent(), "Экспорт встречи",
+                                                  f"{basename} — {label}.{ext}", f"{ext.upper()} (*.{ext})")
+            if not dest:
+                return
+            def publish(token, _):
+                _export(lib, meta, kind, ext, track, Path(dest), token)
+                return {"message": "Сохранено в файл " + Path(dest).name}
+            self._run("export", "Сохраняю файл", publish)
+            return
+        if action not in ("transcribe", "analyze") or data.get("confirmed") is not True:
+            raise RuntimeError("Подтвердите выбранную операцию.")
+        if action == "transcribe":
+            self.backend._require_stt()
+        def process(token, progress):
+            with lock_record(lib.path(key)):
+                if action == "transcribe":
+                    with media.playable(lib, meta, track, token) as audio:
+                        rows = transcribe(config, audio, meta["duration"], token, progress)
+                    diarized = any(row["speaker"] for row in rows)
+                    meta.update(segments=rows, minutes=None, diarized=diarized, selection=track)
+                    label = "Расшифровка готова"
+                else:
+                    notes = analyze(config, meta["segments"], data.get("detail", "standard"), token, progress)
+                    meta.update(minutes=notes)
+                    label = "Протокол готов"
+                token.check()
+                lib.save(meta)
+            return dict(current=meta, items=lib.search(query), message=label)
+        self._run(action, "Распознаю речь" if action == "transcribe" else "Готовлю протокол", process)

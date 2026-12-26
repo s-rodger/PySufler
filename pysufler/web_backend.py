@@ -12,7 +12,7 @@ from urllib.parse import urlsplit, urlunsplit
 from pathlib import Path
 import sys
 
-from PySide6.QtCore import QObject, QTimer, Signal, Slot
+from PySide6.QtCore import QObject, QTimer, Qt, Signal, Slot
 from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QLineEdit
 
 import config_manager as config
@@ -28,7 +28,9 @@ from .provider_errors import ProviderError
 from .model_catalog import CHAT_KINDS, NON_CHAT, catalog, chat_ids, profile_catalog, selected_kind
 from .session import SessionController
 from .streaming import CancellationToken, GenerationCancelled
-from .stt_profiles import SttProfileStore, STT_PROFILE_KEYS
+from .stt_profiles import SttProfileStore, STT_PROFILE_KEYS, idp_headers
+from .shared_capture import SharedCapture
+from .meeting_bridge import MeetingBridge
 from .transcription import retry_status, STTBusyError
 from .agent_bridge import AgentBridge
 from .agent_answers import AgentAnswerService
@@ -135,7 +137,7 @@ class WebBackend(QObject):
         self._voice_catalog_serial = 0
         self._speech_state = {"state": "idle", "message": "Готово", "devices": [], "catalog": None}
         self.session = SessionController(
-            self.settings, on_status=weak_emit(self.events, "status"),
+            self.settings, audio_factory=SharedCapture, on_status=weak_emit(self.events, "status"),
             on_transcript=weak_emit(self.events, "transcript"), on_answer=lambda *args: None,
             on_generation=weak_emit(self.events, "generation"), answers=answers,
             history_writer=self.history.append, diagnostic=diagnostic_event,
@@ -165,7 +167,8 @@ class WebBackend(QObject):
         if answers is None:
             self.session.answers = AgentAnswerService(self.agent.service, self.agent.notify, self.agent.confirm)
         self.ui = {"theme": "dark", "collapsed": False, "mode": "full", "topmost": False, "split": 35,
-                   "questionFont":17,"answerFont":17,"compactQuestionCollapsed":False}
+                   "questionFont":17,"answerFont":17,"compactQuestionCollapsed":False,"quickAnswers":False}
+        self.library = MeetingBridge(self)
         self.timer = QTimer(self)
         self.timer.setInterval(100)
         self.timer.timeout.connect(self._tick)
@@ -194,7 +197,7 @@ class WebBackend(QObject):
 
     def snapshot(self):
         return {**self.state, "about":build_info(), "meeting": self._public_meeting(), "integrations": self.agent.public(), "sttProfiles": self._public_stt(), "profiles": self.public_profiles(), "activeProfile": self.profiles.active_id,
-                "speech": self._public_speech(),
+                "speech": self._public_speech(), "library": self.library.state(), "capture": self.library.meters(),
                 "config": {key: public_url(self.settings.get(key)) if key == "whisper_url" else self.settings.get(key)
                            for key in GLOBAL_KEYS}, "ui": dict(self.ui),
                 "audio": self.audio_state(), "generating": self.session.is_generating,
@@ -219,11 +222,14 @@ class WebBackend(QObject):
         if self._stt_bound:
             settings.update(self.stt_profiles.runtime_settings(settings))
         else:
-            settings.update(whisper_url=config.DEFAULT_SETTINGS["whisper_url"], active_stt_profile_id="")
+            settings.update(whisper_url=config.DEFAULT_SETTINGS["whisper_url"], active_stt_profile_id="",
+                            stt_api_type="whisper", stt_diarize=False)
 
     def _require_stt(self):
         if not self._stt_bound:
             raise RuntimeError("Выберите STT-профиль для активного AI-профиля; автоматическая передача отключена")
+        if self.settings.get("stt_api_type") == "idp":
+            idp_headers(self.settings)
 
     def _edit_stt(self, action, data):
         if self.session.audio.running:
@@ -252,6 +258,8 @@ class WebBackend(QObject):
             draft.delete(identifier)
         elif action == "stt:select":
             draft.bind_ai_profile(self.profiles.active_id, identifier)
+        if action in ("stt:select", "stt:save") and draft.record(identifier)["settings"].get("stt_api_type") == "idp":
+            idp_headers({**self.settings, **draft.record(identifier)["settings"]})
         draft.persist()
         self.stt_profiles = draft
         self._configure(dict(self.settings))
@@ -273,19 +281,22 @@ class WebBackend(QObject):
             self.changed.emit(json.dumps(message, ensure_ascii=False))
 
     def audio_state(self):
-        audio = self.session.audio
-        active = audio.running
+        subscription = self.session.audio
+        active = subscription.running
+        audio = getattr(subscription, "devices", subscription)
+        mic_open = active and subscription.stream is not None
+        sys_open = active and subscription.system_audio_active and audio.system_audio_active
         return {"recording": active, "seconds": int(time.monotonic() - self._record_started)
                 if active and self._record_started else 0,
-                "micOpen": active and audio.stream is not None,
-                "sysOpen": active and audio.system_audio_active,
-                "micLevel": audio.mic_level if active and time.monotonic() - audio.mic_signal_at < 1 else 0,
-                "sysLevel": audio.sys_level if active and time.monotonic() - audio.sys_signal_at < 1 else 0}
+                "micOpen": mic_open, "sysOpen": sys_open,
+                "micLevel": audio.mic_level if mic_open and time.monotonic() - audio.mic_signal_at < 1 else 0,
+                "sysLevel": audio.sys_level if sys_open and time.monotonic() - audio.sys_signal_at < 1 else 0}
 
     def _tick(self):
         if self._closed:
             return
         now = time.monotonic()
+        self.library.tick(now)
         tunnel = self.tunnel.snapshot()
         if tunnel != self._tunnel_state:
             self._tunnel_state = tunnel
@@ -376,7 +387,7 @@ class WebBackend(QObject):
         self._request_answer(item["text"], automatic=True)
         self._emit()
 
-    def _request_answer(self, question, *, automatic=False):
+    def _request_answer(self, question, *, automatic=False, details=False):
         if self.session.is_generating:
             return
         try:
@@ -393,6 +404,8 @@ class WebBackend(QObject):
             self.meeting.finish(self._meeting_running, "running")
         runtime = self.session.settings
         runtime["_meeting_automatic"] = automatic
+        runtime["_quick_answers"] = not details and self.ui.get("quickAnswers", False)
+        runtime["_meeting_details"] = details
         runtime["_meeting_context"] = self.meeting.context() if self.meeting.mode != "manual" else ""
         if automatic:
             runtime["_agent_enabled"] = self.meeting.mode == "automatic"
@@ -481,6 +494,8 @@ class WebBackend(QObject):
         self._emit({"error": self.state["error"], "status": self.state["status"], "generating": self.session.is_generating})
 
     def _configure(self, settings, draft=None):
+        if self.library.writer:
+            raise RuntimeError("Сначала завершите сохранение встречи.")
         if self.sample_recorder.active:
             raise RuntimeError("Завершите запись голосового образца перед сменой профиля.")
         if self.session.audio.running:
@@ -504,7 +519,11 @@ class WebBackend(QObject):
                 any(settings.get(key) != self.settings.get(key) for key in STT_PROFILE_KEYS)):
             self._cancel_stt_probe()
             self.state["stt"]={"state":"idle","message":"Не проверено","seconds":None}
+        switched = (settings.get("active_profile_id"), settings.get("connection_scope")) != (
+            self.settings.get("active_profile_id"), self.settings.get("connection_scope"))
         self.settings = settings
+        if switched or self.library.token:
+            self.library.reset()
         self._job += 1
         if self._job_token:
             self._job_token.cancel()
@@ -712,11 +731,21 @@ class WebBackend(QObject):
         else:
             dialog = QInputDialog(self.parent())
             dialog.setWindowTitle("PySufler · защищённый ключ")
-            dialog.setLabelText("API-ключ вводится только в Python и хранится через Windows DPAPI.")
+            dialog.setLabelText("Ключ будет защищён Windows DPAPI.\nОн доступен только вашей учётной записи.")
             dialog.setTextEchoMode(QLineEdit.Password)
             dialog.setOkButtonText("Сохранить")
             dialog.setCancelButtonText("Отмена")
-            dialog.setStyleSheet("QDialog{background:#191b20;color:#ededf2} QLabel{color:#ededf2} QLineEdit{background:#272a31;color:white;border:1px solid #444854;border-radius:8px;padding:10px} QPushButton{padding:9px 20px;background:#343947;color:white;border:0;border-radius:8px}")
+            mode = self.ui.get("theme", "dark")
+            light = mode == "light" or (mode == "system" and QApplication.styleHints().colorScheme() == Qt.ColorScheme.Light)
+            bg, text, field, focus = ("#f4f5f8", "#222635", "#ffffff", "#e2e4ff") if light else (
+                "#191b20", "#ededf2", "#2b2d38", "#424559")
+            dialog.setStyleSheet(f"""
+                QDialog {{ background:{bg}; color:{text} }}
+                QLabel {{ color:{text}; font:14px 'Segoe UI' }}
+                QLineEdit, QPushButton {{ padding:9px 14px; background:{field}; color:{text};
+                     border:0; border-radius:8px; font:14px 'Segoe UI' }}
+                QLineEdit:focus, QPushButton:focus, QPushButton:hover {{ background:{focus} }}
+            """)
             dialog.resize(520, 160)
             if not dialog.exec():
                 dialog.setTextValue("")
@@ -757,6 +786,12 @@ class WebBackend(QObject):
             return '{"ok":false}'
 
     def _dispatch(self, action, data):
+        if action.startswith("library:"):
+            self.library.dispatch(action[8:], data)
+            return
+        if self.library.writer and (action.startswith(("stt:", "profile:", "secret:")) or
+                action in ("model:select", "settings:save", "speech:recordStart", "speech:samplePlay", "gateway:setup")):
+            raise RuntimeError("Сначала завершите запись в разделе «Совещания».")
         if self.agent.dispatch(action, data):
             return
         if action == "ui:ready":
@@ -768,7 +803,7 @@ class WebBackend(QObject):
                 self._speech_result("error", str(exc))
                 raise RuntimeError(str(exc)) from exc
         elif action == "ui:update":
-            patch = {key: value for key, value in data.items() if key in ("theme", "collapsed", "split", "topmost", "questionFont", "answerFont", "compactQuestionCollapsed")}
+            patch = {key: value for key, value in data.items() if key in ("theme", "collapsed", "split", "topmost", "questionFont", "answerFont", "compactQuestionCollapsed", "quickAnswers")}
             if patch.get("theme", "dark") not in ("dark", "light", "system"):
                 raise ValueError("theme")
             if "split" in patch:
@@ -776,7 +811,7 @@ class WebBackend(QObject):
             for key in ("questionFont", "answerFont"):
                 if key in patch:
                     patch[key] = max(14,min(28,int(patch[key])))
-            for key in ("topmost", "collapsed", "compactQuestionCollapsed"):
+            for key in ("topmost", "collapsed", "compactQuestionCollapsed", "quickAnswers"):
                 if key in patch and not isinstance(patch[key], bool):
                     raise ValueError("boolean preference")
             self.ui.update(patch)
@@ -821,7 +856,7 @@ class WebBackend(QObject):
             question = str(data.get("question", self.state["question"])).strip()
             if not question:
                 raise RuntimeError("Введите вопрос или запишите речь")
-            self._request_answer(question)
+            self._request_answer(question, details=data.get("details") is True)
         elif action == "answer:cancel":
             if self._meeting_running:
                 self._meeting_user_edit = True
@@ -847,6 +882,7 @@ class WebBackend(QObject):
                 if self.sample_recorder.active:
                     raise RuntimeError("Сначала завершите запись голосового образца.")
                 self._require_stt()
+                self.library.stop_preview()
                 self.agent.cancel()
                 self._cancel_stt_probe()
                 self.settings["_history_session"] = uuid.uuid4().hex
@@ -1146,8 +1182,28 @@ class WebBackend(QObject):
         else:
             raise ValueError("Неизвестное действие озвучивания.")
 
+    def interrupt(self):
+        """A missing renderer must not leave unattended inputs or AI active."""
+        self.library.close()
+        self.library.reset()
+        self._cancel_stt_probe()
+        self.agent.cancel()
+        self._end_meeting_answer("cancelled")
+        self.meeting.mode = "manual"
+        self._meeting_flush.clear()
+        self.sample_recorder.cancel()
+        self.speech.stop()
+        self.session.interrupt()
+        self._pending_answer = self._retry = None
+        self._record_started = self._stt_started = self._ai_started = None
+        self.state.update(status="Готов к работе",
+                          stt={"state": "idle", "message": "Остановлено", "seconds": None},
+                          ai={"state": "idle", "message": "Готов", "seconds": None},
+                          error={"message": "Окно интерфейса перезапущено. Запись и AI остановлены.", "retry": False})
+
     def close(self):
         self._closed = True
+        self.library.close()
         self._cancel_stt_probe()
         self.agent.cancel()
         self.sample_recorder.cancel()

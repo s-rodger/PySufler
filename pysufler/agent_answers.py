@@ -47,7 +47,7 @@ class AgentAnswerService(AnswerService):
                         "\n".join(f"[{i+1}] {c['tool']}: {c['text']}" for i,c in enumerate(contexts)))
         notify("stage", {"message": "Формирую ответ"})
         for event in super().generate(settings, question, history, token=token):
-            if event.kind == "completed" and contexts:
+            if event.kind == "completed" and contexts and not settings.get("_quick_answers"):
                 yield GenerationEvent("text", "\n\nИсточники: " + "; ".join(
                     f"[{i+1}] {c['tool']}" for i,c in enumerate(contexts)))
             yield event

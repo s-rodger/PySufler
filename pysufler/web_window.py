@@ -55,7 +55,7 @@ class WebWindow(QMainWindow):
             self.preferences = {}
         self.backend = backend_factory(self)
         self.backend.ui.update({k: v for k, v in self.preferences.items()
-                                if k in ("theme", "collapsed", "mode", "topmost", "split", "questionFont", "answerFont", "compactQuestionCollapsed")})
+                                if k in ("theme", "collapsed", "mode", "topmost", "split", "questionFont", "answerFont", "compactQuestionCollapsed", "quickAnswers")})
         self.backend.window_action.connect(self._window_action)
         self.view = QWebEngineView(self)
         self.profile = QWebEngineProfile(self)  # off-the-record: no cookie/cache profile
@@ -95,6 +95,13 @@ class WebWindow(QMainWindow):
     def showEvent(self,event):
         super().showEvent(event)
         QTimer.singleShot(0,self._apply_native_theme)
+        handle = self.windowHandle()
+        if handle and handle is not getattr(self, "_screen_handle", None):
+            self._screen_handle = handle
+            handle.screenChanged.connect(self._screen_changed)
+
+    def _screen_changed(self, *_):
+        QTimer.singleShot(0, self._fit_screen)
 
     def _save_preferences(self):
         mode = self.backend.ui["mode"]
@@ -107,21 +114,39 @@ class WebWindow(QMainWindow):
 
     def _restore_mode(self, initial=False):
         compact = self.backend.ui["mode"] == "compact"
-        self.setMinimumSize(400 if compact else 720, 430 if compact else 580)
+        self.setMinimumSize(0, 0)
         geometry = self.preferences.get(self.backend.ui["mode"] + "Geometry")
         if geometry:
             self.restoreGeometry(QByteArray.fromBase64(geometry.encode("ascii")))
         else:
             self.resize(480, 650) if compact else self.resize(1240, 900)
-        available = QApplication.primaryScreen().availableGeometry()
-        self.resize(min(self.width(), available.width()), min(self.height(), available.height()))
-        if not available.intersects(self.frameGeometry()):
-            self.move(available.topLeft())
+        self._fit_screen()
         self.setWindowFlag(Qt.WindowStaysOnTopHint, bool(self.backend.ui.get("topmost", False)))
         if not initial:
             self.show()
 
+    def _fit_screen(self):
+        screen = self.screen() or QApplication.primaryScreen()
+        available = screen.availableGeometry()
+        # Leave space for the native title bar and resize handles even before
+        # the very first show(), when Qt reports an empty frame margin.
+        width = max(1, available.width() - 16)
+        height = max(1, available.height() - 48)
+        self.setMinimumSize(min(400 if self.backend.ui["mode"] == "compact" else 720, width),
+                            min(430 if self.backend.ui["mode"] == "compact" else 580, height))
+        if self.isMaximized() or self.isFullScreen():
+            return
+        self.resize(min(self.width(), width), min(self.height(), height))
+        frame = self.frameGeometry()
+        if not available.contains(frame):
+            self.move(max(available.x(), min(frame.x(), available.right() + 1 - frame.width())),
+                      max(available.y(), min(frame.y(), available.bottom() + 1 - frame.height())))
+
     def _window_action(self, action, payload):
+        if action == "archive":
+            indicator = {"recording": "● Запись встречи", "paused": "Пауза записи"}.get(payload)
+            self.setWindowTitle("PySufler — " + indicator if indicator else "PySufler")
+            return
         if action == "close":
             self.close()
         elif action == "minimize":
@@ -140,11 +165,11 @@ class WebWindow(QMainWindow):
         self._apply_native_theme()
 
     def _renderer_failed(self, *args):
-        self.backend.session.cancel_answer()
-        if self.backend.session.audio.running:
-            self.backend.session.audio.close()
-        self.backend.state["error"] = {"message": "Окно интерфейса перезапущено. Запись и AI остановлены.", "retry": False}
-        QTimer.singleShot(300, self.view.reload)
+        # Never leave a disk recorder active without its visible controls.
+        try:
+            self.backend.interrupt()
+        finally:
+            QTimer.singleShot(300, self.view.reload)
 
     def closeEvent(self, event):
         self._save_preferences()

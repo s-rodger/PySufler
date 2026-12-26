@@ -34,6 +34,14 @@ suggestions.txt
 *.m4a
 *.flac
 *.ogg
+*.mp4
+*.aac
+*.srt
+*.vtt
+meeting_folders.json
+PySufler-Meetings/
+meeting_library/
+*.part
 
 # Logs and diagnostics
 logs/

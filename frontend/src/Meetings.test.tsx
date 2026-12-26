@@ -1,0 +1,213 @@
+import {fireEvent, render, screen, within, waitFor} from '@testing-library/react'
+import {describe, it, expect, vi} from 'vitest'
+import type {State, MeetingFile, Recording} from './types'
+import {Meetings, RecordingBar} from './Meetings'
+import {Combo} from './components'
+import {STTProfiles} from './STTProfiles'
+
+const fixture = ():State => ({
+  question:'',transcript:'',answer:'',questionEdited:false,status:'Готов',error:null,
+  profiles:[{id:'one',name:'Test profile',scope:'personal',provider:'openai',hasKey:true,models:['any-model'],checks:{},settings:{llm_api_type:'openai',llm_url:'http://127.0.0.1:8000/v1',llm_model:'any-model',temperature:0.2,max_tokens:300,llm_timeout:90,connect_timeout:10,stream_answers:true}}],activeProfile:'one',
+  config:{whisper_url:'http://127.0.0.1:8001/v1/audio/transcriptions',language:'ru',input_device:null,system_audio_device:null,auto_system_loopback:true,mic_enabled:true,system_audio_enabled:false,live_transcription:true,live_chunk_seconds:2,save_history:false,diagnostic_mode:false,hotkey:'ctrl+alt+a',buffer_minutes:10,chunk_seconds:8},
+  connection:{state:'unknown',checks:{}},generating:false,audio:{recording:false,seconds:0,micOpen:false,sysOpen:false,micLevel:0,sysLevel:0},devices:{inputs:[],loopbacks:[]},history:[],ui:{theme:'dark',collapsed:false,mode:'full',topmost:false,split:43},
+})
+
+const entry = (timed = true):MeetingFile => ({
+  id:'a', status:'ready', title:'Фотокурс', duration:19, date:'2026-03-21T10:00:00Z',
+  tracks:{file:'file.wav'}, selection:'file', transcribed:true, warnings:[], participants:[],
+  diarized:false, segments:[{speaker:'', text:'Что решили?', at:6, start:timed?6:null, end:timed?9:null}],
+})
+function setup(current:MeetingFile|null=null) {
+  const state=fixture(),send=vi.fn().mockResolvedValue(true)
+  state.library={items:[entry(), {...entry(),id:'b',title:'Прошлая встреча',status:'recording',transcribed:false}],
+    current, error:'', message:'', busy:'', query:'', codecs:{mp4:false,flac:true}, folder:'test'}
+  render(<Meetings visible state={state} send={send}/>)
+  return send
+}
+function button(name:string) {return screen.getByRole('button',{name})}
+function press(name:string) {fireEvent.click(button(name))}
+
+describe('Локальные совещания',()=>{
+  it('only refreshes the library on entry and records exactly the selected sources',()=>{
+    const send=setup()
+    expect(send.mock.calls).toEqual([['library:refresh']])
+    fireEvent.click(screen.getByRole('switch',{name:'Микрофон для встречи'}))
+    expect(button('Записать встречу').hasAttribute('disabled')).toBe(true)
+    fireEvent.click(screen.getByRole('switch',{name:'Системный звук для встречи'}))
+    fireEvent.change(screen.getByPlaceholderText(/планирование недели/),{target:{value:'Проверка'}})
+    press('Формат записи')
+    fireEvent.click(screen.getByRole('option',{name:/FLAC/}))
+    press('Записать встречу')
+    expect(send).toHaveBeenLastCalledWith('library:start',{title:'Проверка',mic:false,sys:true,format:'flac'})
+    expect(screen.queryByRole('listbox')).toBeNull()
+  })
+  it('keeps global controls usable outside the library and on pause',()=>{
+    const send=vi.fn().mockResolvedValue(true),visit=vi.fn()
+    const c:Recording={active:true,paused:false,title:'Лекция',seconds:3712,sources:['sys'],micLevel:0,
+      sysLevel:0.2,playing:false,position:0,previewTrack:''}
+    const view=render(<RecordingBar send={send} visit={visit} capture={c}/>)
+    fireEvent.click(screen.getByText('01:01:52'))
+    expect(visit).toHaveBeenCalledOnce()
+    press('Пауза записи встречи')
+    expect(send).toHaveBeenLastCalledWith('library:pause')
+    view.rerender(<RecordingBar send={send} visit={visit} capture={{...c,paused:true}}/>)
+    press('Продолжить запись встречи')
+    expect(send).toHaveBeenLastCalledWith('library:resume')
+    press('Завершить')
+    expect(send).toHaveBeenLastCalledWith('library:finish')
+  })
+  it('offers recovery and local search by task key',()=>{
+    const send=setup()
+    press('Библиотека')
+    fireEvent.change(screen.getByLabelText('Поиск по встречам'),{target:{value:'DEMO-12'}})
+    press('Найти встречи')
+    expect(send).toHaveBeenLastCalledWith('library:search',{query:'DEMO-12'})
+    press('Восстановить')
+    expect(send).toHaveBeenLastCalledWith('library:recover',{id:'b'})
+  })
+  it('asks only after confirmation and only about selected records',()=>{
+    const send=setup()
+    press('Вопрос по встречам')
+    expect(screen.getByRole('checkbox',{name:'Выбрать Прошлая встреча'}).hasAttribute('disabled')).toBe(true)
+    fireEvent.click(screen.getByRole('checkbox',{name:'Выбрать Фотокурс'}))
+    const input=screen.getByRole('textbox',{name:'Вопрос по встречам'})
+    fireEvent.change(input,{target:{value:'Когда?' }})
+    fireEvent.keyDown(input,{key:'Enter'})
+    expect(send).toHaveBeenCalledTimes(1)
+    fireEvent.click(within(screen.getByRole('dialog')).getByText('Отправить'))
+    expect(send).toHaveBeenLastCalledWith('library:ask',{ids:['a'],question:'Когда?',confirmed:true})
+  })
+  it('forgets drafts and pending consent when the active library changes',()=>{
+    const s=fixture(),send=vi.fn().mockResolvedValue(true)
+    s.library={items:[entry()],current:null,error:'',message:'',busy:'',query:'',folder:'work',codecs:{flac:true,mp4:false}}
+    const view=render(<Meetings visible state={s} send={send}/>)
+    press('Вопрос по встречам')
+    fireEvent.click(screen.getByRole('checkbox',{name:'Выбрать Фотокурс'}))
+    const field=()=>screen.getByRole('textbox',{name:'Вопрос по встречам'}) as HTMLInputElement
+    fireEvent.change(field(),{target:{value:'Рабочий вопрос'}})
+    fireEvent.keyDown(field(),{key:'Enter'})
+    expect(screen.queryByRole('dialog')).toBeTruthy()
+    view.rerender(<Meetings visible state={{...s,library:{...s.library,folder:'personal'}}} send={send}/>)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(field().value).toBe('')
+    expect(screen.getByRole('checkbox').getAttribute('aria-checked')).toBe('false')
+    expect(send.mock.calls).toEqual([['library:refresh']])
+  })
+  it('does not present a source or a chunk start as diarization or subtitle timing',()=>{
+    const send=setup(entry(false))
+    expect(screen.getByText(/Сервис не вернул метки спикеров/)).toBeTruthy()
+    expect(button('Распознать заново').hasAttribute('disabled')).toBe(true)
+    fireEvent.click(screen.getByTitle('Начало аудиофрагмента'))
+    expect(send).toHaveBeenLastCalledWith('library:play',{id:'a',track:'file',at:6})
+    press('Экспорт')
+    press('Тип файла')
+    expect(screen.queryByRole('option',{name:'VTT'})).toBeNull()
+    expect(screen.getByText(/доступен с временными метками/)).toBeTruthy()
+  })
+  it('exports subtitles only from timed transcript',()=>{
+    const send=setup(entry())
+    press('Экспорт')
+    press('Тип файла')
+    fireEvent.click(screen.getByRole('option',{name:'SRT'}))
+    press('Сохранить как…')
+    expect(send).toHaveBeenLastCalledWith('library:export',{id:'a',kind:'transcript',ext:'srt',track:'file'})
+  })
+  it('edits the participant and the line, without losing the source time',async()=>{
+    const send=setup(entry())
+    press('Изменить')
+    fireEvent.change(screen.getByLabelText('Спикер 1'),{target:{value:'Анна'}})
+    fireEvent.change(screen.getByLabelText('Реплика 1'),{target:{value:'Начнём?'}})
+    press('Сохранить')
+    await waitFor(()=>expect(send).toHaveBeenCalledWith('library:edit',expect.objectContaining({
+      changes:{0:{speaker:'Анна',text:'Начнём?',at:6,start:6,end:9}}})))
+  })
+  it('requires explicit consent for protocol extraction and allows Escape',()=>{
+    const send=setup(entry())
+    press('Протокол')
+    press('Детализация протокола')
+    fireEvent.click(screen.getByRole('option',{name:'Подробный'}))
+    press('Сформировать')
+    const dialog=screen.getByRole('dialog')
+    fireEvent.keyDown(dialog,{key:'Escape'})
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(send).toHaveBeenCalledTimes(1)
+    press('Сформировать')
+    fireEvent.click(within(screen.getByRole('dialog')).getByText('Сформировать'))
+    expect(send).toHaveBeenLastCalledWith('library:analyze',{id:'a',detail:'detailed',confirmed:true})
+  })
+})
+
+describe('Переносимое меню',()=>{
+  it('escapes a scrolling parent and supports filtered Enter, Escape, Tab and outside click',()=>{
+    const select=vi.fn()
+    render(<div style={{overflow:'hidden'}} data-testid="clip"><Combo searchable label="Выбор" value="a"
+      onChange={select} options={[{id:'a',label:'Локальная'},{id:'b',label:'Очень длинное имя модели'.repeat(12)}]}/></div>)
+    const trigger=button('Выбор')
+    fireEvent.keyDown(trigger,{key:'ArrowDown'})
+    expect(screen.getByTestId('clip').contains(screen.getByRole('listbox'))).toBe(false)
+    const search=screen.getByLabelText('Поиск: Выбор')
+    fireEvent.change(search,{target:{value:'длинное'}})
+    fireEvent.keyDown(search,{key:'Enter'})
+    expect(select).toHaveBeenCalledWith('b')
+    for(const key of ['Escape','Tab','outside']){
+      press('Выбор')
+      if(key==='outside')fireEvent.pointerDown(document.body)
+      else fireEvent.keyDown(screen.getByRole('listbox'),{key})
+      expect(trigger.getAttribute('aria-expanded')).toBe('false')
+      expect(screen.queryByRole('listbox')).toBeNull()
+    }
+  })
+})
+
+describe('Связь встреч с профилями',()=>{
+  it('only offers IDP on a work gateway and never puts a token in the payload',async()=>{
+    const s=fixture(),send=vi.fn().mockResolvedValue(true)
+    s.sttProfiles={activeId:'',profiles:[]}
+    const view=render(<STTProfiles state={s} send={send}/>)
+    press('Добавить STT-профиль')
+    expect(screen.queryByLabelText('Сервис STT')).toBeNull()
+    view.unmount()
+    s.profiles[0].scope='work'
+    s.profiles[0].gateway=true
+    s.profiles[0].settings.llm_url='https://gateway.invalid/v1'
+    render(<STTProfiles state={s} send={send}/>)
+    press('Добавить STT-профиль')
+    expect((screen.getByLabelText('Endpoint STT-профиля') as HTMLInputElement).value).toBe('')
+    press('Сервис STT')
+    fireEvent.click(screen.getByRole('option',{name:/IDP/}))
+    fireEvent.change(screen.getByLabelText('Модель STT'),{target:{value:'supported-model'}})
+    fireEvent.click(screen.getByRole('switch',{name:'Диаризация встреч'}))
+    press('Сохранить STT-профиль')
+    await waitFor(()=>expect(send).toHaveBeenCalledWith('stt:save',expect.objectContaining({scope:'work',
+      settings:expect.objectContaining({stt_api_type:'idp',stt_diarize:true,live_transcription:false,
+        whisper_url:'https://gateway.invalid/audio/transcriptions'})})))
+    expect(JSON.stringify(send.mock.calls)).not.toMatch(/api_key|Authorization|Bearer/)
+  })
+  it('does not silently recognize a personal audio file using a work profile',()=>{
+    const s=fixture(),send=vi.fn().mockResolvedValue(true)
+    s.sttProfiles={activeId:'corp',profiles:[{id:'corp',name:'Work',scope:'work',settings:{
+      stt_api_type:'idp',stt_model:'asr',whisper_url:'https://gateway.invalid/audio/transcriptions',
+      language:'auto',stt_timeout:40,live_transcription:false,live_chunk_seconds:2,stt_vad:null,stt_buffer_seconds:120}}]}
+    s.library={items:[entry()],current:entry(),error:'',message:'',busy:'',query:'',folder:'demo',codecs:{flac:true,mp4:false}}
+    render(<Meetings visible state={s} send={send}/>)
+    expect(button('Распознать заново').hasAttribute('disabled')).toBe(true)
+    expect(send.mock.calls).toEqual([['library:refresh']])
+  })
+  it('jumps to a cited utterance beyond the first page without autoplay',async()=>{
+    const s=fixture(),send=vi.fn().mockResolvedValue(true)
+    const item=entry()
+    item.duration=105
+    item.segments=Array.from({length:92},(_,i)=>({at:i,start:i,end:i+1,speaker:'',text:'Реплика '+(i+1)}))
+    s.library={items:[item],current:null,error:'',message:'',busy:'',query:'',folder:'demo',codecs:{flac:true,mp4:true},
+      answer:{text:'Пример',partial:false,titles:[{number:1,title:'Фотокурс',date:''}],
+        sources:[{id:'a',title:'Фотокурс',text:'Реплика 90',time:'00:01:29',ref:'1:90',at:89}]}}
+    const view=render(<Meetings visible state={s} send={send}/>)
+    press('Вопрос по встречам')
+    fireEvent.click(screen.getByText('Реплика 90'))
+    expect(send).toHaveBeenLastCalledWith('library:open',{id:'a'})
+    view.rerender(<Meetings visible state={{...s,library:{...s.library,current:item}}} send={send}/>)
+    await waitFor(()=>expect(document.querySelector('.segment-row.highlighted')?.textContent).toContain('Реплика 90'))
+    expect((screen.getByRole('slider') as HTMLInputElement).value).toBe('89')
+    expect(send.mock.calls.flat()).not.toContain('library:play')
+  })
+})
