@@ -78,6 +78,22 @@ class MeetingBridgeTest(unittest.TestCase):
         self.backend._tick()
         self.assertFalse(self.answers.calls)
 
+    def test_confirmed_live_question_does_not_wait_for_old_preview_timer(self):
+        self.assertTrue(self.send("meeting:mode", mode="assisted"))
+        self.backend.session.audio.continuous = True
+        generation = self.backend.session.generation
+        question = "Какие материалы нужны?"
+        timing = ((0, len(question), (1., 4.)),)
+        self.backend._source_transcript(generation, "sys", question, False, timing)
+        self.backend._tick()
+        self.assertTrue(self.answers.started.wait(1))
+        self.backend._source_transcript(generation, "mic", question, True, timing)
+        self.backend._source_transcript(generation, "sys", question, True, timing)
+        self.answers.release.set()
+        self.assertTrue(self.wait(lambda: self.backend.state["ai"]["state"] == "completed"))
+        self.assertEqual(len(self.backend.meeting.public()["questions"]), 1)
+        self.assertEqual(len(self.answers.calls), 1)
+
     def test_assisted_drafts_without_tools(self):
         self.assertTrue(self.send("meeting:mode", mode="assisted"))
         self.source("Подскажите, когда начинается встреча?")

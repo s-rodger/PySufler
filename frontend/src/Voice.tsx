@@ -129,7 +129,7 @@ export function Voice({speech,send,...microphones}: {speech:SpeechState;send:Sen
     <Section title="Диагностика и прослушивание">
       <Field label="Тестовый текст"><textarea rows={2} placeholder="Проверка голоса. Помощник готов озвучить ответ." maxLength={8000} value={text} onChange={e=>setText(e.target.value)}/></Field>
       <div className="setting-row"><div><strong role="status">{speech.message}</strong>
-        <p>В очереди: {speech.queued??0}{speech.synthesisSeconds!=null?` · Синтез: ${speech.synthesisSeconds.toLocaleString('ru-RU')} с`:''}</p></div>
+        <p>В очереди: {speech.queued??0}{speech.synthesisSeconds!=null?` · До первого аудиоблока: ${speech.synthesisSeconds.toLocaleString('ru-RU')} с`:''}</p></div>
         <div className="speech-controls"><Button disabled={active||recording||(remote&&!draft.url.trim())||(home&&speech.home?.state!=='online')||(owner&&!draft.samples)||(remote&&speech.work)} onClick={()=>void send('speech:test',{text,profile:draft})}><Volume2 size={15}/>Прослушать</Button>
           <Button disabled={!active} onClick={()=>void send('speech:stop')}><Square size={14}/>Стоп</Button></div></div>
     </Section>

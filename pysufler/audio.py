@@ -2,11 +2,12 @@
 
 import threading
 import time
+from dataclasses import dataclass
 from math import gcd
 
 import numpy as np
 import sounddevice as sd
-from scipy.signal import correlate, correlation_lags
+from scipy.signal import correlate, correlation_lags, fftconvolve
 
 try:
     import pyaudiowpatch as pyaudio
@@ -19,12 +20,16 @@ SAMPLE_RATE = 16000
 CHANNELS = 1
 
 
-def speech_tracks(frames, system_frames, spans=None):
+def speech_tracks(frames, system_frames, spans=None, *, earlier_system=None):
     """Keep the original capture source and skip empty or silent tracks."""
     mic = np.concatenate(frames, axis=0) if frames else None
     system = np.concatenate(system_frames, axis=0) if system_frames else None
     if mic is not None and system is not None and spans and all(k in spans for k in ("mic", "sys")):
-        mic = _subtract_spill(mic, system, spans["mic"], spans["sys"])
+        ref, timing = system, spans["sys"]
+        if earlier_system is not None and len(earlier_system):
+            ref = np.concatenate((earlier_system, system))
+            timing = (timing[0] - len(earlier_system) / SAMPLE_RATE, timing[1])
+        mic = _subtract_spill(mic, ref, spans["mic"], timing)
     for source, samples in (("mic", mic), ("sys", system)):
         if samples is not None and _has_speech_signal(samples):
             yield source, samples
@@ -47,15 +52,85 @@ def _playback_projection(signal, reference):
     return np.convolve(y, coeff[::-1].astype(np.float32), "same").reshape(signal.shape)
 
 
+def _refine_echo(signal, direct):
+    """Track a changing loudspeaker gain and one room reflection, only when coherent."""
+    residual = signal - direct
+    power = np.sum(residual * residual)
+    if not power:
+        return residual
+    # Estimate gain on short speech blocks. Never gate or mute the microphone.
+    block = SAMPLE_RATE // 5
+    n = len(direct) // block * block
+    if n >= 3 * block:
+        blocks = direct[:n].reshape(-1, block)
+        energy = np.sum(blocks * blocks, axis=1)
+        active = energy > max(1., .003 * energy.max())
+        if active.sum() >= 3:
+            gain = np.sum(blocks * signal[:n].reshape(-1, block), axis=1)[active] / energy[active]
+            centers = np.flatnonzero(active) * block + block // 2
+            scale = np.interp(np.arange(len(signal)), centers, gain.clip(.5, 1.5))
+            adjusted = direct * scale.astype(np.float32)[:, None]
+            candidate = signal - adjusted
+            if np.sum(candidate * candidate) < .92 * power:
+                residual, direct = candidate, adjusted
+                power = np.sum(residual * residual)
+    if power < len(signal) * 16:
+        return residual
+    # A short, distinct delayed copy may survive the direct-path filter.
+    limit = min(len(signal) // 3, SAMPLE_RATE // 8)
+    correlation = correlate(residual[:, 0], direct[:, 0], method="fft")
+    delayed = correlation[len(signal) - 1 + 16:len(signal) - 1 + limit]
+    if len(delayed):
+        lag = int(np.argmax(np.abs(delayed))) + 16
+        ref = direct[:-lag]
+        dot = float(np.sum(ref * residual[lag:]))
+        energy = float(np.sum(ref * ref))
+        if energy and .45 * np.sqrt(power * energy) < abs(dot) < .5 * energy:
+            residual[lag:] -= (dot / energy) * ref
+    return residual
+
+
+def _room_residual(signal, reference):
+    """Estimate a short room response on alternate blocks and verify it on held-out audio."""
+    width = 4096
+    blocks = min(len(signal) // width, 48)
+    if blocks < 4:
+        return None
+    n = blocks * width
+    taper = np.hanning(width).astype(np.float32)
+    def spectrum(track):
+        return np.fft.rfft(track[:n].reshape(blocks, width) * taper)
+
+    x, y = spectrum(signal), spectrum(reference)
+    # Estimate only the repeatable part of the transfer function. Independent
+    # speech in the other blocks must not benefit from fitting its own samples.
+    before, after = 320, 960
+    predictions = []
+    for parity in (0, 1):
+        ref = y[parity::2]
+        power = np.sum(abs(ref)**2, axis=0)
+        cross = np.sum(x[parity::2] * ref.conj(), axis=0)
+        response = np.fft.irfft(cross / (power + max(1., power.mean() * .02)))
+        kernel = np.concatenate((response[-before:], response[:after])).astype(np.float32)
+        estimate = fftconvolve(reference[:, 0], kernel)[before:before+len(signal)]
+        held = slice(1-parity, None, 2)
+        target = signal[:n].reshape(blocks, width)[held]
+        predicted = estimate[:n].reshape(blocks, width)[held]
+        if np.sum((target - predicted)**2) >= .9 * np.sum(target**2):
+            return None
+        predictions.append(estimate)
+    return signal - ((predictions[0] + predictions[1]) * .5)[:, None]
+
+
 def _subtract_spill(mic, system, mic_span, sys_span, *, min_similarity=.68, playback=False):
     """Subtract coherent SYS spill from MIC. Leave unrelated speech in the residual."""
     start = max(mic_span[0], sys_span[0])
     length = int((min(mic_span[1], sys_span[1]) - start) * SAMPLE_RATE)
-    if length < SAMPLE_RATE:
+    if length < SAMPLE_RATE // 3:
         return mic
     a = round((start - mic_span[0]) * SAMPLE_RATE)
     b = round((start - sys_span[0]) * SAMPLE_RATE)
-    count = min(length, len(mic) - a, len(system) - b, SAMPLE_RATE * 6)
+    count = min(length, len(mic) - a, len(system) - b, SAMPLE_RATE * 12)
     x = mic[a:a + count].reshape(-1).astype(np.float32)
     y = system[b:b + count].reshape(-1).astype(np.float32)
     if not np.any(x) or not np.any(y):
@@ -68,21 +143,39 @@ def _subtract_spill(mic, system, mic_span, sys_span, *, min_similarity=.68, play
     lag = int(lags[nearby][np.argmax(np.abs(correlation[nearby]))]) + a - b
     left = max(0, lag)
     right = min(len(mic), len(system) + lag)
-    if right - left < SAMPLE_RATE // 2:
+    if right - left < SAMPLE_RATE // 4:
         return mic
     signal = mic[left:right].astype(np.float32)
     reference = system[left - lag:right - lag].astype(np.float32)
     dot = float(np.sum(signal * reference))
     ref_power = float(np.sum(reference * reference))
     mic_power = float(np.sum(signal * signal))
-    if not ref_power or not mic_power or abs(dot) < min_similarity * np.sqrt(ref_power * mic_power):
+    if not ref_power or not mic_power:
         return mic
-    cleaned = mic.copy()
+    similarity = abs(dot) / np.sqrt(ref_power * mic_power)
+    if similarity < .06:
+        return mic
     residual = signal - (dot / ref_power) * reference
-    if playback and abs(dot) >= .9 * np.sqrt(ref_power * mic_power):
-        filtered = signal - _playback_projection(signal, reference)
-        if np.sum(filtered * filtered) < np.sum(residual * residual):
+    if similarity < .85:
+        room = _room_residual(signal, reference)
+        if room is not None and np.sum(room * room) < np.sum(residual * residual):
+            residual = room
+        elif similarity < min_similarity:
+            return mic
+    if similarity >= .85:
+        projected = _playback_projection(signal, reference)
+        filtered = _refine_echo(signal, projected)
+        # A tiny in-sample gain can be accidental correlation with the other speaker.
+        if np.sum(filtered * filtered) < (.99 if playback else .93) * np.sum(residual * residual):
             residual = filtered
+    # Suppress only near-pure echo frames (residual below -28 dB). Preserve
+    # interruptions and gaps where a person is speaking independently.
+    block = SAMPLE_RATE // 50
+    count = len(signal) // block * block
+    out = residual[:count].reshape(-1, block)
+    energy = np.sum(signal[:count].reshape(-1, block)**2, axis=1)
+    out[np.sum(out**2, axis=1) < .0016 * energy] = 0
+    cleaned = mic.copy()
     cleaned[left:right] = np.clip(residual, -32768, 32767).astype(np.int16)
     return cleaned
 
@@ -102,41 +195,160 @@ def _has_speech_signal(samples):
 
 
 class _AudioBuffer:
-    """Fixed-capacity PCM in RAM. Audio is never written to disk."""
+    """Mono PCM in RAM. A rolling buffer uses absolute, never modulo, time offsets."""
 
-    def __init__(self, max_seconds):
+    def __init__(self, max_seconds, *, rolling=False, origin=None):
         self.data = np.empty((int(max_seconds * SAMPLE_RATE), 1), dtype=np.int16)
         self.samples = self.cursor = 0
-        self.origin = None
+        self.origin = origin
+        self.rolling = rolling
+        self.lost_before = self.last_frame = 0
+
+    @property
+    def first(self):
+        return max(0, self.samples - len(self.data))
+
+    def _write(self, count, data=None):
+        capacity = len(self.data)
+        if not self.rolling:
+            count = min(count, capacity - self.samples)
+        if count <= 0 or not capacity:
+            return
+        end = self.samples + count
+        # A long WASAPI pause is represented by zeros, never a gap-sized allocation.
+        if self.rolling and end > capacity:
+            last = end if data is not None and count > capacity else self.last_frame
+            self.lost_before = max(self.lost_before, min(last, end - capacity))
+        size = min(count, capacity)
+        pos = (end - size) % capacity
+        head = min(size, capacity - pos)
+        self.data[pos:pos + head] = 0 if data is None else data[count-size:count-size+head]
+        if head < size:
+            self.data[:size-head] = 0 if data is None else data[count-size+head:count]
+        self.samples = end
+        if data is not None:
+            self.last_frame = end
 
     def append(self, chunk, *, end_time=None):
         if chunk.size:
             if self.origin is None:
                 self.origin = (time.monotonic() if end_time is None else end_time) - len(chunk) / SAMPLE_RATE
             elif end_time is not None:
-                # WASAPI loopback need not emit frames during device silence.
-                # Restore a discontinuity without treating callback jitter as silence.
+                # Restore gaps when loopback is idle, ignoring ordinary callback jitter.
                 gap = round((end_time - self.origin) * SAMPLE_RATE) - self.samples - len(chunk)
-                if gap > SAMPLE_RATE // 3:
-                    count = min(gap, len(self.data) - self.samples)
-                    self.data[self.samples:self.samples + count].fill(0)
-                    self.samples += count
+                if gap > (SAMPLE_RATE // 12 if not self.samples else SAMPLE_RATE // 3):
+                    self._write(gap)
             mono = np.asarray(chunk, dtype=np.int16).reshape(len(chunk), -1)
             if mono.shape[1] > 1:
                 mono = mono.astype(np.int32).mean(axis=1).astype(np.int16)
-            count = min(len(chunk), len(self.data) - self.samples)
-            self.data[self.samples:self.samples + count] = mono[:count].reshape(-1, 1)
-            self.samples += count
-        return self.samples >= len(self.data)
+            self._write(len(chunk), mono.reshape(-1, 1))
+        return not self.rolling and self.samples >= len(self.data)
 
     def read(self, start, count):
-        return self.data[start:min(start + count, self.samples)].copy()
+        """Copy the part of [start, start+count) that is still retained."""
+        end = min(start + count, self.samples)
+        start = max(start, self.first)
+        if end <= start:
+            return np.empty((0, 1), dtype=np.int16)
+        pos = start % len(self.data)
+        size = end - start
+        if pos + size <= len(self.data):
+            return self.data[pos:pos + size].copy()
+        return np.concatenate((self.data[pos:], self.data[:pos+size-len(self.data)]))
 
     def span(self, start, end):
         return (self.origin + start / SAMPLE_RATE, self.origin + end / SAMPLE_RATE)
 
     def close(self):
         self.data = np.empty((0, 1), dtype=np.int16)
+
+
+@dataclass
+class AudioWindow:
+    end: int
+    complete: bool
+    lost: bool
+    tracks: dict
+    spans: dict
+    earlier_system: np.ndarray | None = None
+    start: int = 0
+    silent: bool = False
+
+    def settle(self, committed):
+        """Prefer a shared pause to splitting a sentence at a fixed timer tick."""
+        block = SAMPLE_RATE // 50
+        committed = max(self.start, committed)
+        fresh = self.end - committed
+        count = fresh // block
+        if count < 25 or self.lost:
+            return
+        active = np.zeros(count, dtype=bool)
+        for audio in self.tracks.values():
+            offset = committed - self.start
+            samples = audio[offset:offset + count * block]
+            n = len(samples) // block
+            if n:
+                energy = np.mean(samples[:n*block].astype(np.float32).reshape(n, block)**2, axis=1)
+                active[:n] |= energy >= 65 ** 2
+        if not active.any():
+            self.silent = self.complete = True
+            return
+        voiced = np.flatnonzero(active)
+        gaps = np.diff(np.append(voiced, count))
+        pauses = voiced[gaps >= 16]
+        if not pauses.size:
+            return
+        cut = committed + (int(pauses[-1]) + 16) * block
+        for source, samples in self.tracks.items():
+            self.tracks[source] = samples[:cut - self.start]
+            left = self.spans[source][0]
+            self.spans[source] = (left, left + len(self.tracks[source]) / SAMPLE_RATE)
+        self.end, self.complete = cut, True
+
+    def speech(self, settings):
+        if self.silent:
+            return {}
+        mic, system = self.tracks.get("mic"), self.tracks.get("sys")
+        # Also remove spill in manual mode before mixing the two tracks.
+        tracks = dict(speech_tracks([mic] if mic is not None else [],
+                                    [system] if system is not None else [], self.spans,
+                                    earlier_system=self.earlier_system))
+        if settings.get("_meeting_split_sources") or not tracks:
+            return tracks
+        return {None: mix_audio_tracks(list(tracks.values()))}
+
+
+def _window(mic, system, settings, committed, shown, *, final=False):
+    """Snapshot one overlapping window. Reserve room to catch up after a slow request."""
+    buffers = {k: b for k, b in (("mic", mic), ("sys", system)) if b is not None and b.samples > committed}
+    if not buffers:
+        return None
+    capacity = min(len(b.data) for b in buffers.values())
+    width = min(capacity // 2, SAMPLE_RATE * max(1, min(120, int(settings.get("chunk_seconds", 8)))))
+    overlap = min(SAMPLE_RATE // 2, width // 4)
+    step = min(width - overlap, SAMPLE_RATE * max(1, int(settings.get("live_chunk_seconds", 2))))
+    available = max(b.samples for b in buffers.values())
+    # WASAPI may stop emitting entirely during silence. Commit its last partial word.
+    idle = not final and all(time.monotonic() - b.origin - b.samples / SAMPLE_RATE > .45
+                             for b in buffers.values())
+    if not (idle or final) and len(buffers) == 2:
+        available -= SAMPLE_RATE // 12  # allow the other device to catch up
+    start = max(0, committed - overlap, min(b.first for b in buffers.values()))
+    end = min(start + width, available)
+    complete = final or idle or end == start + width
+    if end <= committed or (not complete and end - shown < step):
+        return None
+    tracks, spans, earlier = {}, {}, None
+    for source, buffer in buffers.items():
+        left, right = max(start, buffer.first), min(end, buffer.samples)
+        if left < right:
+            tracks[source] = buffer.read(left, right - left)
+            spans[source] = buffer.span(left, right)
+            if source == "sys" and mic is not None and left:
+                prefix = min(left, SAMPLE_RATE // 2)
+                earlier = buffer.read(left - prefix, prefix)
+    return AudioWindow(end, complete, any(b.lost_before > committed for b in buffers.values()),
+                       tracks, spans, earlier, start)
 
 
 class AudioCapture:
@@ -161,6 +373,8 @@ class AudioCapture:
         self._limit_event = threading.Event()
         self._limit_lock = threading.Lock()
         self.live_spans = {}
+        self.continuous = False
+        self._origin = None
 
     @property
     def max_seconds(self):
@@ -183,6 +397,9 @@ class AudioCapture:
         self.close()
         self.discard_audio()
         self.settings = dict(settings)
+        # A final-only profile must never send speech before the user stops.
+        self.continuous = settings.get("stt_processing_mode",
+                                       "live" if settings.get("live_transcription") else "final") == "live"
         self._limit_event.clear()
         self.stop_event = stop_event
         self.frames, self.system_frames = [], []
@@ -202,7 +419,10 @@ class AudioCapture:
                     samplerate=SAMPLE_RATE, channels=CHANNELS, dtype="int16",
                     device=settings["input_device"], callback=self.audio_callback,
                 )
+                self._origin = time.monotonic()
                 self.stream.start()
+            else:
+                self._origin = time.monotonic()
             self.running = True
             if system_enabled:
                 try:
@@ -229,7 +449,7 @@ class AudioCapture:
         self._update_audio_level(indata)
         with self.frames_lock:
             if self._mic_buffer is None:
-                self._mic_buffer = _AudioBuffer(self.max_seconds)
+                self._mic_buffer = self._new_buffer()
             full = self._mic_buffer.append(indata)
         if full:
             self._buffer_full()
@@ -289,7 +509,7 @@ class AudioCapture:
                 self._update_audio_level(chunk, "sys")
                 with self.system_frames_lock:
                     if self._sys_buffer is None:
-                        self._sys_buffer = _AudioBuffer(self.max_seconds)
+                        self._sys_buffer = self._new_buffer()
                     full = self._sys_buffer.append(chunk, end_time=received - len(pending) / source_rate)
                 if full:
                     self._buffer_full()
@@ -330,6 +550,15 @@ class AudioCapture:
         self.audio_level = max(min(1.0, rms * 9.0), self.audio_level * 0.82)
         setattr(self, source + "_level", min(1.0, rms * 9.0))
 
+    def _new_buffer(self):
+        return _AudioBuffer(self.max_seconds, rolling=self.continuous,
+                            origin=self._origin if self.continuous else None)
+
+    def live_window(self, committed, shown):
+        # Hold the capture locks for the PCM copy only. No DSP or network I/O.
+        with self.frames_lock, self.system_frames_lock:
+            return _window(self._mic_buffer, self._sys_buffer, self.settings, committed, shown)
+
     def take_frames(self, final=False):
         """Legacy contract; live reads at most chunk_seconds from bounded RAM."""
         count = int(SAMPLE_RATE * max(1, min(120, self.settings.get("chunk_seconds", 8), self.settings.get("stt_buffer_seconds", 120))))
@@ -340,6 +569,7 @@ class AudioCapture:
             if not final and buffer.cursor >= buffer.samples:
                 return []
             start = 0 if final else max(0, buffer.cursor - min(SAMPLE_RATE // 2, count // 4))
+            start = max(start, buffer.first)
             data = buffer.read(start, buffer.samples if final else count)
             buffer.cursor = start + len(data)
             if len(data):
@@ -365,8 +595,9 @@ class AudioCapture:
     def final_chunks(self, settings):
         """Detach stopped capture now; iterator owns RAM until closed by caller.
 
-        Final inference reads *all* segments, independent of the live cursor.
-        Chunks overlap by up to 0.5 seconds to keep words at boundaries.
+        Final-only recordings retain all segments. Live sessions use tail_window
+        to resume at the last committed sample, with a short overlap for words
+        at boundaries. Direct iteration yields only the retained audio.
         """
         with self.frames_lock, self.system_frames_lock:
             mic, system = self._mic_buffer, self._sys_buffer
@@ -375,6 +606,7 @@ class AudioCapture:
 
     def discard_audio(self):
         with self.frames_lock, self.system_frames_lock:
+            self._origin = time.monotonic()
             for buffer in (self._mic_buffer, self._sys_buffer):
                 if buffer is not None:
                     buffer.close()
@@ -404,16 +636,24 @@ class _FinalChunks:
     def __iter__(self):
         return self
 
+    def tail_window(self, committed):
+        return _window(self.mic, self.system, self.settings, committed, committed, final=True)
+
     def __next__(self):
-        if self.offset >= self.length:
+        retained = {name: buf for name, buf in (("mic", self.mic), ("sys", self.system))
+                    if buf is not None and buf.samples > self.offset}
+        if not retained:
             self.close()
             raise StopIteration
-        tracks = [[buffer.read(self.offset, self.count)] if buffer is not None else []
-                  for buffer in (self.mic, self.system)]
-        self.spans = {source: buffer.span(self.offset, min(self.offset + self.count, buffer.samples))
-                      for source, buffer in (("mic", self.mic), ("sys", self.system))
-                      if buffer is not None and buffer.samples > self.offset}
+        self.offset = max(self.offset, min(buf.first for buf in retained.values()))
         end = self.offset + self.count
+        self.spans = {}
+        tracks = [[], []]
+        for i, source in enumerate(("mic", "sys")):
+            buf = retained.get(source)
+            if buf is not None and buf.first < end:
+                tracks[i].append(buf.read(self.offset, self.count))
+                self.spans[source] = buf.span(max(self.offset, buf.first), min(end, buf.samples))
         self.offset = self.length if end >= self.length else end - self.overlap
         if self.settings.get("_meeting_split_sources"):
             return dict(speech_tracks(*tracks, spans=self.spans))

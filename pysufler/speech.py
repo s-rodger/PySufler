@@ -437,11 +437,15 @@ def http_audio(profile, text, files, token, *, tunnel=None):
                     if profile.pcm_stream and content_type in ("audio/wav", "audio/x-wav", "audio/wave"):
                         raise ValueError("Для потокового режима сервер должен вернуть сырой PCM.")
                     size = 0
-                    async for data in response.aiter_bytes(4096):
+                    # Preserve the first XTTS packet even when smaller than 4096
+                    # bytes. Keep the queue bounded for large transport frames.
+                    packet = None if profile.home and profile.pcm_stream else 4096
+                    async for data in response.aiter_bytes(packet):
                         size += len(data)
                         if size > MAX_AUDIO:
                             raise ValueError("Аудио превышает лимит.")
-                        await put(data)
+                        for offset in range(0, len(data), 4096):
+                            await put(data[offset:offset+4096])
             await put(None)
         except (asyncio.CancelledError, GenerationCancelled):
             pass
@@ -680,7 +684,10 @@ class SpeechService:
         stride = rate // factor
         pending = np.empty(0, dtype=np.float32)
         try:
-            for block in frames:
+            # WAV engines can yield an entire long answer at once. Track only
+            # the portion about to play, allowing cancellation between blocks.
+            size = max(1, rate // 10)
+            for block in (data[i:i+size] for data in frames for i in range(0, len(data), size)):
                 with self._lock:
                     token.check()
                     if handle is None:

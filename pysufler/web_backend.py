@@ -339,6 +339,11 @@ class WebBackend(QObject):
             self.meeting.ingest(text, source, final=final, ranges=ranges)
             if final:
                 self._meeting_flush.pop(source, None)
+            elif self.session.audio.continuous and ranges and text.rstrip().endswith("?"):
+                # The ring publishes only settled windows. Avoid waiting out
+                # the legacy preview timeout for a complete, timed question.
+                self._meeting_flush.pop(source, None)
+                self.meeting.flush(source)
             else:
                 self._meeting_flush[source] = (generation, time.monotonic() + 2.5)
             self._emit({"meeting": self._public_meeting()})
@@ -849,6 +854,7 @@ class WebBackend(QObject):
                 self.meeting.new_capture()
                 self.session.start_recording({**self.settings, "_meeting_split_sources": self.meeting.mode != "manual"})
                 self._record_started = time.monotonic()
+                self._stt_started = None
                 self.state["stt"]={"state":"listening","message":"Слушаю","seconds":None}
             self._emit({"audio": self.audio_state()})
         elif action == "devices:refresh":

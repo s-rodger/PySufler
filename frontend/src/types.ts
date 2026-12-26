@@ -60,6 +60,7 @@ export type Page = 'assistant' | 'profiles' | 'audio' | 'voice' | 'mcp' | 'histo
 
 export interface STTSettings {
   whisper_url: string; stt_model: string; language: string; stt_timeout: number
+  stt_connect_timeout?: number; chunk_seconds?: number
   live_chunk_seconds: number; live_transcription: boolean; stt_processing_mode?: 'live' | 'final'; stt_vad: boolean | null; stt_buffer_seconds: number
 }
 export interface STTProfile {id: string; name: string; scope: 'personal' | 'work'; settings: STTSettings}

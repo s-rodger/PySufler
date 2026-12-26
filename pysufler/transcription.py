@@ -56,7 +56,8 @@ class TranscriptionService:
                     break
                 delay = self._retry_delay(response.headers.get("Retry-After"), attempt)
                 if attempt == self.MAX_BUSY_RETRIES or delay > self.MAX_RETRY_WAIT:
-                    raise STTBusyError("Сервис распознавания занят (HTTP 503). Повторите попытку позже.")
+                    raise STTBusyError("Сервис распознавания занят (HTTP 503). Повторите попытку позже.",
+                                       retry_after=delay)
                 if on_retry:
                     on_retry(delay, attempt + 1, self.MAX_BUSY_RETRIES)
                 if token is None:
@@ -133,7 +134,9 @@ class TranscriptionService:
 
 
 class STTBusyError(RuntimeError):
-    pass
+    def __init__(self, message, *, retry_after=0):
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
 def retry_status(delay, attempt, limit):

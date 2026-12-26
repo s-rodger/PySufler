@@ -90,6 +90,24 @@ describe('Stage3 STT profiles', () => {
     expect((screen.getByRole('button',{name:'Активный STT-профиль'}) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole('button',{name:'Добавить STT-профиль'}) as HTMLButtonElement).disabled).toBe(true);
   });
+  it('distinguishes live retention from recording limits and saves the real STT timings', async () => {
+    const state=fixture(),send=sender()
+    render(<STTProfiles state={state} send={send}/>)
+    click('Рабочая речь · Активный')
+    expect(screen.getByText(/Непрерывная запись/)).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('Буфер STT, сек'), {target:{value:'30'}})
+    fireEvent.change(screen.getByLabelText('Подключение, сек'), {target:{value:'7'}})
+    fireEvent.change(screen.getByLabelText('Окно фразы, сек'), {target:{value:'6'}})
+    const toggle=screen.getByRole('switch',{name:'Live в STT-профиле'})
+    fireEvent.click(toggle)
+    expect(screen.getByText(/остановится через 30 с/)).toBeTruthy()
+    fireEvent.click(toggle)
+    click('Сохранить STT-профиль')
+    await waitFor(()=>expect(send).toHaveBeenCalledWith('stt:save',expect.objectContaining({
+      settings:expect.objectContaining({stt_buffer_seconds:30,chunk_seconds:6,stt_connect_timeout:7,stt_processing_mode:'live'})
+    })))
+  })
+
   it('fixes STT scope, hides other scopes and supports server VAD plus final mode', async () => {
     const state=fixture(),send=sender();render(<STTProfiles state={state} send={send}/>);
     expect(screen.queryByRole('button',{name:'Личная речь'})).toBeNull();

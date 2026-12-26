@@ -48,7 +48,7 @@ export function Tuning({profile,update,pcm}: {profile:VoiceProfile;update:(p:Par
         <Field label="Top P" hint="Суммарная вероятность."><input type="number" step={.05} min={.1} max={1} value={profile.top_p??.85} onChange={e=>update({top_p:Number(e.target.value)})}/></Field>
         <Field label="Top K" hint="Число вариантов."><input type="number" min={1} max={100} value={profile.top_k??50} onChange={e=>update({top_k:Number(e.target.value)})}/></Field>
         <Field label="Штраф за повторы"><input type="number" step={.5} min={1} max={12} value={profile.repetition_penalty??5} onChange={e=>update({repetition_penalty:Number(e.target.value)})}/></Field>
-        {profile.pcm_stream&&<Field label="Размер блока, токенов"><input type="number" min={6} max={48} value={profile.stream_chunk_size??12} onChange={e=>update({stream_chunk_size:Number(e.target.value)})}/></Field>}
+        {profile.pcm_stream&&<Field label="Размер блока, токенов" hint="Начните с 12. При паузах увеличьте блок или выберите WAV."><input type="number" min={6} max={48} value={profile.stream_chunk_size??12} onChange={e=>update({stream_chunk_size:Number(e.target.value)})}/></Field>}
         <Field label="Seed для сравнения"><input type="number" min={0} max={2147483647} placeholder="Случайный" value={profile.seed??''} onChange={e=>update({seed:e.target.value===''?null:Number(e.target.value)})}/></Field>
       </div>
     </details>

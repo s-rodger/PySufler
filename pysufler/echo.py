@@ -84,7 +84,7 @@ class PlaybackEcho:
         self._references = deque(maxlen=16)
 
     def begin(self, text):
-        reference = [self._clock(), None, [words(part) for part in _CLAUSE.findall(text)], [], 0]
+        reference = [self._clock(), None, [words(part) for part in _CLAUSE.findall(text)], deque(), 0]
         with self._lock:
             self._references.append(reference)
         return reference
@@ -93,18 +93,47 @@ class PlaybackEcho:
         with self._lock:
             reference[1] = self._clock()
 
+    def retire_before(self, timestamp):
+        """Release completed playback once no uncommitted window can contain it."""
+        with self._lock:
+            while self._references:
+                end = self._references[0][1]
+                if end is None or end >= timestamp:
+                    break
+                self._references.popleft()
+
+    def clear(self):
+        with self._lock:
+            self._references.clear()
+
     def record(self, reference, block):
+        if not len(block):
+            return
         with self._lock:
             # A CPU synthesizer can stall between PCM packets. Keep the next
             # reference aligned to actual playback instead of compressing time.
             delay = round((self._clock() - reference[0]) * 16000) - reference[4]
             gap = delay if reference[4] and delay > 3200 else 0
-            if reference[4] + gap + len(block) <= 16_000 * 60:
-                if gap:
-                    reference[3].append(np.zeros((gap, 1), dtype=block.dtype))
-                    reference[4] += gap
-                reference[3].append(block)
-                reference[4] += len(block)
+            # Keep the latest minute even when the answer lasts longer. Never
+            # allocate silence proportional to a stalled synthesizer's downtime.
+            limit = 16_000 * 60
+            blocks = reference[3]
+            if gap >= limit:
+                reference[0] += (reference[4] + gap) / 16000
+                blocks.clear()
+                reference[4] = 0
+            elif gap:
+                blocks.append(np.zeros((gap, 1), dtype=block.dtype))
+                reference[4] += gap
+            blocks.append(block)
+            reference[4] += len(block)
+            while reference[4] > limit:
+                first = blocks.popleft()
+                drop = min(len(first), reference[4] - limit)
+                if drop < len(first):
+                    blocks.appendleft(first[drop:].copy())
+                reference[0] += drop / 16000
+                reference[4] -= drop
 
     def audio_references(self, span):
         if span is None:

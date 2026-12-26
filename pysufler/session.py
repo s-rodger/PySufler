@@ -7,6 +7,7 @@ import inspect
 from meeting_helper import ConversationHistory, save_history_entry
 from .answers import AnswerService
 from .audio import AudioCapture, speech_tracks, _has_speech_signal, _subtract_spill
+from .continuous import ContinuousTranscript
 from .providers import connection_identity
 from .provider_errors import ProviderError
 from .transcription import TranscriptionService, merge_transcription_chunks, merge_segment_text, _clean_live_transcription_text
@@ -37,6 +38,7 @@ class SessionController:
         self._workers = set()
         self._answer_pending = None
         self._preview = ""
+        self._continuous = None
         self._closed = False
         self.answer_serial = 0
         self.answer_failure = None
@@ -72,6 +74,10 @@ class SessionController:
             connection_changed = connection_identity(settings) != connection_identity(self.settings)
             if connection_changed:
                 self.history.clear()
+                self._preview = ""
+                self._continuous = None
+                if self.echo is not None:
+                    self.echo.clear()
             self.settings = dict(settings)
             self.generation += 1
             self.answers.reset()
@@ -87,6 +93,7 @@ class SessionController:
         self._stt_stopping = False
         self._stt_limit_reached = False
         status = self.audio.start(self.settings, self.stop_event)
+        self._reset_continuous()
         if self._stt_live_enabled():
             self._spawn(self._live_worker, self.generation, dict(self.settings), self._live_stop)
         return status
@@ -115,7 +122,7 @@ class SessionController:
         if callable(getattr(type(self.audio), "final_chunks", None)):
             chunks = self.audio.final_chunks(settings)
             self.on_status(generation, "Распознаю...")
-            self._spawn(self._final_chunks_worker, generation, settings, chunks)
+            self._spawn(self._final_chunks_worker, generation, settings, chunks, self._continuous)
             return
         frames, system_frames = self.audio.take_frames(final=True)
         audio = self.audio.mix_frames(settings, frames, system_frames)
@@ -139,6 +146,10 @@ class SessionController:
 
     def _stt_live_enabled(self):
         return self.settings.get("stt_processing_mode", "live" if self.settings.get("live_transcription", False) else "final") == "live"
+
+    def _reset_continuous(self):
+        rolling = isinstance(self.audio, AudioCapture) and self.audio.continuous
+        self._continuous = ContinuousTranscript() if rolling else None
 
     def cancel_transcription(self):
         """Cancel STT only; safe for clear/configure/close and independent of LLM."""
@@ -165,13 +176,95 @@ class SessionController:
                 return
             self._stt_tokens.add(token)
             self._live_token = token
+            progress = self._continuous
         try:
-            self._live_chunks(generation, settings, stop_event, token)
+            if progress is not None:
+                self._continuous_live(generation, settings, stop_event, token, progress)
+            else:
+                self._live_chunks(generation, settings, stop_event, token)
         finally:
             with self._lock:
                 self._stt_tokens.discard(token)
                 if self._live_token is token:
                     self._live_token = None
+
+    def _read_window(self, generation, settings, token, window, progress):
+        def waiting(seconds, attempt, limit):
+            progress.retry_at = time.monotonic() + seconds
+            self.on_status(generation, retry_status(seconds, attempt, limit))
+
+        parts = {}
+        for source, samples in window.speech(settings).items():
+            token.check()
+            samples = self._remove_playback_audio(samples, window.spans, source)
+            if samples is None:
+                continue
+            remaining = progress.retry_at - time.monotonic()
+            if remaining > TranscriptionService.MAX_RETRY_WAIT:
+                raise STTBusyError("Сервис распознавания ещё занят. Повторите запись позже.")
+            if remaining > 0:
+                # Stop can cancel a live 503 wait. Honour the rest of that
+                # short delay before submitting the uncommitted tail.
+                self.on_status(generation, f"Сервис распознавания занят. Ожидание {remaining:.1f} с.")
+                token.event.wait(remaining)
+                token.check()
+            text = self._stt_call(self.transcription.transcribe, settings, samples, token, waiting)
+            parts[source] = self._exclude_echo(_clean_live_transcription_text(text), window.spans, source)
+        return parts
+
+    def _continuous_live(self, generation, settings, stop_event, token, progress):
+        # A single reader drains the ring. A slow server can't grow an audio queue.
+        delay = 0
+        failures = 0
+        while not token.event.wait(min(delay, threading.TIMEOUT_MAX)):
+            with self._lock:
+                if not self.is_current(generation) or stop_event.is_set() or token.event.is_set():
+                    return
+                window = self.audio.live_window(progress.committed, progress.shown)
+            if window is None:
+                delay = .1
+                continue
+            try:
+                window.settle(progress.committed)
+                parts = self._read_window(generation, settings, token, window, progress)
+            except GenerationCancelled:
+                return
+            except Exception as exc:
+                # Do not advance the checkpoint. Retry against retained PCM after backoff.
+                self._diagnose(settings, "whisper_live_error", error_type=type(exc).__name__)
+                failures = min(failures + 1, 4)
+                delay = 2 ** (failures - 1)
+                if isinstance(exc, STTBusyError):
+                    delay = min(threading.TIMEOUT_MAX, max(delay, exc.retry_after))
+                    progress.retry_at = time.monotonic() + delay
+                if self.is_current(generation) and not stop_event.is_set():
+                    message = ("Сервис распознавания занят" if isinstance(exc, STTBusyError)
+                               else "Распознавание временно недоступно")
+                    self.on_status(generation, f"{message}. Повтор через {delay:.1f} с. Запись продолжается.")
+                continue
+            with self._lock:
+                if not self.is_current(generation) or stop_event.is_set() or token.event.is_set():
+                    return
+                was_lost = progress.lost
+                text, sources, ranges = progress.update(window, parts)
+                # Unfinished preview text belongs in the editor only. Feeding it to
+                # the agent's pause timer creates questions out of clipped words.
+                if window.complete:
+                    if self.echo is not None and window.spans:
+                        self.echo.retire_before(max(end for _, end in window.spans.values()) - 1.)
+                    for source, value in sources.items():
+                        if value != progress.displayed.get(source, ""):
+                            self._publish_source(generation, source, value, False, ranges.get(source, ()))
+                    progress.displayed = sources
+                if text and text != self._preview:
+                    self._preview = text
+                    self.on_transcript(generation, text, False)
+                if progress.lost and not was_lost:
+                    self.on_status(generation, "STT не успел обработать часть звука. В тексте есть пропуск. Запись продолжается.")
+                elif failures or parts:
+                    self.on_status(generation, "Распознавание продолжается. В тексте есть пропуск."
+                                   if progress.lost else "Распознавание в реальном времени")
+            delay = failures = 0
 
     def _live_chunks(self, generation, settings, stop_event, token):
         source_texts, ranges = {}, {}
@@ -288,7 +381,7 @@ class SessionController:
     def _final_worker(self, generation, settings, audio):
         self._final_chunks_worker(generation, settings, iter((audio,)))
 
-    def _final_chunks_worker(self, generation, settings, chunks):
+    def _final_chunks_worker(self, generation, settings, chunks, progress=None):
         token = CancellationToken()
         with self._lock:
             if not self.is_current(generation):
@@ -297,6 +390,14 @@ class SessionController:
                 return
             self._stt_tokens.add(token)
         try:
+            if progress is not None:
+                while window := chunks.tail_window(progress.committed):
+                    token.check()
+                    window.settle(progress.committed)
+                    progress.update(window, self._read_window(generation, settings, token, window, progress))
+                self._finish_transcript(generation, settings, token, progress.text, progress.sources,
+                                        progress.ranges, progress.lost)
+                return
             text = ""
             source_texts = {}
             ranges = {}
@@ -323,25 +424,36 @@ class SessionController:
         except Exception as exc:
             self._diagnose(settings, "whisper_final_error", error_type=type(exc).__name__)
             if self.is_current(generation):
-                self.on_status(generation, f"Ошибка: {exc}" if isinstance(exc, STTBusyError)
-                               else "Ошибка распознавания. Проверьте Whisper.")
+                if progress is not None and progress.text:
+                    self._finish_transcript(generation, settings, token, progress.text, progress.sources,
+                                            progress.ranges, True)
+                else:
+                    self.on_status(generation, f"Ошибка: {exc}" if isinstance(exc, STTBusyError)
+                                   else "Ошибка распознавания. Проверьте Whisper.")
             return
         finally:
             if hasattr(chunks, "close"):
                 chunks.close()
             with self._lock:
                 self._stt_tokens.discard(token)
+        self._finish_transcript(generation, settings, token, text, source_texts, ranges)
+
+    def _finish_transcript(self, generation, settings, token, text, source_texts, ranges, incomplete=False):
         with self._lock:
             if token.event.is_set() or not self.is_current(generation):
                 return
             if not text:
-                self.on_status(generation, "Ничего не распознано")
+                self.on_status(generation, "Ошибка распознавания. Часть аудио потеряна." if incomplete
+                               else "Ничего не распознано")
                 return
             self._preview = text
             for source, value in source_texts.items():
                 if value:
                     self._publish_source(generation, source, value, True, ranges.get(source, ()))
             self.on_transcript(generation, text, True)
+            if incomplete:
+                self.on_status(generation, "Ошибка распознавания. Текст неполный, в историю не записан.")
+                return
             saved = self._save(settings, "transcript.txt", text)
             status = "Финальный текст готов" if saved else "Финальный текст готов; не удалось сохранить историю"
             if self._stt_limit_reached:
@@ -466,6 +578,7 @@ class SessionController:
             self.generation += 1
             self._live_stop.set()
             self._preview = ""
+            self._reset_continuous()
             self.history.clear()
             if callable(getattr(type(self.audio), "discard_audio", None)):
                 self.audio.discard_audio()

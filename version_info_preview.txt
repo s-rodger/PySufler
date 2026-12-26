@@ -1,7 +1,7 @@
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(2, 0, 0, 53),
-    prodvers=(2, 0, 0, 53),
+    filevers=(2, 0, 0, 60),
+    prodvers=(2, 0, 0, 60),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -14,12 +14,12 @@ VSVersionInfo(
       StringTable(
         '040904B0',
         [StringStruct('CompanyName', 'PySufler'),
-         StringStruct('FileDescription', 'PySufler 2.0 - experimental stage 5.2b'),
-         StringStruct('FileVersion', '2.0.0.53'),
+         StringStruct('FileDescription', 'PySufler 2.0 Release Candidate 1'),
+         StringStruct('FileVersion', '2.0.0.60'),
          StringStruct('InternalName', 'PySufler'),
          StringStruct('OriginalFilename', 'PySufler.exe'),
          StringStruct('ProductName', 'PySufler'),
-         StringStruct('ProductVersion', '2.0.0.53')])
+         StringStruct('ProductVersion', '2.0.0.60')])
     ]),
     VarFileInfo([VarStruct('Translation', [1033, 1200])])
   ]
