@@ -1,8 +1,8 @@
 export interface Profile {
   id: string; name: string; scope: 'personal' | 'work'; provider: string; hasKey: boolean
   settings: { llm_api_type: string; llm_url: string; llm_model: string; temperature: number; max_tokens: number;
-    llm_timeout: number; connect_timeout: number; stream_answers: boolean; ollama_think?: boolean; openwebui_chat_id?: string }
-  checks: Record<string, string>; models: string[]
+    llm_timeout: number; connect_timeout: number; stream_answers: boolean; auth_method?: string; spoken_answers?: boolean; ollama_think?: boolean; openwebui_chat_id?: string }
+  checks: Record<string, string>; models: string[]; gateway?:boolean
   availability?: 'online' | 'offline' | 'busy' | 'unknown'
 }
 export interface Config {
@@ -21,14 +21,19 @@ export interface MeetingState { mode: MeetingMode; status: string; questions: Me
 export interface VoiceProfile {
   id: string; name: string; engine: string; url: string; model: string; voice: string; device: string
   volume: number; speed: number; auto: boolean; virtual: boolean; pcm_stream: boolean; pcm_rate: number; samples: number
+  temperature?:number; top_p?:number; top_k?:number; repetition_penalty?:number; stream_chunk_size?:number
+  seed?:number|null; pause_ms?:number; pronounce?:boolean; dictionary?:string
 }
 export interface SpeechState {
   active: string; profiles: VoiceProfile[]; state: string; message: string; devices: {id: string; name: string}[]
   queued?: number; synthesisSeconds?: number | null
   sampleIds?: string[]; recordingSample?: boolean; recordingSeconds?: number
+  work?:boolean; samplePeak?:number; sampleInfo?:{id:string;seconds:number}[]
+  home?:{state:string;message:string;managed:boolean;checking:boolean;pcm?:boolean;voices?:string[];device?:string;busy?:boolean;waiting?:number}
   catalog?: {engine:string;url:string;state:'checking'|'online'|'offline'|'unsupported';voices:string[];message?:string} | null
 }
 export interface State {
+  gatewaySetup?: {id:string;revision:string}
   speech?: SpeechState
   meeting?: MeetingState
   sttProfiles?: {activeId: string; profiles: STTProfile[]}

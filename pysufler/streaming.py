@@ -92,8 +92,8 @@ def http_events(url, headers, payload, native, timeout, token, connect_timeout=1
 
     async def request():
         ca = os.getenv("REQUESTS_CA_BUNDLE") or os.getenv("SSL_CERT_FILE")
-        context = ssl.create_default_context(cafile=ca) if ca else True
-        async with httpx.AsyncClient(verify=context, follow_redirects=False,
+        context = ssl.create_default_context(cafile=ca) if url.lower().startswith("https://") else True
+        async with httpx.AsyncClient(verify=context, follow_redirects=False, trust_env=False,
                                     timeout=httpx.Timeout(timeout, connect=min(timeout, connect_timeout))) as client:
             async with client.stream("POST", url, headers=headers, json=payload) as response:
                 if response.status_code >= 300:

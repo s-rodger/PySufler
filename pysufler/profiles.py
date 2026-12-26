@@ -7,10 +7,12 @@ import uuid
 
 import config_manager as config
 from .providers import completion_url
+from . import gateway
 
 PROFILE_KEYS = {
     "llm_api_type", "llm_url", "llm_model", "openwebui_chat_id",
     "temperature", "max_tokens", "llm_timeout", "connect_timeout", "stream_answers", "ollama_think",
+    "auth_method", "spoken_answers",
 }
 PROVIDER_TYPES = ("corporate", "ollama", "openwebui", "rustingstrata", "openai", "ollama_generate")
 TEMPLATES = {
@@ -87,7 +89,7 @@ class ProfileStore:
         settings = {key: copy.deepcopy(config.DEFAULT_SETTINGS[key])
                     for key in PROFILE_KEYS if key in config.DEFAULT_SETTINGS}
         settings.update(llm_api_type=provider, llm_url=TEMPLATES[provider], stream_answers=True,
-                        ollama_think=False, connect_timeout=10)
+                        ollama_think=False, connect_timeout=10, auth_method="bearer", spoken_answers=False)
         self.document["profiles"].append({"id": identifier, "name": name.strip() or "Новый профиль",
                                           "scope": scope, "settings": settings, "api_key_dpapi": ""})
         if not self.active_id:
@@ -107,6 +109,18 @@ class ProfileStore:
         if provider not in PROVIDER_TYPES or (scope is not None and scope not in ("personal", "work")):
             raise ValueError("Некорректный тип профиля")
         url = settings.get("llm_url", item["settings"]["llm_url"])
+        method = settings.get("auth_method", item["settings"].get("auth_method", "bearer"))
+        if method not in gateway.AUTH or type(settings.get("spoken_answers", False)) is not bool:
+            raise RuntimeError("Проверьте параметры авторизации и ответа.")
+        if item.get("template") == gateway.TEMPLATE:
+            if (scope or item["scope"]) != "work":
+                raise RuntimeError("ПочтаТех AI доступен только в рабочем профиле.")
+            gateway.validate_gateway(provider, url, method)
+        if (api_key is None and encrypted and
+                (url != item["settings"]["llm_url"] or provider != item["settings"]["llm_api_type"]
+                 or method != item["settings"].get("auth_method", "bearer")
+                 or scope is not None and scope != item["scope"])):
+            raise RuntimeError("Перед сменой адреса, области или авторизации удалите ключ профиля и укажите его заново.")
         if url:
             completion_url(provider, url)
         changed = api_key is not None or any(
@@ -115,8 +129,9 @@ class ProfileStore:
         if changed:
             item.pop("checks", None)
         if api_key is not None or any(item["settings"].get(key) != settings.get(key, item["settings"].get(key))
-                                      for key in ("llm_api_type", "llm_url")):
+                                      for key in ("llm_api_type", "llm_url", "auth_method")):
             item.pop("model_ids", None)
+            item.pop("availability", None)
         item["settings"].update({key: copy.deepcopy(value) for key, value in settings.items() if key in PROFILE_KEYS})
         item["api_key_dpapi"] = encrypted
         if name is not None:
@@ -126,6 +141,11 @@ class ProfileStore:
 
     def duplicate(self, identifier):
         source = copy.deepcopy(self.record(identifier))
+        if source.get("template") == gateway.TEMPLATE:
+            source.pop("template")
+            source.update(api_key_dpapi="")
+            for key in ("availability", "checks", "model_ids"):
+                source.pop(key, None)
         source["id"] = uuid.uuid4().hex
         source["name"] += " — копия"
         self.document["profiles"].append(source)
@@ -150,6 +170,7 @@ class ProfileStore:
         except (OSError, ValueError) as exc:
             raise OSError("Ключ профиля недоступен этому пользователю Windows") from exc
         result = dict(global_settings)
+        result.update(auth_method="bearer", spoken_answers=False, _work_gateway=item.get("template") == gateway.TEMPLATE)
         result.update(copy.deepcopy(item["settings"]))
         result.update(openai_api_key=key, connection_scope=item["scope"],
                       active_profile_id=item["id"], profile_name=item["name"])

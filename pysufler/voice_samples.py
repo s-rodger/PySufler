@@ -48,6 +48,12 @@ class SampleRecorder:
     def seconds(self):
         return min(MAX_SECONDS, int(time.monotonic() - self._started)) if self.active else 0
 
+    def peak(self):
+        """Only send a normalized meter value to the renderer."""
+        with self._lock:
+            recent = self._buffer[max(0, self._size - RATE // 6):self._size]
+            return round(float(np.max(np.abs(recent.astype(np.int32)))) / 32768, 3) if len(recent) else 0
+
     def start(self, device=None):
         if self.active:
             raise ValueError("Запись образца уже идёт.")
@@ -76,13 +82,15 @@ class SampleRecorder:
             finally:
                 stream.close()
 
-    def finish(self):
+    def finish(self, *, guided=False):
         if not self.active:
             raise ValueError("Запись образца ещё не началась.")
         try:
             self._close()
             with self._lock:
-                samples = self._buffer[:self._size].copy()
+                samples = self._buffer[:min(self._size, 10 * RATE) if guided else self._size].copy()
+            if guided and len(samples) < RATE * 6:
+                raise ValueError("Слишком коротко. Запишите от 6 до 10 секунд речи.")
             assess_voice(RATE, samples)
             audio = io.BytesIO()
             with wave.open(audio, "wb") as file:

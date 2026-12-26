@@ -25,6 +25,8 @@ from scipy.signal import resample_poly
 from .streaming import CancellationToken, GenerationCancelled
 from .profiles import _atomic_json
 from .voice_samples import assess_voice
+from .xtts_tunnel import OWNER_URL, DEMO_URL
+from . import oral
 
 ENGINES = ("windows", "piper", "silero", "kokoro", "xtts", "http")
 MAX_AUDIO = 24 * 1024 * 1024
@@ -48,6 +50,29 @@ class SpeechProfile:
     pcm_stream: bool = False
     pcm_rate: int = 24000
     samples: tuple = ()
+    temperature: float = .65
+    top_p: float = .85
+    top_k: int = 50
+    repetition_penalty: float = 5
+    stream_chunk_size: int = 12
+    seed: int | None = None
+    pause_ms: int = 0
+    pronounce: bool = False
+    dictionary: str = ""
+
+    @property
+    def home(self):
+        return ((self.engine == "xtts" and self.url == OWNER_URL)
+                or (self.engine == "http" and self.url == DEMO_URL))
+
+    def synthesis_params(self):
+        result = dict(temperature=self.temperature, top_k=self.top_k, top_p=self.top_p,
+                      repetition_penalty=self.repetition_penalty)
+        if self.pcm_stream:
+            result["stream_chunk_size"] = self.stream_chunk_size
+        if self.seed is not None:
+            result["seed"] = self.seed
+        return result
 
 
 def voice_url(url, *, samples=False):
@@ -79,8 +104,9 @@ def wav_audio(data):
 
 
 class SpeechProfiles:
-    def __init__(self, path):
+    def __init__(self, path, *, windows_only=False):
         self.path = Path(path)
+        self.windows_only = windows_only
         self.voices = self.path.parent / "voice_samples"
         self.profiles = {"windows": SpeechProfile("windows")}
         self.active = "windows"
@@ -96,7 +122,8 @@ class SpeechProfiles:
                     profile = self.validate(record)
                 except (TypeError, ValueError):
                     continue
-                self.profiles[profile.id] = profile
+                if not self.windows_only or profile.engine == "windows":
+                    self.profiles[profile.id] = profile
             if data.get("active") in self.profiles:
                 self.active = data["active"]
         except (OSError, KeyError, TypeError, ValueError):
@@ -116,12 +143,27 @@ class SpeechProfiles:
             raise ValueError("Укажите название и движок TTS.")
         if profile.id == "windows" and profile.engine != "windows":
             raise ValueError("Создайте отдельный профиль для другого движка.")
-        if any(type(getattr(profile, key)) is not bool for key in ("auto", "virtual", "pcm_stream")):
+        if any(type(getattr(profile, key)) is not bool for key in ("auto", "virtual", "pcm_stream", "pronounce")):
             raise ValueError("Недопустимый параметр TTS.")
         if profile.device and not profile.device.isdecimal():
             raise ValueError("Выберите устройство вывода из списка.")
-        if profile.pcm_stream and profile.engine not in ("silero", "kokoro", "http"):
+        if profile.pcm_stream and profile.engine not in ("silero", "kokoro", "http", "xtts"):
             raise ValueError("Этот движок использует ответ WAV.")
+        if profile.pcm_stream and profile.home and profile.pcm_rate != 24000:
+            raise ValueError("Для XTTS-v2 требуется PCM 24 000 Гц.")
+        for value, lower, upper in ((profile.top_k, 1, 100), (profile.stream_chunk_size, 6, 48),
+                                    (profile.pause_ms, 0, 1500), (profile.seed if profile.seed is not None else 0, 0, 2**31-1)):
+            if type(value) is not int or not lower <= value <= upper:
+                raise ValueError("Проверьте параметры синтеза, паузы и фиксированное зерно.")
+        for value, lower, upper in ((profile.temperature, .1, 1.2), (profile.top_p, .1, 1),
+                                    (profile.repetition_penalty, 1, 12)):
+            if type(value) not in (int, float) or not lower <= value <= upper:
+                raise ValueError("Проверьте температуру, Top P и штраф за повторы.")
+        if not isinstance(profile.dictionary, str) or len(profile.dictionary) > 2000:
+            raise ValueError("Словарь произношения ограничен 2000 символами.")
+        for row in profile.dictionary.splitlines():
+            if row.strip() and (row.count("=") != 1 or not all(v.strip() for v in row.split("="))):
+                raise ValueError("Запишите замену в формате «термин = произношение» по одной на строку.")
         if not 0 <= profile.volume <= 100 or not 0.6 <= profile.speed <= 1.8:
             raise ValueError("Проверьте громкость и скорость.")
         if (not 8000 <= profile.pcm_rate <= 96000 or not isinstance(profile.samples, (tuple, list))
@@ -148,6 +190,8 @@ class SpeechProfiles:
         identifier = data.get("id") or uuid.uuid4().hex
         before = self.profiles.get(identifier, SpeechProfile(identifier))
         profile = self.validate({**asdict(before), **data, "id": identifier, "samples": before.samples})
+        if self.windows_only and profile.engine != "windows":
+            raise ValueError("В рабочем режиме доступны только голоса Windows.")
         self._commit({**self.profiles, identifier: profile}, identifier)
 
     def select(self, identifier):
@@ -174,12 +218,16 @@ class SpeechProfiles:
             recordings.append(data)
         self.add_samples(recordings, consent=consent)
 
-    def add_samples(self, recordings, *, consent):
+    def add_samples(self, recordings, *, consent, replace=None):
         profile = self._sample_profile(consent)
-        if not recordings or len(recordings) + len(profile.samples) > 5:
+        if replace is not None and (len(recordings) != 1 or replace not in profile.samples):
+            raise ValueError("Выберите заменяемый образец активного профиля.")
+        if not recordings or len(recordings) + len(profile.samples) - int(replace is not None) > 5:
             raise ValueError("Можно добавить до пяти WAV-образцов.")
         items = []
         for data in recordings:
+            if len(data) > MAX_SAMPLE:
+                raise ValueError("Один образец может занимать до 4 МБ.")
             try:
                 rate, audio = wav_audio(data)
             except (ValueError, wave.Error, EOFError):
@@ -192,12 +240,33 @@ class SpeechProfiles:
             for identifier, data in items:
                 stored.append(self.sample_path(identifier))
                 stored[-1].write_bytes(data)
-            prepared = SpeechProfile(**{**asdict(profile), "samples": (*profile.samples, *(k for k, _ in items))})
+            new = tuple(key for key, _ in items)
+            samples = (tuple(new[0] if s == replace else s for s in profile.samples)
+                       if replace else profile.samples + new)
+            prepared = SpeechProfile(**{**asdict(profile), "samples": samples})
             self._commit({**self.profiles, profile.id: prepared}, self.active)
         except Exception:
             for path in stored:
                 path.unlink(missing_ok=True)
             raise
+        if replace:
+            try:
+                self.sample_path(replace).unlink(missing_ok=True)
+            except OSError:
+                self._commit({**self.profiles, profile.id: profile}, self.active)
+                stored[0].unlink(missing_ok=True)
+                raise ValueError("Не удалось заменить образец. Прежняя запись сохранена.") from None
+
+    def sample_info(self):
+        result = []
+        for key in self.profiles[self.active].samples:
+            try:
+                with wave.open(str(self.sample_path(key)), "rb") as wav:
+                    seconds = round(wav.getnframes()/wav.getframerate(), 1)
+            except (OSError, EOFError, wave.Error, ZeroDivisionError):
+                seconds = 0
+            result.append({"id": key, "seconds": seconds})
+        return result
 
     def sample_path(self, identifier):
         return self.voices / (uuid.UUID(identifier).hex + ".wav")
@@ -297,13 +366,35 @@ def windows_wav(profile, text, token):
     return output.getvalue()
 
 
-def http_audio(profile, text, files, token):
+def _voice_upload(path):
+    """Repack only PCM frames. Drop filenames and metadata from imported WAVs."""
+    with path.open("rb") as source:
+        data = source.read(MAX_SAMPLE + 1)
+    if len(data) > MAX_SAMPLE:
+        raise ValueError("Образец превышает допустимый размер.")
+    rate, pcm = wav_audio(data)
+    assess_voice(rate, pcm)
+    out = io.BytesIO()
+    with wave.open(out, "wb") as target:
+        target.setparams((pcm.shape[1], 2, rate, 0, "NONE", ""))
+        target.writeframes(pcm.tobytes())
+    return out.getvalue()
+
+
+def http_audio(profile, text, files, token, *, tunnel=None):
     """OpenAI-style WAV/PCM or a local XTTS multipart endpoint."""
     messages = queue.Queue(maxsize=8)
     payload = {"model": profile.model, "input": text, "voice": profile.voice,
                "speed": profile.speed, "response_format": "pcm" if profile.pcm_stream else "wav"}
     url = voice_url(profile.url, samples=profile.engine == "xtts")
     multipart = profile.engine == "xtts"
+    if multipart and (url != OWNER_URL or not files or len(files) > 5):
+        raise ValueError("Для своих образцов выберите домашний XTTS через SSH и добавьте 1–5 записей.")
+    if profile.home:
+        if tunnel is None:
+            raise ValueError("Для домашнего XTTS подключите SSH-туннель в PySufler.")
+        guard = tunnel.guard(profile.pcm_stream)
+        payload.update(profile.synthesis_params())
 
     async def put(message):
         while True:
@@ -316,10 +407,13 @@ def http_audio(profile, text, files, token):
     async def download():
         token.bind(asyncio.get_running_loop(), asyncio.current_task())
         try:
+            token.check()
             request = {"json": payload}
             if multipart:
-                request = {"data": {"text": text, "language": "ru", "speed": str(profile.speed)},
-                           "files": [("speaker_wav", ("voice.wav", path.read_bytes(), "audio/wav"))
+                fields = dict(text=text, language="ru", speed=profile.speed,
+                              response_format=payload["response_format"], **profile.synthesis_params())
+                request = {"data": {k:str(v) for k,v in fields.items()},
+                           "files": [("speaker_wav", ("voice.wav", _voice_upload(path), "audio/wav"))
                                      for path in files]}
             elif profile.engine == "piper":
                 request = {"json": {"text": text, "length_scale": 1 / profile.speed}}
@@ -327,9 +421,13 @@ def http_audio(profile, text, files, token):
                     request["json"]["voice"] = profile.model
                 if profile.voice:
                     request["json"]["speaker"] = profile.voice
+            if profile.home:
+                request["extensions"] = {"trace": guard}
             async with httpx.AsyncClient(follow_redirects=False, trust_env=False,
-                                         timeout=httpx.Timeout(30, connect=5)) as client:
+                                         timeout=httpx.Timeout(120 if profile.home else 30, connect=5)) as client:
                 async with client.stream("POST", url, **request) as response:
+                    if response.status_code == 503 and profile.home:
+                        raise ValueError("XTTS загружается или занят. Повторите через несколько секунд.")
                     if response.status_code != 200:
                         raise ValueError(f"TTS вернул HTTP {response.status_code}.")
                     content_type = response.headers.get("content-type", "").split(";")[0].strip()
@@ -349,8 +447,10 @@ def http_audio(profile, text, files, token):
             pass
         except httpx.HTTPError:
             await put(ValueError("TTS недоступен или превышено время ожидания."))
-        except (OSError, ValueError) as error:
-            await put(error if isinstance(error, ValueError) else ValueError("Не удалось прочитать образец."))
+        except ValueError as error:
+            await put(error if type(error) is ValueError else ValueError("Некорректный ответ TTS."))
+        except Exception:
+            await put(ValueError("Не удалось обработать образец или соединение TTS."))
         finally:
             token.unbind()
 
@@ -459,9 +559,10 @@ def play_pcm(blocks, rate, channels, profile, token):
 
 
 class SpeechService:
-    def __init__(self, notify, echo, *, play=play_pcm, local=windows_wav, remote=http_audio):
+    def __init__(self, notify, echo, *, play=play_pcm, local=windows_wav, remote=None, tunnel=None):
         self.notify, self.echo, self.play = notify, echo, play
-        self.local, self.remote = local, remote
+        self.local = local
+        self.remote = remote or (lambda *a: http_audio(*a, tunnel=tunnel))
         self._jobs = deque()
         self._lock = threading.RLock()
         self._token = None
@@ -475,7 +576,7 @@ class SpeechService:
     def enqueue(self, text, profile, files=(), *, work=False):
         if work and profile.engine != "windows":
             raise ValueError("Для рабочего AI-профиля доступна озвучка Windows на этом ПК.")
-        text = text.strip()
+        text = oral.prepare(text, expand=True, custom=profile.dictionary) if profile.pronounce else text.strip()
         if not text or len(text) > 8000:
             raise ValueError("Введите текст длиной от 1 до 8000 символов.")
         self._enqueue((text, profile, files, None))
@@ -516,7 +617,10 @@ class SpeechService:
                 if preview is not None or profile.engine == "windows":
                     rate, samples = wav_audio(preview if preview is not None else self.local(profile, text, token))
                     frames, channels = (samples,), samples.shape[1]
-                elif profile.pcm_stream and profile.engine != "xtts":
+                elif profile.home and profile.pause_ms:
+                    rate, channels = 24000, 1
+                    frames = self._phrases(profile, text, files, token)
+                elif profile.pcm_stream:
                     rate, channels = profile.pcm_rate, 1
                     frames = self._pcm_blocks(self.remote(profile, text, files, token))
                 else:
@@ -537,6 +641,23 @@ class SpeechService:
                 if not token.event.is_set():
                     self.notify("error", "Не удалось озвучить текст. Проверьте движок и выходное устройство.")
 
+    def _phrases(self, profile, text, files, token):
+        parts = oral.sentences(text)
+        if len(parts) > 24:
+            raise ValueError("Для настраиваемых пауз сократите текст до 24 предложений.")
+        for index, phrase in enumerate(parts):
+            token.check()
+            if index:
+                yield np.zeros((24 * profile.pause_ms, 1), dtype="<i2")
+            chunks = self.remote(profile, phrase, files, token)
+            if profile.pcm_stream:
+                yield from self._pcm_blocks(chunks)
+            else:
+                rate, pcm = wav_audio(b"".join(chunks))
+                if rate != 24000 or pcm.shape[1] != 1:
+                    raise ValueError("XTTS должен вернуть mono WAV 24 кГц.")
+                yield pcm
+
     @staticmethod
     def _pcm_blocks(chunks):
         tail = b""
@@ -556,6 +677,8 @@ class SpeechService:
     def _tracked(self, frames, text, token, rate, started=None):
         handle = None
         factor = gcd(rate, 16000)
+        stride = rate // factor
+        pending = np.empty(0, dtype=np.float32)
         try:
             for block in frames:
                 with self._lock:
@@ -567,9 +690,19 @@ class SpeechService:
                         self.notify("playing", "Воспроизведение")
                 if len(block):
                     mono = block.mean(axis=1, dtype=np.float32)
-                    reference = resample_poly(mono, 16000 // factor, rate // factor)
-                    self.echo.record(handle, reference.reshape(-1, 1))
+                    # Preserve the polyphase alignment. Rounding each 2048-frame
+                    # network block independently adds 36 samples in under 5 s.
+                    if len(pending):
+                        mono = np.concatenate((pending, mono))
+                    boundary = len(mono) // stride * stride
+                    pending = mono[boundary:].copy()
+                    if boundary:
+                        reference = resample_poly(mono[:boundary], 16000 // factor, stride)
+                        self.echo.record(handle, reference.reshape(-1, 1))
                 yield block
+            if handle is not None and len(pending):
+                tail = resample_poly(pending, 16000 // factor, stride)
+                self.echo.record(handle, tail.reshape(-1, 1))
         finally:
             if handle is not None:
                 self.echo.end(handle)

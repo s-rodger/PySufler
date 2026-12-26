@@ -30,7 +30,24 @@ def speech_tracks(frames, system_frames, spans=None):
             yield source, samples
 
 
-def _subtract_spill(mic, system, mic_span, sys_span, *, min_similarity=.68):
+def _playback_projection(signal, reference):
+    """Approximate the short resampling filter of the Windows output path."""
+    # Fit only the known player signal. Solving a small regularized least-squares
+    # problem also compensates for a fractional sample of output device latency.
+    radius = 8
+    y = reference.reshape(-1)
+    window = np.lib.stride_tricks.sliding_window_view(np.pad(y, radius), 2 * radius + 1)
+    # Bound the fit for long answers. Leave unmatched speech outside the projection.
+    stride = max(1, len(y) // 32000)
+    x = window[::stride].astype(np.float64)
+    target = signal.reshape(-1)[::stride].astype(np.float64)
+    gram = x.T @ x
+    gram.flat[::len(gram)+1] += max(1., float(np.trace(gram)) * 1e-6)
+    coeff = np.linalg.solve(gram, x.T @ target)
+    return np.convolve(y, coeff[::-1].astype(np.float32), "same").reshape(signal.shape)
+
+
+def _subtract_spill(mic, system, mic_span, sys_span, *, min_similarity=.68, playback=False):
     """Subtract coherent SYS spill from MIC. Leave unrelated speech in the residual."""
     start = max(mic_span[0], sys_span[0])
     length = int((min(mic_span[1], sys_span[1]) - start) * SAMPLE_RATE)
@@ -61,7 +78,12 @@ def _subtract_spill(mic, system, mic_span, sys_span, *, min_similarity=.68):
     if not ref_power or not mic_power or abs(dot) < min_similarity * np.sqrt(ref_power * mic_power):
         return mic
     cleaned = mic.copy()
-    cleaned[left:right] = np.clip(signal - (dot / ref_power) * reference, -32768, 32767).astype(np.int16)
+    residual = signal - (dot / ref_power) * reference
+    if playback and abs(dot) >= .9 * np.sqrt(ref_power * mic_power):
+        filtered = signal - _playback_projection(signal, reference)
+        if np.sum(filtered * filtered) < np.sum(residual * residual):
+            residual = filtered
+    cleaned[left:right] = np.clip(residual, -32768, 32767).astype(np.int16)
     return cleaned
 
 

@@ -95,7 +95,14 @@ class PlaybackEcho:
 
     def record(self, reference, block):
         with self._lock:
-            if reference[4] + len(block) <= 16_000 * 60:
+            # A CPU synthesizer can stall between PCM packets. Keep the next
+            # reference aligned to actual playback instead of compressing time.
+            delay = round((self._clock() - reference[0]) * 16000) - reference[4]
+            gap = delay if reference[4] and delay > 3200 else 0
+            if reference[4] + gap + len(block) <= 16_000 * 60:
+                if gap:
+                    reference[3].append(np.zeros((gap, 1), dtype=block.dtype))
+                    reference[4] += gap
                 reference[3].append(block)
                 reference[4] += len(block)
 
@@ -116,11 +123,16 @@ class PlaybackEcho:
             return text
         with self._lock:
             now = self._clock()
-            candidates = [part for start, end, parts, _, _ in self._references
-                          if overlaps(span, (start, end if end is not None else now), padding=.35)
-                          for part in parts]
+            groups = [parts for start, end, parts, _, _ in self._references
+                      if overlaps(span, (start, end if end is not None else now), padding=.35)]
+        candidates = [part for parts in groups for part in parts]
         if not candidates:
             return text
+        # A short greeting on its own may be a genuine reply. Only remove it
+        # with the rest of the same, fully matched utterance.
+        entire = words(text)
+        if len(entire) >= 3 and any(entire == sum(parts, ()) for parts in groups):
+            return ""
         kept = []
         for clause in _CLAUSE.findall(text):
             key = words(clause)

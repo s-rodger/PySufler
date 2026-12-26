@@ -21,6 +21,8 @@ from .history import HistoryStore
 from .app_info import build_info
 from .diagnostics import diagnostic_event
 from .profiles import PROFILE_KEYS, ProfileStore, save_global_settings
+from . import gateway
+from .gateway_dialog import GatewayDialog
 from .providers import ProviderRegistry
 from .session import SessionController
 from .streaming import CancellationToken, GenerationCancelled
@@ -32,6 +34,8 @@ from .meeting import MeetingContext
 from .echo import PlaybackEcho
 from .speech import SpeechProfile, SpeechProfiles, SpeechService, TEST_TEXT, available_voices, output_devices
 from .voice_samples import MAX_SECONDS, SampleRecorder
+from .xtts_tunnel import HomeTunnel, OWNER_URL, DEMO_URL
+from . import oral
 
 GLOBAL_KEYS = {"whisper_url", "language", "input_device", "system_audio_device", "auto_system_loopback",
                "mic_enabled", "system_audio_enabled", "live_transcription", "live_chunk_seconds",
@@ -101,10 +105,16 @@ class WebBackend(QObject):
         self.events.stt_result.connect(self._stt_result)
         self.events.speech.connect(self._speech_result)
         self.events.voice_catalog.connect(self._voice_catalog_result)
-        self.speech_profiles = SpeechProfiles(self.profiles.path.parent / "tts_profiles.json")
+        self.speech_profiles = self._load_speech_profiles(self.settings)
         self.speech_echo = PlaybackEcho()
-        self.speech = SpeechService(weak_emit(self.events, "speech"), self.speech_echo)
+        self.tunnel = HomeTunnel()
+        self._tunnel_state = self.tunnel.snapshot()
+        self._tunnel_next = 0
+        self.speech = SpeechService(weak_emit(self.events, "speech"), self.speech_echo, tunnel=self.tunnel)
         self.sample_recorder = SampleRecorder()
+        self._guided = False
+        self._replacing = None
+        self._sample_cache = ((), [])
         self._sample_second = 0
         self._voice_catalog_serial = 0
         self._speech_state = {"state": "idle", "message": "Готово", "devices": [], "catalog": None}
@@ -152,6 +162,7 @@ class WebBackend(QObject):
             result.append({**meta, "settings": {key: copy.deepcopy(value) for key, value in item["settings"].items()
                                                if key in PROFILE_KEYS},
                            "hasKey": bool(item.get("api_key_dpapi")),
+                           "gateway": item.get("template") == gateway.TEMPLATE,
                            "checks": {key: value for key, value in item.get("checks", {}).items()
                                       if key in ("server", "authorization", "models", "generation", "streaming", "tools")},
                            "models": item.get("model_ids", [])})
@@ -252,14 +263,27 @@ class WebBackend(QObject):
                 "sysLevel": audio.sys_level if active and time.monotonic() - audio.sys_signal_at < 1 else 0}
 
     def _tick(self):
+        if self._closed:
+            return
+        now = time.monotonic()
+        tunnel = self.tunnel.snapshot()
+        if tunnel != self._tunnel_state:
+            self._tunnel_state = tunnel
+            self._tunnel_next = now + (3 if tunnel["state"] == "loading" else 15)
+            self._emit({"speech": self._public_speech()})
+        elif tunnel["managed"] and not tunnel["checking"] and now >= self._tunnel_next:
+            self.tunnel.check()
+            self._tunnel_next = now + 15
         if self.sample_recorder.active:
             seconds = self.sample_recorder.seconds()
-            if seconds >= MAX_SECONDS:
+            if seconds >= (10 if self._guided else MAX_SECONDS):
                 try:
                     self._finish_voice_recording()
-                except (ValueError, OSError):
-                    self._speech_result("error", "Не удалось сохранить образец. Проверьте голос и уровень записи.")
-            elif seconds != self._sample_second:
+                except ValueError as exc:
+                    self._speech_result("error", str(exc))
+                except Exception:
+                    self._speech_result("error", "Не удалось сохранить образец. Проверьте микрофон и доступ к файлам.")
+            elif self._guided or seconds != self._sample_second:
                 self._sample_second = seconds
                 self._emit({"speech": self._public_speech()})
         self._settle_meeting_preview()
@@ -409,6 +433,8 @@ class WebBackend(QObject):
         self._emit({"error": self.state["error"], "status": self.state["status"], "generating": self.session.is_generating})
 
     def _configure(self, settings, draft=None):
+        if self.sample_recorder.active:
+            raise RuntimeError("Завершите запись голосового образца перед сменой профиля.")
         if self.session.audio.running:
             raise RuntimeError("Остановите запись перед изменением подключения или устройств")
         self.agent.cancel()
@@ -419,6 +445,13 @@ class WebBackend(QObject):
         changed = self.session.configure(settings)
         if changed:
             self.speech.stop()
+        if settings.get("connection_scope") != self.settings.get("connection_scope"):
+            self.speech_profiles = self._load_speech_profiles(settings)
+            self._sample_cache = ((), [])
+            self._voice_catalog_serial += 1
+            self._speech_state.update(state="idle", message="Готово", catalog=None)
+        if settings.get("connection_scope") == "work":
+            self.tunnel.disconnect()
         if (settings.get("active_profile_id") != self.settings.get("active_profile_id") or
                 any(settings.get(key) != self.settings.get(key) for key in STT_PROFILE_KEYS)):
             self._cancel_stt_probe()
@@ -452,6 +485,10 @@ class WebBackend(QObject):
             try:
                 provider = ProviderRegistry().create(settings)
                 result = CapabilityChecker().check(settings, token) if kind == "check" else provider.list_models()
+            except RuntimeError as err:
+                status = re.match(r"LLM HTTP (\d{3})\.", str(err))
+                result = {"error": (f"HTTP {status[1]}. Проверьте адрес, способ авторизации и права токена."
+                                    if status else "Проверьте доступ к API, сертификат и адрес сервера.")}
             except Exception:
                 result = {"error": "Сервис недоступен. Проверьте адрес, авторизацию и модель."}
             if not token.event.is_set():
@@ -490,7 +527,8 @@ class WebBackend(QObject):
         if self._job_profile == self.profiles.active_id:
             unsupported = record.get("checks", {}).get("streaming") == "UNSUPPORTED"
             self.settings["_hub_no_stream"] = self.session.settings["_hub_no_stream"] = unsupported
-        record["availability"] = self.state["connection"]["state"] if self._job_profile == self.profiles.active_id else "online"
+        verified = kind != "check" or (result.get("server") == result.get("authorization") == "PASS")
+        record["availability"] = "online" if verified else "offline"
         try:
             self.profiles.persist()
         except OSError:
@@ -566,8 +604,31 @@ class WebBackend(QObject):
                 pa.terminate()
         self.state["devices"] = {"inputs": inputs, "loopbacks": loopbacks}
 
+    def setup_gateway(self, initial=None):
+        if self.session.audio.running or self.session.is_generating:
+            raise RuntimeError("Завершите запись и генерацию перед настройкой шлюза.")
+        draft = self.profiles.fork()
+        item = next((p for p in draft.document["profiles"] if p.get("template") == gateway.TEMPLATE), None)
+        dialog = GatewayDialog(self.parent(), draft, item["settings"] if item else initial)
+        try:
+            if not dialog.exec() or self._closed:
+                return
+            identifier = dialog.identifier
+        finally:
+            dialog.token.clear()
+            dialog.deleteLater()
+        if identifier == draft.active_id:
+            self._configure(draft.runtime_settings(self.settings), draft)
+        else:
+            draft.persist()
+            self.profiles = draft
+        self.state["gatewaySetup"] = {"id": identifier, "revision": uuid.uuid4().hex}
+        self._background("models", identifier)
+
     def _secret(self, identifier, remove=False):
         draft = self.profiles.fork()
+        if not remove and draft.record(identifier).get("template") == gateway.TEMPLATE:
+            raise ValueError("Для этого профиля откройте «Настроить шлюз».")
         if remove:
             key = ""
         else:
@@ -754,8 +815,12 @@ class WebBackend(QObject):
                 self.stt_profiles = stt_draft
             self._configure(settings)
             save_global_settings({k: v for k, v in self.settings.items() if not k.startswith("_")})
+        elif action == "gateway:setup":
+            self.setup_gateway()
         elif action == "profile:activate":
             draft = self.profiles.fork()
+            if not draft.record(data["id"])["settings"]["llm_model"].strip():
+                raise RuntimeError("Выберите модель и сохраните профиль перед использованием.")
             draft.activate(data["id"])
             self._configure(draft.runtime_settings(self.settings), draft)
         elif action == "model:select":
@@ -829,10 +894,20 @@ class WebBackend(QObject):
         else:
             raise ValueError("unknown action")
 
+    def _load_speech_profiles(self, settings):
+        work = settings.get("connection_scope") == "work"
+        filename = "work_tts_profiles.json" if work else "tts_profiles.json"
+        return SpeechProfiles(self.profiles.path.parent / filename, windows_only=work)
+
     def _public_speech(self):
         store = self.speech_profiles
+        samples = store.profiles[store.active].samples
+        if samples != self._sample_cache[0]:
+            self._sample_cache = (samples, store.sample_info())
         return {**self._speech_state, **store.public(), **self.speech.telemetry(),
-                "sampleIds": list(store.profiles[store.active].samples),
+                "sampleIds": list(samples), "sampleInfo": self._sample_cache[1],
+                "home": self.tunnel.snapshot(), "work": self.settings.get("connection_scope") == "work",
+                "samplePeak": self.sample_recorder.peak() if self.sample_recorder.active else 0,
                 "recordingSample": self.sample_recorder.active, "recordingSeconds": self.sample_recorder.seconds()}
 
     def _speech_result(self, state, message):
@@ -853,6 +928,8 @@ class WebBackend(QObject):
     def _voice_catalog(self, profile):
         if self.settings.get("connection_scope") == "work" and profile.engine != "windows":
             raise ValueError("Для рабочего AI-профиля доступна озвучка Windows на этом ПК.")
+        if profile.home:
+            self.tunnel.require()
         self._voice_catalog_serial += 1
         serial = self._voice_catalog_serial
         key = {"engine": profile.engine, "url": profile.url}
@@ -873,29 +950,45 @@ class WebBackend(QObject):
             self._emit({"speech": self._public_speech()})
 
     def _finish_voice_recording(self):
-        data = self.sample_recorder.finish()
-        self.speech_profiles.add_samples([data], consent=True)
-        self._speech_result("idle", "Голосовой образец сохранён.")
+        data = self.sample_recorder.finish(guided=self._guided)
+        self.speech_profiles.add_samples([data], consent=True, replace=self._replacing)
+        self._speech_result("idle", "Проверка сигнала пройдена. Прослушайте запись.")
 
     def _speak(self, text, *, answer=False, profile=None):
         if self.sample_recorder.active:
             raise ValueError("Сначала завершите запись голосового образца.")
-        if answer:
-            text = re.sub(r"```[\s\S]*?```", " ", text)
-            text = re.sub(r"!?\[([^\]]+)\]\([^)]*\)", r"\1", text)
-            text = re.split(r"\n\s*Источники:", text, maxsplit=1, flags=re.I)[0]
-            text = re.sub(r"(?m)^[\s>#*|]+|[*_`]", "", text)
         profile = profile or self.speech_profiles.profiles[self.speech_profiles.active]
+        if self.settings.get("connection_scope") == "work" and profile.engine != "windows":
+            raise ValueError("Рабочий ответ можно озвучить только через Windows на этом ПК.")
+        if answer and not profile.pronounce:
+            text = oral.prepare(text, expand=self.settings.get("spoken_answers", False))
         if profile.engine == "xtts" and not profile.samples:
             raise ValueError("Добавьте образец своего голоса перед синтезом XTTS.")
+        if profile.engine == "xtts" and not profile.home:
+            raise ValueError("Для передачи образцов выберите домашний XTTS через SSH.")
+        if profile.home:
+            self.tunnel.require(profile.pcm_stream)
         self.speech.enqueue(text, profile, tuple(self.speech_profiles.sample_path(s) for s in profile.samples),
                             work=self.settings.get("connection_scope") == "work")
 
     def _dispatch_speech(self, action, data):
         store = self.speech_profiles
+        if store.windows_only and action in {
+            "speech:recordStart", "speech:recordStop", "speech:samples", "speech:samplePlay",
+            "speech:sampleDelete", "speech:clearSamples",
+        }:
+            raise ValueError("Работа с образцами доступна только в личном профиле.")
         if self.sample_recorder.active and action not in ("speech:recordStop", "speech:recordCancel", "speech:stop"):
             raise ValueError("Сначала завершите запись голосового образца.")
-        if action == "speech:devices":
+        if action in ("speech:connect", "speech:disconnect", "speech:health"):
+            if action == "speech:disconnect":
+                self.speech.stop()
+                self.tunnel.disconnect()
+            else:
+                if self.settings.get("connection_scope") == "work":
+                    raise ValueError("Переключитесь на личный AI-профиль для домашнего XTTS.")
+                self.tunnel.check(connect=action == "speech:connect")
+        elif action == "speech:devices":
             try:
                 self._speech_state["devices"] = output_devices()
             except Exception:
@@ -923,15 +1016,23 @@ class WebBackend(QObject):
                 store.import_sample(paths, consent=True)
         elif action == "speech:recordStart":
             profile = store._sample_profile(data.get("consent"))
+            self._guided = data.get("guided") is True
+            self._replacing = data.get("replace")
+            if self._replacing is not None and self._replacing not in profile.samples:
+                raise ValueError("Выберите образец активного профиля.")
             if self.session.audio.running:
                 raise ValueError("Остановите запись совещания, чтобы записать образец.")
             if self._speech_state["state"] in ("synthesizing", "playing"):
                 raise ValueError("Остановите озвучивание перед записью образца.")
-            if len(profile.samples) >= 5:
+            if len(profile.samples) >= 5 and not self._replacing:
                 raise ValueError("Можно добавить до пяти WAV-образцов.")
+            device = data.get("device", self.settings.get("input_device"))
+            if "device" in data and device is not None and (type(device) is not int or
+                    device not in [row["id"] for row in self.state["devices"]["inputs"]]):
+                raise ValueError("Выберите доступный микрофон.")
             self.speech.stop()
             self._sample_second = 0
-            self.sample_recorder.start(device=self.settings.get("input_device"))
+            self.sample_recorder.start(device=device)
         elif action == "speech:recordStop":
             self._finish_voice_recording()
         elif action == "speech:recordCancel":
@@ -941,7 +1042,7 @@ class WebBackend(QObject):
             if self.session.audio.running:
                 raise ValueError("Остановите запись совещания перед прослушиванием образца.")
             profile = store.profiles[store.active]
-            self.speech.preview(store.read_sample(data.get("id")), profile)
+            self.speech.preview(store.read_sample(data.get("id")), self._speech_draft(data))
         elif action == "speech:sampleDelete":
             self.speech.stop()
             store.delete_sample(data.get("id"))
@@ -963,6 +1064,7 @@ class WebBackend(QObject):
         self.agent.cancel()
         self.sample_recorder.cancel()
         self.speech.stop()
+        self.tunnel.disconnect()
         self.timer.stop()
         self._job += 1
         if self._job_token:

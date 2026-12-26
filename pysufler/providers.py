@@ -2,12 +2,16 @@
 
 from dataclasses import dataclass
 import json
+import ssl
 from urllib.parse import urlsplit, urlunsplit
 
 import requests
+import httpx
 
 from meeting_helper import build_llm_request, parse_llm_response
 from .hub_contract import CHAT_PATH, hub_headers, list_hub_models
+from .gateway import auth_headers, validate_gateway
+from .oral import SPOKEN_PROMPT
 from .streaming import CancellationToken, GenerationEvent, http_events, parse_tool_calls
 
 
@@ -47,6 +51,7 @@ def connection_identity(settings):
     return tuple(settings.get(key, default) for key, default in (
         ("connection_scope", "personal"), ("llm_api_type", "openwebui"),
         ("active_profile_id", "legacy"),
+        ("auth_method", "bearer"), ("spoken_answers", False),
         ("llm_url", ""), ("llm_model", ""), ("openai_api_key", ""),
         ("openwebui_chat_id", ""), ("whisper_url", ""),
     ))
@@ -57,6 +62,10 @@ class ChatProvider:
 
     def __init__(self, settings, transport=requests):
         self.settings = dict(settings)
+        if settings.get("_work_gateway"):
+            if settings.get("connection_scope") != "work":
+                raise RuntimeError("Рабочий шлюз недоступен в личном профиле.")
+            validate_gateway(settings["llm_api_type"], settings["llm_url"], settings.get("auth_method", "bearer"))
         self.settings["llm_url"] = completion_url(settings["llm_api_type"], settings["llm_url"])
         self.is_hub = urlsplit(self.settings["llm_url"]).path == CHAT_PATH
         self.transport = transport
@@ -71,7 +80,7 @@ class ChatProvider:
         key = self.settings.get("openai_api_key", "")
         if self.is_hub:
             return hub_headers(key)
-        return {"Authorization": f"Bearer {key}"} if key else {}
+        return auth_headers(self.settings.get("auth_method", "bearer"), key)
 
     def models_url(self):
         parts = urlsplit(self.settings["llm_url"])
@@ -88,11 +97,15 @@ class ChatProvider:
         return urlunsplit((parts.scheme, parts.netloc, path[:-len(suffix)] + target, "", ""))
 
     def _checked(self, response):
+        if 300 <= response.status_code < 400:
+            raise RuntimeError("LLM вернула перенаправление. Укажите конечный адрес API.")
         try:
             response.raise_for_status()
         except requests.HTTPError as exc:
             code = response.status_code
-            if code == 404:
+            if code == 404 and self.settings.get("_work_gateway"):
+                detail = "Проверьте путь к API шлюза и идентификатор модели."
+            elif code == 404:
                 detail = "Проверьте URL и модель. В Open WebUI очистите chat_id."
             elif code in (401, 403):
                 detail = "Проверьте API-ключ и права доступа к модели."
@@ -108,16 +121,31 @@ class ChatProvider:
                 connect_timeout=self.settings.get("connect_timeout", 10),
                 timeout=min(30, self.settings["llm_timeout"]))
         try:
-            response = self.transport.get(self.models_url(), headers=self.headers(), timeout=(
-                self.settings.get("connect_timeout", 10), min(30, self.settings["llm_timeout"])))
-            data = self._checked(response).json()
+            if self.settings.get("_work_gateway") and self.transport is requests:
+                # Use Windows' trusted CAs for the internal gateway. Never forward a key to another origin.
+                with httpx.Client(verify=ssl.create_default_context(), follow_redirects=False, trust_env=False,
+                                  timeout=httpx.Timeout(min(30, self.settings["llm_timeout"]),
+                                                        connect=self.settings.get("connect_timeout", 10))) as client:
+                    response = client.get(self.models_url(), headers=self.headers())
+                    if response.status_code != 200:
+                        raise RuntimeError(f"LLM HTTP {response.status_code}. Проверьте адрес шлюза и права токена.")
+                data = response.json()
+            else:
+                response = self.transport.get(self.models_url(), headers=self.headers(), allow_redirects=False, timeout=(
+                    self.settings.get("connect_timeout", 10), min(30, self.settings["llm_timeout"])))
+                data = self._checked(response).json()
             models = data.get("models", []) if self.settings["llm_api_type"] in (
                 "ollama", "ollama_generate"
             ) else data.get("data", [])
             if not isinstance(models, list):
                 raise ValueError("invalid model list")
+            if self.settings.get("_work_gateway"):
+                token = self.settings.get("openai_api_key")
+                return [{"id": name} for row in models if isinstance(row, dict)
+                        and isinstance(name := row.get("id"), str) and name.isprintable()
+                        and name.strip() and len(name) <= 256 and not (token and token in name)]
             return models
-        except requests.RequestException as exc:
+        except (requests.RequestException, httpx.HTTPError) as exc:
             raise RuntimeError("Ошибка подключения к LLM. Проверьте доступность сервиса.") from exc
         except (ValueError, AttributeError) as exc:
             raise RuntimeError("LLM вернула некорректный список моделей") from exc
@@ -130,16 +158,29 @@ class ChatProvider:
             raise RuntimeError("Выбранная модель не найдена на сервере LLM")
         return models
 
+    def _final_options(self, payload):
+        if self.wire_settings()["llm_api_type"] == "openai":
+            payload["max_tokens"] = int(self.settings.get("max_tokens", 300))
+        if self.settings.get("spoken_answers"):
+            if "messages" in payload and payload["messages"] and payload["messages"][0]["role"] == "system":
+                first = payload["messages"][0]
+                payload["messages"][0] = {**first, "content": first["content"] + "\n" + SPOKEN_PROMPT}
+            elif "prompt" in payload:
+                payload["system"] = (payload.get("system", "") + "\n" + SPOKEN_PROMPT).strip()
+
     def complete(self, question, history=()):
+        if self.settings.get("_work_gateway"):
+            return "".join(e.text for e in self.generate(question, history, stream=False) if e.kind == "text")
         payload = build_llm_request(self.wire_settings(), question, list(history))
         if payload is None:
             raise RuntimeError("Некорректный тип API LLM")
+        self._final_options(payload)
         if self.is_hub:
             self._prepare_hub_payload(payload)
         try:
             response = self.transport.post(
                 self.settings["llm_url"], json=payload, headers=self.headers(),
-                timeout=min(90, self.settings["llm_timeout"]),
+                timeout=min(90, self.settings["llm_timeout"]), allow_redirects=False,
             )
             self._checked(response)
         except requests.RequestException as exc:
@@ -174,6 +215,10 @@ class ChatProvider:
             if self.settings["llm_api_type"] == "ollama_generate":
                 raise RuntimeError("Tool calling недоступен для Ollama generate")
             payload["tools"] = list(tools)
+        elif messages is None:
+            self._final_options(payload)
+        elif stream and self.wire_settings()["llm_api_type"] == "openai":
+            payload["max_tokens"] = int(self.settings.get("max_tokens", 300))
         if self.is_hub:
             self._prepare_hub_payload(payload)
         native = self.settings["llm_api_type"] in ("ollama", "ollama_generate")

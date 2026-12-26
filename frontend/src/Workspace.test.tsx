@@ -68,6 +68,22 @@ describe('Desktop workspace',()=>{
     fireEvent.click(screen.getByRole('button',{name:'Изменить'}));
     expect(send).toHaveBeenCalledWith('secret:edit',{id:'one'});expect(document.querySelector('input[type=password]')).toBeNull();
   });
+  it('opens the native workplace editor again without cancelling its model lookup',()=>{
+    const send=vi.fn().mockResolvedValue(true)
+    const state=fixture()
+    const {rerender}=render(<Workspace state={state} send={send}/>)
+    fireEvent.click(screen.getByRole('button',{name:'AI-профили и модели'}))
+    fireEvent.click(screen.getByRole('button',{name:'Подключить ПочтаТех AI'}))
+    expect(send).toHaveBeenLastCalledWith('gateway:setup')
+    const entry={...state.profiles[0],name:'ПочтаТех AI',id:'work',gateway:true,scope:'work' as const,
+      settings:{...state.profiles[0].settings,llm_url:'https://gateway.invalid/v1',llm_model:''}}
+    rerender(<Workspace state={{...state,profiles:[...state.profiles,entry],gatewaySetup:{id:'work',revision:'new'}}} send={send}/>)
+    expect(screen.getByDisplayValue(entry.settings.llm_url)).toHaveProperty('readOnly',true)
+    expect(screen.queryByText('Подключить ПочтаТех AI')).toBeNull()
+    expect(document.querySelector('input[type=password]')).toBeNull()
+    fireEvent.click(screen.getByRole('button',{name:'Настроить шлюз'}))
+    expect(send).toHaveBeenLastCalledWith('gateway:setup')
+  })
   it('filters settings and shows dirty state',()=>{
     render(<Workspace state={fixture()} send={vi.fn().mockResolvedValue(true)}/>);
     fireEvent.click(screen.getByRole('button',{name:'Настройки'}));fireEvent.change(screen.getByLabelText('Поиск настроек'),{target:{value:'история'}});

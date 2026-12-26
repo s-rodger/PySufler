@@ -8,6 +8,7 @@ profiles.json
 profile_secrets.json
 stt_profiles.json
 tts_profiles.json
+work_tts_profiles.json
 voice_samples/
 mcp_connections.json
 agent_settings.json
