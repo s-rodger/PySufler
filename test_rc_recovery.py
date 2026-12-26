@@ -178,6 +178,31 @@ class ClientRecoveryTest(unittest.IsolatedAsyncioTestCase):
 
 
 class EchoAndPronunciation(unittest.TestCase):
+    def test_short_xtts_bursts_after_stalls_follow_independent_output_delays(self):
+        now = [0.]
+        echo = PlaybackEcho(lambda: now[0])
+        controller = SessionController({}, on_status=Mock(), on_answer=Mock(),
+                                       on_transcript=Mock(), echo=echo)
+        self.addCleanup(controller.close)
+        ref = echo.begin("Синтетический ответ.")
+        rng = np.random.default_rng(42)
+        system = np.zeros((4 * SAMPLE_RATE, 1), dtype=np.int16)
+        for second, latency in enumerate((.054, .097, .18, .067)):
+            now[0] = float(second)
+            packet = rng.normal(0, 1700, (SAMPLE_RATE // 6, 1)).astype(np.int16)
+            echo.record(ref, packet)
+            start = second * SAMPLE_RATE + round(latency * SAMPLE_RATE)
+            system[start:start+len(packet)] = .7 * packet
+        now[0] = 3.2
+        echo.end(ref)
+        spans = {"sys": (0., 4.)}
+        self.assertEqual(len(echo.audio_references(spans["sys"], split_stalls=True)), 4)
+        self.assertIsNone(controller._remove_playback_audio(system, spans, "sys"))
+        other = rng.normal(0, 210, system.shape).astype(np.int16)
+        clean = controller._remove_playback_audio(system + other, spans, "sys")
+        self.assertGreater(np.corrcoef(clean[:,0], other[:,0])[0,1], .998)
+        np.testing.assert_array_equal(controller._remove_playback_audio(other, spans, "sys"), other)
+
     def test_diffuse_echo_filter_leaves_independent_speech(self):
         rng = np.random.default_rng(42)
         system = rng.normal(0, 1700, SAMPLE_RATE * 4).astype(np.int16)

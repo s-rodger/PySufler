@@ -2,6 +2,7 @@
 
 from collections import deque
 from difflib import SequenceMatcher
+from itertools import groupby
 import re
 import threading
 import time
@@ -135,7 +136,7 @@ class PlaybackEcho:
                 reference[0] += drop / 16000
                 reference[4] -= drop
 
-    def audio_references(self, span):
+    def audio_references(self, span, *, split_stalls=False):
         if span is None:
             return ()
         with self._lock:
@@ -143,9 +144,25 @@ class PlaybackEcho:
                      if end is not None else length)
                     for start, end, _, blocks, length in self._references
                     if blocks and overlaps(span, (start, min(end + .3, start + length / 16000)
-                                                    if end is not None else start + length / 16000), padding=.3)]
-        return [(np.concatenate(blocks)[:length], (start, start + length / 16000))
-                for start, blocks, length in data]
+                                                    if end is not None else start + length / 16000), padding=.4)]
+        # A long wait between XTTS packets can change the relative latency
+        # of the output device. Correlate each continuous run separately.
+        def stalled(block):
+            return split_stalls and len(block) > 3200 and not block.any()
+
+        references = []
+        for start, blocks, length in data:
+            offset = 0
+            for gap, group in groupby(blocks, key=stalled):
+                pieces = list(group)
+                end = min(length, offset + sum(map(len, pieces)))
+                timing = (start + offset / 16000, start + end / 16000)
+                if not gap and overlaps(span, timing, padding=.4):
+                    references.append((np.concatenate(pieces)[:end-offset], timing))
+                offset = end
+                if offset >= length:
+                    break
+        return references
 
     def exclude(self, text, span):
         if span is None or not text:

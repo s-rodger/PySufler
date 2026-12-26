@@ -124,26 +124,33 @@ def _room_residual(signal, reference):
 
 def _subtract_spill(mic, system, mic_span, sys_span, *, min_similarity=.68, playback=False):
     """Subtract coherent SYS spill from MIC. Leave unrelated speech in the residual."""
-    start = max(mic_span[0], sys_span[0])
-    length = int((min(mic_span[1], sys_span[1]) - start) * SAMPLE_RATE)
-    if length < SAMPLE_RATE // 3:
+    # A known playback packet may last less than the output latency and
+    # arrive entirely after its reference. Search around its scheduled time.
+    slack = .4 if playback else 0.
+    start = max(mic_span[0], sys_span[0] - slack)
+    end = min(mic_span[1], sys_span[1] + slack)
+    minimum = SAMPLE_RATE // 20 if playback else SAMPLE_RATE // 4
+    if end - start < (.05 if playback else 1 / 3):
         return mic
-    a = round((start - mic_span[0]) * SAMPLE_RATE)
-    b = round((start - sys_span[0]) * SAMPLE_RATE)
-    count = min(length, len(mic) - a, len(system) - b, SAMPLE_RATE * 12)
-    x = mic[a:a + count].reshape(-1).astype(np.float32)
-    y = system[b:b + count].reshape(-1).astype(np.float32)
-    if not np.any(x) or not np.any(y):
+    a = max(0, round((start - mic_span[0]) * SAMPLE_RATE))
+    b = max(0, round((start - sys_span[0] - slack) * SAMPLE_RATE))
+    stop = min(round((end - mic_span[0]) * SAMPLE_RATE), a + SAMPLE_RATE * 12)
+    limit = min(round((end - sys_span[0] + slack) * SAMPLE_RATE), b + SAMPLE_RATE * 12)
+    x = mic[a:stop].reshape(-1).astype(np.float32)
+    y = system[b:limit].reshape(-1).astype(np.float32)
+    if min(len(x), len(y)) < minimum or not np.any(x) or not np.any(y):
         return mic
     x -= x.mean()
     y -= y.mean()
-    lags = correlation_lags(len(x), len(y))
-    nearby = np.abs(lags) <= SAMPLE_RATE * .40
+    lags = correlation_lags(len(x), len(y)) + a - b
+    nearby = np.abs(lags + round((mic_span[0] - sys_span[0]) * SAMPLE_RATE)) <= SAMPLE_RATE * .40
+    if not nearby.any():
+        return mic
     correlation = correlate(x, y, method="fft")
-    lag = int(lags[nearby][np.argmax(np.abs(correlation[nearby]))]) + a - b
+    lag = int(lags[nearby][np.argmax(np.abs(correlation[nearby]))])
     left = max(0, lag)
     right = min(len(mic), len(system) + lag)
-    if right - left < SAMPLE_RATE // 4:
+    if right - left < minimum:
         return mic
     signal = mic[left:right].astype(np.float32)
     reference = system[left - lag:right - lag].astype(np.float32)
@@ -153,7 +160,7 @@ def _subtract_spill(mic, system, mic_span, sys_span, *, min_similarity=.68, play
     if not ref_power or not mic_power:
         return mic
     similarity = abs(dot) / np.sqrt(ref_power * mic_power)
-    if similarity < .06:
+    if similarity < .06 or (len(signal) < SAMPLE_RATE // 4 and similarity < .80):
         return mic
     residual = signal - (dot / ref_power) * reference
     if similarity < .85:
