@@ -4,6 +4,7 @@ import copy
 
 from .mcp_client import MCPClient
 from .agent import validate_arguments
+from .providers import uses_hub
 
 
 class IntegrationService:
@@ -28,6 +29,8 @@ class IntegrationService:
 
     def catalog(self, settings, token):
         profile, scope = settings["active_profile_id"], settings.get("connection_scope", "personal")
+        # This is the per-answer snapshot, never the persisted profile.
+        settings.pop("_hub_tools_unavailable", None)
         result = []
         for connection in self.store.snapshot(profile, scope)["connections"]:
             token.check()
@@ -38,7 +41,13 @@ class IntegrationService:
             try:
                 self.discover(profile, scope, connection["id"], token)
             except Exception:
+                token.check()
                 self.store.set_state(profile, scope, connection["id"], "error")
+                if connection["kind"] == "hub" and not uses_hub(settings):
+                    # The optional tool connection cannot disable the explicitly
+                    # selected direct LLM. Never substitute a different endpoint.
+                    settings["_hub_tools_unavailable"] = True
+                    continue
                 raise RuntimeError("MCP недоступен. Проверьте подключение; автоматический переход к другому серверу запрещён") from None
             connection = next(c for c in self.store.snapshot(profile, scope)["connections"] if c["id"] == connection["id"])
             for tool in connection["tools"]:

@@ -6,7 +6,8 @@ import os
 import uuid
 
 import config_manager as config
-from .providers import completion_url
+from .providers import completion_url, uses_hub
+from .model_catalog import profile_catalog, selected_kind
 from . import gateway
 
 PROFILE_KEYS = {
@@ -14,10 +15,11 @@ PROFILE_KEYS = {
     "temperature", "max_tokens", "llm_timeout", "connect_timeout", "stream_answers", "ollama_think",
     "auth_method", "spoken_answers",
 }
-PROVIDER_TYPES = ("corporate", "ollama", "openwebui", "rustingstrata", "openai", "ollama_generate")
+PROVIDER_TYPES = ("corporate", "ollama", "openwebui", "rustingstrata", "openai", "ollama_generate", "hub")
 TEMPLATES = {
     "openai": "http://127.0.0.1:8000/v1",
     "corporate": "",
+    "hub": "",
     "ollama": "http://127.0.0.1:11434",
     "ollama_generate": "http://127.0.0.1:11434",
     "openwebui": "http://127.0.0.1:3000",
@@ -123,14 +125,19 @@ class ProfileStore:
             raise RuntimeError("Перед сменой адреса, области или авторизации удалите ключ профиля и укажите его заново.")
         if url:
             completion_url(provider, url)
+        if uses_hub({"llm_api_type": provider, "llm_url": url}) and method != "bearer":
+            raise RuntimeError("AI Agent Hub v1 использует Bearer.")
         changed = api_key is not None or any(
             key in PROFILE_KEYS and item["settings"].get(key) != value for key, value in settings.items()
         ) or (scope is not None and scope != item["scope"])
         if changed:
             item.pop("checks", None)
-        if api_key is not None or any(item["settings"].get(key) != settings.get(key, item["settings"].get(key))
+            item.pop("model_error", None)
+        if api_key is not None or (scope is not None and scope != item["scope"]) or any(
+                                      item["settings"].get(key) != settings.get(key, item["settings"].get(key))
                                       for key in ("llm_api_type", "llm_url", "auth_method")):
             item.pop("model_ids", None)
+            item.pop("model_catalog", None)
             item.pop("availability", None)
         item["settings"].update({key: copy.deepcopy(value) for key, value in settings.items() if key in PROFILE_KEYS})
         item["api_key_dpapi"] = encrypted
@@ -144,7 +151,7 @@ class ProfileStore:
         if source.get("template") == gateway.TEMPLATE:
             source.pop("template")
             source.update(api_key_dpapi="")
-            for key in ("availability", "checks", "model_ids"):
+            for key in ("availability", "checks", "model_ids", "model_catalog", "model_error"):
                 source.pop(key, None)
         source["id"] = uuid.uuid4().hex
         source["name"] += " — копия"
@@ -174,8 +181,15 @@ class ProfileStore:
         result.update(copy.deepcopy(item["settings"]))
         result.update(openai_api_key=key, connection_scope=item["scope"],
                       active_profile_id=item["id"], profile_name=item["name"])
-        result["_hub_no_stream"] = item.get("checks", {}).get("streaming") == "UNSUPPORTED"
+        result.update(self.model_options(item))
         return result
+
+    @staticmethod
+    def model_options(item):
+        name = item["settings"]["llm_model"]
+        return {"_model_kind": selected_kind(item, name),
+                "_hub_no_stream": item.get("checks", {}).get("streaming") == "UNSUPPORTED" or any(
+                    row["id"] == name and row.get("stream") is False for row in profile_catalog(item))}
 
     def persist(self):
         _atomic_json(self.path, self.document)
@@ -186,5 +200,5 @@ def save_global_settings(runtime_settings):
     from .stt_profiles import STT_PROFILE_KEYS
     legacy = config.load_config()
     excluded = PROFILE_KEYS | STT_PROFILE_KEYS | {"openai_api_key", "connection_scope", "active_profile_id", "profile_name", "active_stt_profile_id"}
-    legacy.update({key: value for key, value in runtime_settings.items() if key not in excluded})
+    legacy.update({key: value for key, value in runtime_settings.items() if key not in excluded and not key.startswith("_")})
     config.save_config(legacy)

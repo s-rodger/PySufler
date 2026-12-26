@@ -5,6 +5,7 @@ import { Activity, ArrowLeft, ArrowUpRight, AudioLines, Check, CheckCircle2, Che
   Info, X, XCircle, SlidersHorizontal, Pencil, Send as SendIcon, ArrowDownToLine } from 'lucide-react'
 import type { Config, Page, Profile, Send, State } from './types'
 import { Button, Combo, Confirm, Field, IconButton, Section, Toggle } from './components'
+import { availabilityLabels, blockedModel, chatOptions, ModelCatalog, ProfileCard, throughHub } from './ModelCatalog'
 import { HistoryPanel } from './HistoryPanel'
 import { STTProfiles } from './STTProfiles'
 import { Integrations, AgentContext, AgentConfirmation } from './Integrations'
@@ -29,17 +30,20 @@ const pages: {id: Page; title: string; icon: typeof Activity; subtitle: string}[
 ]
 const providers = [{id:'openwebui',label:'Open WebUI'}, {id:'ollama',label:'Ollama'}, {id:'openai',label:'OpenAI-compatible'},
   {id:'corporate',label:'Корпоративный AI'}, {id:'rustingstrata',label:'RustingStrata'}, {id:'ollama_generate',label:'Ollama Generate'}]
+const authTypes = [{id:'bearer', label:'Bearer'}, {id:'litellm', label:'X-LiteLLM-API-Key'},
+  {id:'x-api-key', label:'X-API-Key'}, {id:'api-key', label:'API-Key'}]
+const accessTypes = [{id:'direct', label:'Напрямую'}, {id:'hub', label:'AI Agent Hub v1'}]
 const checkNames: Record<string,string> = {server:'Сервер',authorization:'Авторизация',models:'Модель',generation:'Обычный ответ',streaming:'Streaming',tools:'Tool calling'}
 const clock = (seconds: number) => `${Math.floor(seconds / 60).toString().padStart(2,'0')}:${(seconds % 60).toString().padStart(2,'0')}`
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T
-const providerName = (id: string) => providers.find(p => p.id === id)?.label || id
+const providerName = (id: string) => id === 'hub' ? 'AI Agent Hub' : providers.find(p => p.id === id)?.label || id
 
 function Brand({collapsed = false}: {collapsed?: boolean}) {
   return <div className="brand"><img className="brand-symbol" src={brandMark} alt={collapsed?'PySufler':''}/>{!collapsed&&<div><strong><span className="brand-word">Py<span>Sufler</span></span><span className="version">2.0</span></strong><small>Персональный помощник</small></div>}</div>
 }
 function Connection({state}: {state: State}) {
-  const labels = {unknown:'Не проверено',busy:'Подключение…',online:'Подключено',offline:'Нет подключения'}
-  return <span className={`connection ${state.connection.state}`}><i/>{labels[state.connection.state]}</span>
+  const label = availabilityLabels[state.connection.state]
+  return <span className={`connection ${state.connection.state}`} aria-live="polite" aria-atomic="true" title={label}><i/>{label}</span>
 }
 function Meter({value}: {value: number}) { return <span className="meter" aria-label={`Уровень ${Math.round(value * 100)}%`}>{Array.from({length:12},(_,i) => <i key={i} className={value * 12 > i ? 'lit' : ''}/>)}</span> }
 
@@ -102,6 +106,18 @@ function Profiles({state,send}: {state:State;send:Send}) {
   const original=state.profiles.find(p=>p.id===draft?.id)
   const gateway=state.profiles.find(p=>p.gateway)
   const prevSetup=useRef(state.gatewaySetup?.revision)
+  const pendingNew = useRef<string[] | null>(null)
+  useEffect(()=>{
+    if (draft) document.querySelector('.profile-detail')?.scrollIntoView?.({block:'start'})
+  },[draft?.id])
+  useEffect(()=>{
+    if (!pendingNew.current) return
+    const added = state.profiles.find(p => !pendingNew.current!.includes(p.id))
+    if (added) {
+      pendingNew.current = null
+      setDraft(clone(added))
+    }
+  },[state.profiles])
   useEffect(()=>{
     if (state.gatewaySetup?.revision && prevSetup.current!==state.gatewaySetup.revision){
       prevSetup.current=state.gatewaySetup.revision
@@ -117,21 +133,66 @@ function Profiles({state,send}: {state:State;send:Send}) {
     const value:Profile={id:'',name:'Новый профиль',scope:'personal',provider:'openai',hasKey:false,models:[],checks:{},settings:{llm_api_type:'openai',llm_url:'http://127.0.0.1:8000/v1',llm_model:'',temperature:0.2,max_tokens:500,llm_timeout:90,connect_timeout:10,stream_answers:true}}
     edit(value)
   }
+  const viaHub = !!draft && throughHub(draft)
+  const locked = !!(draft?.gateway || original?.hasKey)
+  const sameSource = original && draft && original.scope === draft.scope &&
+    original.settings.llm_url === draft.settings.llm_url && original.settings.llm_api_type === draft.settings.llm_api_type &&
+    (original.settings.auth_method || 'bearer') === (draft.settings.auth_method || 'bearer')
+  const listing = sameSource ? original : undefined
+  const unsupported = !!draft && blockedModel(listing, draft.settings.llm_model)
+  const save = async () => {
+    if (!draft) return
+    if (!draft.id) pendingNew.current = state.profiles.map(p => p.id)
+    const ok = await send('profile:save', {id:draft.id||undefined, name:draft.name.trim(), scope:draft.scope,
+      settings:{...draft.settings, llm_model:draft.settings.llm_model.trim(), llm_url:draft.settings.llm_url.trim()}})
+    if (!ok) pendingNew.current = null
+    if (ok && draft.id) setDraft(null)
+  }
   return <div className="profiles-layout"><section className="profile-list"><header><h2>Подключения <span className="count">{state.profiles.length}</span></h2><IconButton label="Создать профиль" onClick={create}><Plus size={18}/></IconButton></header><div className="search"><Search size={16}/><input aria-label="Поиск профилей" placeholder="Найти профиль" value={query} onChange={e=>setQuery(e.target.value)}/></div>
-    <div className="profile-cards">{state.profiles.filter(p=>`${p.name} ${p.provider}`.toLowerCase().includes(query.toLowerCase())).map(p=><button key={p.id} className={`profile-card ${draft?.id===p.id?'selected':''}`} onClick={()=>edit(p)}><span className="profile-card-top"><span className="provider-symbol"><Layers3 size={19}/></span>{p.id===state.activeProfile&&<span className="badge active-badge">Активный</span>}</span><strong title={p.name}>{p.name}</strong><span>{providerName(p.provider)} · {{online:'Подключено',offline:'Недоступно',busy:'Проверяется',unknown:'Не проверено'}[p.availability||'unknown']}</span><small title={p.settings.llm_model}>{p.settings.llm_model||'Модель не выбрана'}</small><span className="profile-foot"><span className={`dot ${p.checks.generation==='PASS'?'online':''}`}/>{p.scope==='work'?'Рабочий':'Личный'}<span className="spacer"/>{p.hasKey&&<ShieldCheck size={14}/>}</span></button>)}</div>
+    <div className="profile-cards">{state.profiles.filter(p =>
+      [p.name, p.provider, providerName(p.provider), p.settings.llm_model, throughHub(p) ? 'Hub' : 'напрямую']
+        .join(' ').toLowerCase().includes(query.toLowerCase())).map(p =>
+      <ProfileCard key={p.id} profile={p} provider={p.gateway ? 'ПочтаТех AI' : providerName(p.provider)}
+        selected={draft?.id === p.id} active={p.id === state.activeProfile} onClick={() => edit(p)}/>)}</div>
     {!gateway&&<Button disabled={dirty} onClick={()=>void send('gateway:setup')}><ShieldCheck size={16}/>Подключить ПочтаТех AI</Button>}
     <Button variant="ghost" onClick={create}><Plus size={16}/>Добавить подключение</Button></section>
     <div className="profile-detail">{draft?<><div className="editor-heading"><div><span className="eyebrow">ПОДКЛЮЧЕНИЕ</span><h2>{draft.id?draft.name:'Новый AI-профиль'}</h2></div>{dirty&&<span className="badge dirty">Не сохранено</span>}</div>
-      <div className="form-grid"><Field label="Название"><input value={draft.name} maxLength={80} onChange={e=>patch({name:e.target.value})}/></Field><Field label="Область"><Combo label="Область профиля" disabled={draft.gateway} value={draft.scope} options={[{id:'personal',label:'Личный'},{id:'work',label:'Рабочий'}]} onChange={scope=>patch({scope:scope as Profile['scope']})}/></Field>
-      <Field label="Провайдер"><Combo label="Тип провайдера" disabled={draft.gateway} value={draft.settings.llm_api_type} options={providers} onChange={type=>settings({llm_api_type:type})}/></Field><Field label="Базовый URL" hint="Без API-ключа. Поддерживается полный chat endpoint."><input readOnly={draft.gateway} placeholder="http://127.0.0.1:8000/v1" value={draft.settings.llm_url} onChange={e=>settings({llm_url:e.target.value})}/></Field></div>
-      {draft.gateway&&<p className="hint">Прямое подключение · {draft.settings.llm_api_type==='corporate'?'LiteLLM':'OpenAI-compatible'} · {draft.settings.auth_method==='bearer'?'Bearer':draft.settings.auth_method==='litellm'?'X-LiteLLM-API-Key':draft.settings.auth_method}. Адрес, формат API и авторизация меняются в защищённом окне.</p>}
+      <div className="form-grid"><Field label="Название"><input value={draft.name} maxLength={80} onChange={e=>patch({name:e.target.value})}/></Field><Field label="Область"><Combo label="Область профиля" disabled={locked} value={draft.scope} options={[{id:'personal',label:'Личный'},{id:'work',label:'Рабочий'}]} onChange={scope=>patch({scope:scope as Profile['scope']})}/></Field>
+      <Field label="Подключение"><Combo label="Способ подключения" disabled={locked} value={viaHub?'hub':'direct'}
+        options={accessTypes} onChange={route=>{
+          if ((route === 'hub') === viaHub) return
+          patch({route:route as Profile['route']})
+          settings({llm_api_type:route==='hub'?'hub':'openai', llm_url:'', auth_method:'bearer', llm_model:'', openwebui_chat_id:''})
+        }}/></Field>
+      {viaHub ? <Field label="Провайдер"><input value="AI Agent Hub · v1" readOnly/></Field>
+        : <Field label="Провайдер"><Combo label="Тип провайдера" disabled={locked} value={draft.settings.llm_api_type}
+          options={draft.gateway ? [{id:'corporate', label:'ПочтаТех AI · LiteLLM'}, {id:'openai', label:'ПочтаТех AI · OpenAI'}] : providers}
+          onChange={type=>{if(type!==draft.settings.llm_api_type)settings({llm_api_type:type, llm_url:'', llm_model:'', openwebui_chat_id:''})}}/></Field>}
+      <Field label={viaHub?'Адрес Hub':'Базовый URL'} hint={viaHub?'Локальный HTTP или защищённый HTTPS.':'Адрес API без ключа и параметров.'}>
+        <input aria-label="Адрес AI" readOnly={locked} placeholder={viaHub?'URL AI Agent Hub':'URL провайдера'}
+          value={draft.settings.llm_url} onChange={e=>settings({llm_url:e.target.value})}/></Field>
+      <Field label="Авторизация"><Combo label="Способ авторизации" value={draft.settings.auth_method||'bearer'}
+        options={authTypes} disabled={locked||viaHub} onChange={auth_method=>settings({auth_method})}/></Field>
+      </div>
+      {draft.gateway ? <p className="hint profile-help">Адрес, формат API и авторизация меняются в защищённом окне.</p>
+        : locked && <p className="hint profile-help">Ключ привязан к адресу. Для смены провайдера или адреса удалите ключ и задайте его заново.</p>}
       <div className="secret-card"><ShieldCheck size={22}/><div><strong>{(original||draft).hasKey?'Ключ защищён Windows DPAPI':'API-ключ не задан'}</strong><p>Ключ вводится в отдельном окне и доступен только вашей учётной записи Windows.</p></div><Button disabled={!draft.id||dirty} title={!draft.id?'Сначала сохраните профиль':undefined} onClick={()=>void (draft.gateway?send('gateway:setup'):send('secret:edit',{id:draft.id}))}>{draft.gateway?'Настроить шлюз':(original||draft).hasKey?'Изменить':'Задать ключ'}</Button>{(original||draft).hasKey&&<IconButton label="Удалить ключ" onClick={()=>setConfirm({title:'Удалить ключ этого профиля?',action:()=>{void send('secret:remove',{id:draft.id});setConfirm(null)}})}><Trash2 size={16}/></IconButton>}</div>
-      <Section title="Модель" description="Любая модель, доступная выбранному API." action={<Button disabled={!draft.id||dirty} title={dirty?'Сохраните профиль перед запросом моделей':undefined} onClick={()=>void send('models:refresh',{id:draft.id})}><RefreshCw size={15}/>Обновить</Button>}><Field label="Выбрать из списка"><Combo label="Список моделей" searchable value={draft.settings.llm_model} options={[...new Set([draft.settings.llm_model,...(original?.models||[])])].filter(Boolean).map(m=>({id:m,label:m}))} onChange={model=>settings({llm_model:model})}/></Field><Field label="Или указать model ID вручную"><input placeholder="Точный идентификатор модели" value={draft.settings.llm_model} onChange={e=>settings({llm_model:e.target.value})}/></Field></Section>
+      <Section title="Модель" description={viaHub?'Модель назначается в Hub.':'Один ключ профиля для всех доступных моделей.'}
+        action={<Button disabled={!draft.id||dirty||original?.availability==='busy'} title={dirty?'Сохраните профиль перед запросом моделей':undefined}
+          onClick={()=>void send('models:refresh',{id:draft.id})}><RefreshCw size={15}/>Обновить</Button>}>
+        <div className="form-grid">
+          <Field label="Выбрать из списка"><Combo label="Список моделей" searchable value={draft.settings.llm_model}
+            options={chatOptions(listing)} onChange={model=>settings({llm_model:model})}/></Field>
+          <Field label="Или указать model ID вручную"><input aria-label="ID модели" placeholder="Точный идентификатор модели"
+            value={draft.settings.llm_model} onChange={e=>settings({llm_model:e.target.value})}/></Field>
+        </div>
+        <ModelCatalog profile={listing} selected={draft.settings.llm_model} select={model=>settings({llm_model:model})}/>
+      </Section>
       <Section title="Параметры ответа"><div className="form-grid three"><Field label="Температура"><input type="number" min={0} max={2} step={0.1} value={draft.settings.temperature} onChange={e=>settings({temperature:Number(e.target.value)})}/></Field><Field label="Лимит токенов"><input type="number" min={1} max={32768} value={draft.settings.max_tokens} onChange={e=>settings({max_tokens:Number(e.target.value)})}/></Field><Field label="Ожидание данных, сек"><input type="number" min={5} max={1200} value={draft.settings.llm_timeout} onChange={e=>settings({llm_timeout:Number(e.target.value)})}/></Field></div><div className="setting-row"><div><strong>Потоковый ответ</strong><p>Показывать текст по мере генерации</p></div><Toggle label="Потоковая генерация" checked={draft.settings.stream_answers} onChange={v=>settings({stream_answers:v})}/></div>
       <div className="setting-row"><div><strong>Ответ для устной речи</strong><p>Короткие фразы без сложной разметки. Озвучивание включается отдельно.</p></div><Toggle label="Ответ для устной речи" checked={!!draft.settings.spoken_answers} onChange={spoken_answers=>settings({spoken_answers})}/></div>
       <button className="advanced-toggle" onClick={()=>setAdvanced(!advanced)}><SlidersHorizontal size={15}/>Расширенные настройки<ChevronRight size={15} className={advanced?'rotated':''}/></button>{advanced&&<div className="advanced"><Field label="Подключение, сек"><input type="number" min={1} max={120} value={draft.settings.connect_timeout} onChange={e=>settings({connect_timeout:Number(e.target.value)})}/></Field>{draft.settings.llm_api_type==='openwebui'&&<Field label="ID существующего чата (необязательно)"><input value={draft.settings.openwebui_chat_id||''} onChange={e=>settings({openwebui_chat_id:e.target.value})}/></Field>}{draft.settings.llm_api_type==='ollama'&&<div className="setting-row"><div><strong>Рассуждения модели</strong><p>Могут увеличить задержку и расход токенов</p></div><Toggle label="Рассуждения Ollama" checked={!!draft.settings.ollama_think} onChange={v=>settings({ollama_think:v})}/></div>}</div>}</Section>
-      {draft.id&&<Section title="Проверка возможностей" action={<Button disabled={dirty} onClick={()=>void send('connection:check',{id:draft.id})}><Activity size={15}/>Проверить API</Button>}><div className="profile-probes"><Button disabled={dirty} onClick={()=>void send('connection:probe',{id:draft.id})}>Доступность</Button><span>{{online:'Подключено',offline:'Недоступно',busy:'Проверяется',unknown:'Не проверено'}[original?.availability||'unknown']}</span></div><Checks checks={original?.checks||{}}/></Section>}
-      <div className="editor-footer">{draft.id&&<><IconButton label="Копировать профиль" onClick={()=>void send('profile:duplicate',{id:draft.id})}><Copy size={17}/></IconButton><IconButton label="Удалить профиль" disabled={state.profiles.length<2} onClick={()=>setConfirm({title:'Удалить профиль и его защищённый ключ?',action:()=>{void send('profile:delete',{id:draft.id});setDraft(null);setConfirm(null)}})}><Trash2 size={17}/></IconButton></>}<span className="spacer"/>{draft.id!==state.activeProfile&&draft.id&&<Button disabled={dirty||state.audio.recording||!draft.settings.llm_model.trim()} onClick={()=>void send('profile:activate',{id:draft.id})}><Check size={15}/>Использовать</Button>}<Button onClick={()=>setDraft(null)}>Отмена</Button><Button variant="primary" disabled={!dirty||!draft.name.trim()||!draft.settings.llm_url||!draft.settings.llm_model} onClick={async()=>{if(await send('profile:save',{id:draft.id||undefined,name:draft.name,scope:draft.scope,settings:draft.settings}))setDraft(null)}}>Сохранить профиль</Button></div>
+      {draft.id&&<Section title="Проверка возможностей" action={<Button disabled={dirty||unsupported||!draft.settings.llm_model.trim()||original?.availability==='busy'} onClick={()=>void send('connection:check',{id:draft.id})}><Activity size={15}/>Проверить API</Button>}><div className="profile-probes"><Button disabled={dirty} onClick={()=>void send('connection:probe',{id:draft.id})}>Доступность</Button><span>{availabilityLabels[original?.availability||'unknown']}</span></div><Checks checks={original?.checks||{}}/></Section>}
+      <div className="editor-footer">{draft.id&&<><IconButton label="Копировать профиль" onClick={()=>void send('profile:duplicate',{id:draft.id})}><Copy size={17}/></IconButton><IconButton label="Удалить профиль" disabled={state.profiles.length<2} onClick={()=>setConfirm({title:'Удалить профиль и его защищённый ключ?',action:()=>{void send('profile:delete',{id:draft.id});setDraft(null);setConfirm(null)}})}><Trash2 size={17}/></IconButton></>}<span className="spacer"/>{draft.id!==state.activeProfile&&draft.id&&<Button disabled={dirty||unsupported||state.audio.recording||!draft.settings.llm_model.trim()} onClick={()=>void send('profile:activate',{id:draft.id})}><Check size={15}/>Использовать</Button>}<Button onClick={()=>setDraft(null)}>Отмена</Button><Button variant="primary" disabled={!dirty||unsupported||!draft.name.trim()||!draft.settings.llm_url.trim()||(draft.id===state.activeProfile&&!draft.settings.llm_model.trim())} onClick={()=>void save()}>Сохранить профиль</Button></div>
     </>:<div className="detail-empty"><Layers3 size={36}/><h2>AI-профили</h2><p>Выберите профиль слева или создайте новый.<br/>Параметры и ключи хранятся независимо.</p><Button variant="primary" onClick={create}><Plus size={16}/>Создать профиль</Button></div>}</div>{confirm&&<Confirm title={confirm.title} onCancel={()=>setConfirm(null)} onConfirm={confirm.action}>Действие затронет только выбранное подключение.</Confirm>}</div>
 }
 
@@ -166,7 +227,7 @@ function Settings({state,draft,setDraft,dirty,save,send}:ConfigPageProps&{send:S
 
 function Diagnostics({state,send}: {state:State;send:Send}) {
   const active=state.profiles.find(p=>p.id===state.activeProfile)!
-  return <div className="settings-content"><Section title="Проверка STT"><ServiceStatus state={state} send={send} check/><p className="hint">Отправляется встроенный синтетический фрагмент, без записи микрофона.</p></Section><Section title="Проверка AI-подключения" description="Короткие синтетические запросы. Содержимое встречи не используется." action={<Button variant="primary" disabled={state.connection.state==='busy'} onClick={()=>void send('connection:probe')}><RefreshCw size={16} className={state.connection.state==='busy'?'spin':''}/>Доступность</Button>}><div className="diagnostic-profile"><span className="provider-symbol"><Layers3 size={24}/></span><div><h3>{active.name}</h3><p>{providerName(active.provider)}</p></div><span className="model-pill" title={active.settings.llm_model}>{active.settings.llm_model}</span></div><Button onClick={()=>void send('connection:check')}>Проверить генерацию, streaming и tools</Button><Checks checks={active.checks}/></Section>
+  return <div className="settings-content"><Section title="Проверка STT"><ServiceStatus state={state} send={send} check/><p className="hint">Отправляется встроенный синтетический фрагмент, без записи микрофона.</p></Section><Section title="Проверка AI-подключения" description="«Доступность» запрашивает каталог. Проверка генерации отправляет синтетические вопросы." action={<Button variant="primary" disabled={state.connection.state==='busy'} onClick={()=>void send('connection:probe')}><RefreshCw size={16} className={state.connection.state==='busy'?'spin':''}/>Доступность</Button>}><div className="diagnostic-profile"><span className="provider-symbol"><Layers3 size={24}/></span><div><h3>{active.name}</h3><p>{throughHub(active)?'AI Agent Hub v1':`Напрямую · ${providerName(active.provider)}`} <Connection state={state}/></p></div><span className="model-pill" title={active.settings.llm_model}>{active.settings.llm_model}</span></div><Button onClick={()=>void send('connection:check')}>Проверить генерацию, streaming и tools</Button><Checks checks={active.checks}/></Section>
     <Section title="Состояние сессии"><div className="diagnostic-grid"><div><Mic size={20}/><span>Микрофон</span><strong>{state.audio.micOpen?'Поток открыт':'Выключен'}</strong><Meter value={state.audio.micLevel}/></div><div><Monitor size={20}/><span>Системный звук</span><strong>{state.audio.sysOpen?'WASAPI открыт':'Выключен'}</strong><Meter value={state.audio.sysLevel}/></div><div><Activity size={20}/><span>Генерация</span><strong>{state.generating?'AI отвечает':'Нет запроса'}</strong></div></div></Section><div className="notice"><ShieldCheck size={18}/><span>Tool calling проверяется без исполнения функций. Доступность модели не означает поддержку streaming или tools.</span></div></div>
 }
 
@@ -190,7 +251,7 @@ export function Workspace({state,send}: {state:State;send:Send}) {
   return <><div className={`app-shell ${state.ui.collapsed?'collapsed':''} ${compact?'compact':''}`}>
     {!compact&&<aside className="sidebar"><Brand collapsed={state.ui.collapsed}/><div className="workspace-label">{active.scope==='work'?'РАБОЧЕЕ ПРОСТРАНСТВО':'ЛИЧНОЕ ПРОСТРАНСТВО'}</div><nav aria-label="Основная навигация">{pages.map(item=><button key={item.id} title={item.title} aria-label={item.title} className={page===item.id?'active':''} onClick={()=>setPage(item.id)}><item.icon size={19}/><span>{item.title}</span>{dirty&&['settings','audio'].includes(item.id)&&<i className="dirty-dot"/>}</button>)}</nav><div className="sidebar-bottom"><div className="local-label"><ShieldCheck size={15}/><span>Локальный интерфейс</span></div><button className="collapse-button" title={state.ui.collapsed?'Развернуть навигацию':'Свернуть навигацию'} onClick={()=>void send('ui:update',{collapsed:!state.ui.collapsed})} aria-label={state.ui.collapsed?'Развернуть навигацию':'Свернуть навигацию'}>{state.ui.collapsed?<PanelLeftOpen size={18}/>:<PanelLeftClose size={18}/>}<span>Свернуть панель</span></button></div></aside>}
     <main className="main-area"><header className="page-header"><div>{compact?<Brand collapsed/>:<><h1>{current.title}</h1><p>{current.subtitle}</p></>}</div><div className="header-actions"><IconButton label="О программе" onClick={()=>setAboutOpen(true)}><Info size={18}/></IconButton><IconButton label={compact?'Развернуть рабочее окно':'Компактный суфлёр'} onClick={()=>void send('window:mode')}><Expand size={18}/></IconButton><IconButton label="Поверх других окон" onClick={()=>void send('ui:update',{topmost:!state.ui.topmost})}><Pin size={17} className={state.ui.topmost?'accent-text':''}/></IconButton><IconButton label="Переключить тему" onClick={()=>void send('ui:update',{theme:state.ui.theme==='light'?'dark':'light'})}>{state.ui.theme==='light'?<Moon size={18}/>:<Sun size={18}/>}</IconButton></div></header>
-      {(page==='assistant'||compact)&&<div className="connection-bar"><Combo label="Активный AI-профиль" value={state.activeProfile} disabled={state.audio.recording} options={state.profiles.map(p=>({id:p.id,label:p.name,description:`${providerName(p.provider)} · ${p.scope==='work'?'рабочий':'личный'}`}))} onChange={id=>void send('profile:activate',{id})}/><Combo label="Активная модель" searchable value={active.settings.llm_model} disabled={state.audio.recording} options={[...new Set([active.settings.llm_model,...active.models])].filter(Boolean).map(m=>({id:m,label:m}))} onChange={model=>void send('model:select',{model})}/><Connection state={state}/><IconButton label="Проверить подключение" onClick={()=>void send('connection:probe')} disabled={state.connection.state==='busy'}><RefreshCw size={16} className={state.connection.state==='busy'?'spin':''}/></IconButton></div>}
+      {(page==='assistant'||compact)&&<div className="connection-bar"><Combo label="Активный AI-профиль" value={state.activeProfile} disabled={state.audio.recording} options={state.profiles.filter(p=>p.id===state.activeProfile||(p.settings.llm_model.trim()&&!blockedModel(p,p.settings.llm_model))).map(p=>({id:p.id,label:p.name,description:`${throughHub(p)?'AI Agent Hub':providerName(p.provider)} · ${p.scope==='work'?'рабочий':'личный'} · ${availabilityLabels[p.availability||'unknown']}`}))} onChange={id=>void send('profile:activate',{id})}/><Combo label="Активная модель" searchable value={active.settings.llm_model} disabled={state.audio.recording} options={chatOptions(active)} onChange={model=>void send('model:select',{model})}/><Connection state={state}/><IconButton label="Проверить подключение" onClick={()=>void send('connection:probe')} disabled={state.connection.state==='busy'}><RefreshCw size={16} className={state.connection.state==='busy'?'spin':''}/></IconButton></div>}
       {state.error&&<div className="error-banner" role="alert"><XCircle size={18}/><span>{state.error.message}</span>{state.error.retry&&<Button onClick={()=>void send('error:retry')}>Повторить</Button>}<IconButton label="Скрыть ошибку" onClick={()=>void send('error:dismiss')}><X size={16}/></IconButton></div>}
       <div className={`page-content ${page==='assistant'||compact?'is-assistant':''}`} onFocusCapture={e=>{if((e.target as HTMLElement).tagName==='TEXTAREA')editing.current=true}} onBlurCapture={e=>{if((e.target as HTMLElement).tagName==='TEXTAREA')editing.current=false}}>
         {(page==='assistant'||compact)?<Assistant state={state} send={send} question={question} setQuestion={setQuestion}/>:page==='profiles'?<Profiles state={state} send={send}/>:page==='audio'?<Audio state={state} draft={draft} setDraft={setDraft} dirty={dirty} save={()=>void save()} send={send}/>:page==='settings'?<Settings state={state} draft={draft} setDraft={setDraft} dirty={dirty} save={()=>void save()} send={send}/>:page==='voice'&&state.speech?<Voice key={state.activeProfile} speech={state.speech} send={send} inputs={state.devices.inputs} mic={state.config.input_device} meeting={state.audio.recording}/>:page==='mcp'?<Integrations key={state.activeProfile} state={state} send={send}/>:page==='history'?<HistoryPanel state={state} send={send} onOpen={()=>setPage('assistant')}/>:<Diagnostics state={state} send={send}/>}

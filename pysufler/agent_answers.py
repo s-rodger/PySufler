@@ -24,8 +24,13 @@ class AgentAnswerService(AnswerService):
                 token.check()
                 notify("stage", {"message": "Формирую ответ"})
                 yield GenerationEvent("text", MCP_UNCERTAINTY)
-                yield GenerationEvent("completed")
+                yield GenerationEvent("completed", from_provider=False)
                 return
+            if settings.get("_hub_tools_unavailable"):
+                message = "Инструменты AI Agent Hub недоступны. Ответ без проверки по этим источникам."
+                notify("stage", {"message": message})
+                yield GenerationEvent("text", message + "\n\n")
+                question += "\n\nНе утверждай, что проверил недоступные источники. Отметь, какие сведения требуют уточнения."
             if tools:
                 provider = self.registry.create(settings)
                 runtime_settings = {**settings, "_agent_tools_verified": verified}

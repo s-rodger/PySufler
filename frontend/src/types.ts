@@ -1,9 +1,13 @@
+export type Availability = 'unknown' | 'busy' | 'online' | 'offline' | 'auth' | 'reachable'
+export type ModelKind = 'chat' | 'unknown' | 'embedding' | 'rerank' | 'speech' | 'image' | 'other'
+export interface ModelEntry { id: string; kind: ModelKind; stream?: boolean }
 export interface Profile {
   id: string; name: string; scope: 'personal' | 'work'; provider: string; hasKey: boolean
   settings: { llm_api_type: string; llm_url: string; llm_model: string; temperature: number; max_tokens: number;
     llm_timeout: number; connect_timeout: number; stream_answers: boolean; auth_method?: string; spoken_answers?: boolean; ollama_think?: boolean; openwebui_chat_id?: string }
   checks: Record<string, string>; models: string[]; gateway?:boolean
-  availability?: 'online' | 'offline' | 'busy' | 'unknown'
+  availability?: Availability; route?: 'direct' | 'hub'
+  catalog?: ModelEntry[]; catalogKnown?: boolean; legacyCatalog?: boolean; modelError?: number | 'generation' | null
 }
 export interface Config {
   whisper_url: string; language: string; input_device: number | null; system_audio_device: number | null
@@ -42,7 +46,7 @@ export interface State {
   question: string; transcript: string; answer: string; questionEdited: boolean; status: string
   error: { message: string; retry: boolean } | null
   profiles: Profile[]; activeProfile: string; config: Config
-  connection: { state: 'unknown' | 'busy' | 'online' | 'offline'; checks: Record<string, string> }
+  connection: { state: Availability; checks: Record<string, string> }
   generating: boolean
   stt?: {state:string;message:string;seconds:number|null}
   ai?: {state:string;message:string;seconds:number|null}

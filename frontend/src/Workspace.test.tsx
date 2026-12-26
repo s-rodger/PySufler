@@ -11,6 +11,71 @@ const fixture = ():State => ({
   connection:{state:'unknown',checks:{}},generating:false,audio:{recording:false,seconds:0,micOpen:false,sysOpen:false,micLevel:0,sysLevel:0},devices:{inputs:[],loopbacks:[]},history:[],ui:{theme:'dark',collapsed:false,mode:'full',topmost:false,split:43},
 })
 describe('Desktop workspace',()=>{
+  it('keeps chat selection separate from specialized models and errors',()=>{
+    const state=fixture(), send=vi.fn().mockResolvedValue(true)
+    state.profiles[0]={...state.profiles[0], route:'direct', availability:'online', modelError:500,
+      models:['any-model','chat-b'],catalogKnown:true,catalog:[
+        {id:'any-model',kind:'unknown'},{id:'chat-b',kind:'chat'},
+        {id:'vector',kind:'embedding'},{id:'rank',kind:'rerank'}]}
+    state.connection.state='online'
+    render(<Workspace state={state} send={send}/>)
+    fireEvent.click(screen.getByRole('button',{name:'Активная модель'}))
+    expect(screen.queryByRole('option',{name:'vector'})).toBeNull()
+    fireEvent.click(screen.getByRole('option',{name:'chat-b'}))
+    expect(send).toHaveBeenLastCalledWith('model:select',{model:'chat-b'})
+    fireEvent.click(screen.getByRole('button',{name:'AI-профили и модели'}))
+    const card=screen.getByRole('button',{name:/Test profile/})
+    expect(card.textContent).toContain('Напрямую')
+    expect(card.textContent).toContain('Подключено')
+    expect(card.textContent).toContain('HTTP 500')
+    fireEvent.click(card)
+    fireEvent.click(screen.getByText('Модели профиля'))
+    expect(screen.getByText('Эмбеддинги')).toBeTruthy()
+    expect(screen.getByText('Ранжирование')).toBeTruthy()
+    expect(screen.getByText('vector').closest('button')).toBeNull()
+    fireEvent.change(screen.getByLabelText('ID модели'),{target:{value:'rank'}})
+    expect(screen.getByRole('alert').textContent).toContain('не поддерживает чат')
+    expect(screen.getByRole('button',{name:'Сохранить профиль'})).toHaveProperty('disabled',true)
+    fireEvent.click(screen.getByRole('button',{name:'chat-b'}))
+    expect(screen.getByLabelText('ID модели')).toHaveProperty('value','chat-b')
+    expect(screen.getByRole('button',{name:'Сохранить профиль'})).toHaveProperty('disabled',false)
+  })
+  it('saves an empty direct profile before protected key entry or listing models',async()=>{
+    const state=fixture(), send=vi.fn().mockResolvedValue(true)
+    const {rerender}=render(<Workspace state={state} send={send}/>)
+    fireEvent.click(screen.getByRole('button',{name:'AI-профили и модели'}))
+    fireEvent.click(screen.getByRole('button',{name:'Добавить подключение'}))
+    expect(screen.getByRole('button',{name:'Способ подключения'}).textContent).toContain('Напрямую')
+    fireEvent.click(screen.getByRole('button',{name:'Способ авторизации'}))
+    fireEvent.click(screen.getByRole('option',{name:'X-API-Key'}))
+    fireEvent.click(screen.getByRole('button',{name:'Сохранить профиль'}))
+    const [action,draft]=send.mock.calls.at(-1)!
+    expect(action).toBe('profile:save')
+    expect(draft.settings).toMatchObject({auth_method:'x-api-key',llm_model:'',llm_api_type:'openai'})
+    const p={...state.profiles[0],...draft,id:'fresh',hasKey:false}
+    rerender(<Workspace state={{...state,profiles:[...state.profiles,p]}} send={send}/>)
+    await waitFor(()=>expect(screen.getByRole('button',{name:'Задать ключ'})).toHaveProperty('disabled',false))
+    fireEvent.click(screen.getByRole('button',{name:'Задать ключ'}))
+    expect(send).toHaveBeenLastCalledWith('secret:edit',{id:'fresh'})
+    expect(document.querySelector('input[type=password]')).toBeNull()
+  })
+  it('makes Hub an explicit choice and resets the previous destination',()=>{
+    const state=fixture(), send=vi.fn().mockResolvedValue(true)
+    const {rerender}=render(<Workspace state={state} send={send}/>)
+    fireEvent.click(screen.getByRole('button',{name:'AI-профили и модели'}))
+    fireEvent.click(screen.getByRole('button',{name:/Test profile/}))
+    expect(screen.getByRole('button',{name:'Способ подключения'})).toHaveProperty('disabled',true)
+    expect(screen.getByLabelText('Адрес AI')).toHaveProperty('readOnly',true)
+    state.profiles[0]={...state.profiles[0],hasKey:false,availability:'auth'}
+    rerender(<Workspace state={{...state,profiles:[...state.profiles]}} send={send}/>)
+    expect(screen.getByRole('button',{name:/Test profile/}).textContent).toContain('Доступ отклонён')
+    fireEvent.click(screen.getByRole('button',{name:'Способ подключения'}))
+    fireEvent.click(screen.getByRole('option',{name:'AI Agent Hub v1'}))
+    expect(screen.getByLabelText('Адрес AI')).toHaveProperty('value','')
+    expect(screen.getByLabelText('ID модели')).toHaveProperty('value','')
+    expect(screen.getByRole('button',{name:'Способ авторизации'})).toHaveProperty('disabled',true)
+    expect(send).not.toHaveBeenCalledWith('connection:probe')
+  })
   it('keeps only native window controls and opens compact About',()=>{
     render(<Workspace state={fixture()} send={vi.fn().mockResolvedValue(true)}/>);
     expect(screen.queryByRole('button',{name:'Свернуть окно'})).toBeNull();

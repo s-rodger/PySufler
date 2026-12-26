@@ -5,6 +5,7 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 
 from .app_info import VERSION
+from .provider_errors import ProviderError, http_error
 
 
 CHAT_PATH = "/hub/v1/pysufler/chat/completions"
@@ -18,12 +19,7 @@ def hub_headers(api_key):
     return headers
 
 
-def list_hub_models(chat_url, *, api_key, timeout=30, connect_timeout=10, transport=None):
-    """Return None for a non-Hub path, [] for no assignment, or one model row.
-
-    Pass the configured URL before provider-specific normalization. The stream
-    field is the Hub's advertised capability and requires no generation probe.
-    """
+def validate_hub(chat_url, api_key=""):
     url = chat_url.strip()
     try:
         parts = urlsplit(url)
@@ -48,6 +44,14 @@ def list_hub_models(chat_url, *, api_key, timeout=30, connect_timeout=10, transp
         raise RuntimeError("Некорректный адрес Hub")
     if any(not 33 <= ord(char) <= 126 for char in api_key):
         raise RuntimeError("Некорректный ключ Hub")
+    return parts
+
+
+def list_hub_models(chat_url, *, api_key, timeout=30, connect_timeout=10, transport=None):
+    """Return None for a non-Hub path, [] for no assignment, or one model row."""
+    parts = validate_hub(chat_url, api_key)
+    if parts is None:
+        return None
 
     catalog_url = urlunsplit((parts.scheme, parts.netloc, CATALOG_PATH, "", ""))
     headers = hub_headers(api_key)
@@ -56,9 +60,9 @@ def list_hub_models(chat_url, *, api_key, timeout=30, connect_timeout=10, transp
                           timeout=httpx.Timeout(timeout, connect=min(timeout, connect_timeout))) as client:
             response = client.get(catalog_url, headers=headers)
     except (httpx.RequestError, httpx.InvalidURL):
-        raise RuntimeError("Ошибка подключения к каталогу Hub") from None
+        raise ProviderError("Ошибка подключения к каталогу Hub", "offline") from None
     if response.status_code != 200:
-        raise RuntimeError(f"LLM HTTP {response.status_code}. Каталог Hub недоступен.")
+        raise http_error(response.status_code, catalog=True)
 
     invalid_catalog = "Hub вернул некорректный каталог моделей"
     try:

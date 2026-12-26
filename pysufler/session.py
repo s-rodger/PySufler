@@ -8,6 +8,7 @@ from meeting_helper import ConversationHistory, save_history_entry
 from .answers import AnswerService
 from .audio import AudioCapture, speech_tracks, _has_speech_signal, _subtract_spill
 from .providers import connection_identity
+from .provider_errors import ProviderError
 from .transcription import TranscriptionService, merge_transcription_chunks, merge_segment_text, _clean_live_transcription_text
 from .transcription import STTBusyError, retry_status
 from .streaming import CancellationToken, GenerationCancelled
@@ -38,6 +39,8 @@ class SessionController:
         self._preview = ""
         self._closed = False
         self.answer_serial = 0
+        self.answer_failure = None
+        self.answer_from_provider = False
         self._answer_token = None
         self._stt_tokens = set()
         self._live_token = None
@@ -355,6 +358,8 @@ class SessionController:
             if self._answer_pending == generation:
                 return False
             self._answer_pending = generation
+            self.answer_failure = None
+            self.answer_from_provider = False
             self.answer_serial += 1
             serial = self.answer_serial
             token = CancellationToken()
@@ -387,6 +392,7 @@ class SessionController:
 
     def _answer_worker(self, generation, settings, question, history, serial, token):
         started = time.monotonic()
+        from_provider = True
         try:
             if self.on_generation is None:
                 answer = self.answers.answer(settings, question, history)
@@ -402,6 +408,7 @@ class SessionController:
                         self.on_generation(generation, serial, "text", answer)
                     elif event.kind == "completed":
                         completed = True
+                        from_provider = event.from_provider
                 if not completed:
                     raise RuntimeError("Поток LLM оборвался до завершения ответа")
                 if not answer:
@@ -409,6 +416,7 @@ class SessionController:
             with self._lock:
                 if token.event.is_set() or not self.answer_is_current(generation, serial):
                     return
+                self.answer_from_provider = from_provider
                 self.history.add_exchange(question, answer)
                 settings.update(_history_question=question, _generation_seconds=round(time.monotonic()-started, 2))
                 saved = self._save(settings, "suggestions.txt", answer)
@@ -421,7 +429,11 @@ class SessionController:
         except GenerationCancelled:
             pass
         except Exception as exc:
-            if self.answer_is_current(generation, serial) and not token.event.is_set():
+            with self._lock:
+                if not self.answer_is_current(generation, serial) or token.event.is_set():
+                    return
+                if isinstance(exc, ProviderError):
+                    self.answer_failure = (exc.availability, exc.status)
                 # Only provider-generated safe errors are shown to the user.
                 text = str(exc) if isinstance(exc, RuntimeError) else "Не удалось получить ответ LLM"
                 if self.on_generation is None:

@@ -23,7 +23,9 @@ from .diagnostics import diagnostic_event
 from .profiles import PROFILE_KEYS, ProfileStore, save_global_settings
 from . import gateway
 from .gateway_dialog import GatewayDialog
-from .providers import ProviderRegistry
+from .providers import ProviderRegistry, uses_hub
+from .provider_errors import ProviderError
+from .model_catalog import CHAT_KINDS, NON_CHAT, catalog, chat_ids, profile_catalog, selected_kind
 from .session import SessionController
 from .streaming import CancellationToken, GenerationCancelled
 from .stt_profiles import SttProfileStore, STT_PROFILE_KEYS
@@ -40,6 +42,19 @@ from . import oral
 GLOBAL_KEYS = {"whisper_url", "language", "input_device", "system_audio_device", "auto_system_loopback",
                "mic_enabled", "system_audio_enabled", "live_transcription", "live_chunk_seconds",
                "save_history", "diagnostic_mode", "hotkey", "buffer_minutes", "chunk_seconds"}
+CHECK_FIELDS = ("server", "authorization", "models", "generation", "streaming", "tools")
+
+
+def connection_state(item):
+    return {"state": item.get("availability", "unknown"),
+            "checks": {key: value for key, value in item.get("checks", {}).items() if key in CHECK_FIELDS}}
+
+
+def require_chat(item, name):
+    if not name.strip():
+        raise RuntimeError("Выберите модель и сохраните профиль перед использованием.")
+    if selected_kind(item, name) not in CHAT_KINDS:
+        raise RuntimeError(NON_CHAT)
 
 
 def public_url(value):
@@ -93,6 +108,7 @@ class WebBackend(QObject):
         self._apply_stt(self.settings)
         for item in self.profiles.document["profiles"]:
             item.pop("availability", None)  # reachability must be checked again after restart
+            item.pop("model_error", None)
         self.settings.setdefault("mic_enabled", not self.settings["system_audio_enabled"] or
                                  self.settings.get("mix_mic_and_system_audio", True))
         self.history = history or HistoryStore()
@@ -159,13 +175,17 @@ class WebBackend(QObject):
         result = []
         for meta in self.profiles.list_profiles():
             item = self.profiles.record(meta["id"])
+            entries = profile_catalog(item)
             result.append({**meta, "settings": {key: copy.deepcopy(value) for key, value in item["settings"].items()
                                                if key in PROFILE_KEYS},
                            "hasKey": bool(item.get("api_key_dpapi")),
                            "gateway": item.get("template") == gateway.TEMPLATE,
-                           "checks": {key: value for key, value in item.get("checks", {}).items()
-                                      if key in ("server", "authorization", "models", "generation", "streaming", "tools")},
-                           "models": item.get("model_ids", [])})
+                           "route": "hub" if uses_hub(item["settings"]) else "direct",
+                           "checks": connection_state(item)["checks"],
+                           "modelError": item.get("model_error"), "catalog": entries,
+                           "legacyCatalog": "model_ids" in item and "model_catalog" not in item,
+                           "catalogKnown": "model_catalog" in item or "model_ids" in item,
+                           "models": chat_ids(entries)})
             result[-1]["availability"] = item.get("availability", "unknown")
             if getattr(self, "_job_profile", None) == meta["id"] and self._job_token and not self._job_token.event.is_set() and getattr(self,"_checking",False):
                 result[-1]["availability"] = "busy"
@@ -354,6 +374,14 @@ class WebBackend(QObject):
     def _request_answer(self, question, *, automatic=False):
         if self.session.is_generating:
             return
+        try:
+            require_chat(self.profiles.record(self.profiles.active_id), self.settings["llm_model"])
+        except RuntimeError as exc:
+            if not automatic:
+                raise
+            self._meeting_user_edit = True
+            self._error(str(exc))
+            return
         self.agent.prepare()
         self._meeting_running = self._meeting_selected
         if self._meeting_running:
@@ -399,14 +427,22 @@ class WebBackend(QObject):
             self._pending_answer = (generation, serial, text)
             return
         self._pending_answer = None
+        record = self.profiles.record(self.profiles.active_id)
         if kind == "started":
             self._ai_started = time.monotonic()
             self.state.update(answer="", status="Готовлю ответ", error=None)
         elif kind == "completed":
             self._end_meeting_answer("answered", text)
             self.state.update(answer=text, status="Ответ готов")
-            self.state["connection"]["state"] = "online"
-            self.profiles.record(self.profiles.active_id)["availability"]="online"
+            if self.session.answer_from_provider:
+                record["availability"] = "online"
+                record.pop("model_error", None)
+                for entry in record.get("model_catalog", []):
+                    if entry["id"] == self.settings["llm_model"] and entry["kind"] == "unknown":
+                        entry["kind"] = "chat"
+                checks = record.setdefault("checks", {})
+                checks.update(generation="PASS", server="PASS", authorization="PASS")
+                self.state["connection"] = connection_state(record)
             if self.speech_profiles.profiles[self.speech_profiles.active].auto:
                 try:
                     self._speak(text, answer=True)
@@ -415,12 +451,19 @@ class WebBackend(QObject):
         elif kind == "cancelled":
             self._end_meeting_answer("cancelled")
             self.state["status"] = "Генерация остановлена. Частичный ответ не сохранён."
-            self.state["connection"]["state"] = "unknown"
+            self.state["connection"] = connection_state(record)
         else:
             self._end_meeting_answer("error")
             if self.meeting.mode != "manual":
                 self._meeting_user_edit = True
-            self.state["connection"]["state"] = "offline"
+            failure = self.session.answer_failure
+            if failure:
+                availability, code = failure
+                self._set_availability(record, availability)
+                if availability == "reachable":
+                    record["model_error"] = code or "generation"
+                    record.setdefault("checks", {})["generation"] = "FAIL"
+                self.state["connection"] = connection_state(record)
             self._error(text)
         self.state["ai"] = {"state":"generating" if kind == "started" else kind,
                             "message":{"started":"Генерация","completed":"Ответ готов","cancelled":"Остановлено"}.get(kind,"Ошибка AI"),
@@ -460,7 +503,9 @@ class WebBackend(QObject):
         self._job += 1
         if self._job_token:
             self._job_token.cancel()
-        self.state.update(error=None, connection={"state": "unknown", "checks": {}})
+        if self.state.get("error"):
+            self.state["status"] = "Готов к работе"
+        self.state.update(error=None, connection=connection_state(self.profiles.record(self.profiles.active_id)))
         self.state["ai"]={"state":"idle","message":"Готов","seconds":None}
         if changed:
             self._new_meeting()
@@ -470,6 +515,10 @@ class WebBackend(QObject):
         self._pending_answer = self._retry = None
 
     def _background(self, kind, identifier=None):
+        if self.state.get("error"):
+            self.state.update(error=None, status="Готов к работе")
+        if self.state["connection"]["state"] == "busy":
+            self.state["connection"] = connection_state(self.profiles.record(self.profiles.active_id))
         self._checking = True
         self._job += 1
         self._job_profile = identifier or self.profiles.active_id
@@ -485,55 +534,79 @@ class WebBackend(QObject):
             try:
                 provider = ProviderRegistry().create(settings)
                 result = CapabilityChecker().check(settings, token) if kind == "check" else provider.list_models()
-            except RuntimeError as err:
-                status = re.match(r"LLM HTTP (\d{3})\.", str(err))
-                result = {"error": (f"HTTP {status[1]}. Проверьте адрес, способ авторизации и права токена."
-                                    if status else "Проверьте доступ к API, сертификат и адрес сервера.")}
+            except ProviderError as err:
+                result = {"error": str(err), "availability": err.availability}
             except Exception:
-                result = {"error": "Сервис недоступен. Проверьте адрес, авторизацию и модель."}
+                result = {"error": "Не удалось проверить AI. Проверьте адрес и параметры профиля.",
+                          "availability": "unknown"}
             if not token.event.is_set():
                 emit(serial, kind, result)
         threading.Thread(target=run, daemon=True).start()
+
+    @staticmethod
+    def _set_availability(record, state):
+        if state == "auth":
+            for key in ("model_ids", "model_catalog", "checks", "model_error"):
+                record.pop(key, None)
+            record["checks"] = {"server": "PASS", "authorization": "FAIL"}
+        # A model failure or a read timeout does not invalidate a successful connection.
+        if state in ("unknown", "reachable") and record.get("availability") == "online":
+            return
+        record["availability"] = state
 
     def _task_result(self, serial, kind, result):
         if serial != self._job or self._closed:
             return
         record = self.profiles.record(self._job_profile)
         self._checking = False
-        if isinstance(result, dict) and result.get("error"):
-            record["availability"] = "offline"
-            if self._job_profile == self.profiles.active_id:
-                self.state["connection"]["state"] = "offline"
-            self._error(result["error"])
-            return
-        if kind == "check":
-            record["checks"] = result
-            record["model_ids"] = result.get("model_ids", [])
-            if self._job_profile == self.profiles.active_id:
-                self.state["connection"] = {"state": "online" if result.get("server") == "PASS" and result.get("authorization") == "PASS" else "offline",
-                                        "checks": {k: result[k] for k in ("server", "authorization", "models", "generation", "streaming", "tools")}}
+        error = result.get("error") if isinstance(result, dict) else None
+        entries = None
+        if error:
+            self._set_availability(record, result.get("availability", "unknown"))
+        elif kind == "check":
+            entries = result.get("model_catalog")
+            record["checks"] = {key: value for key, value in result.items()
+                                if key in (*CHECK_FIELDS, "model", "checked_at")}
+            availability = result.get("availability", "online" if result.get("authorization") == "PASS" else "unknown")
+            self._set_availability(record, availability)
+            if availability == "auth":
+                entries = None
+                error = "Доступ отклонён. Проверьте ключ и разрешения профиля."
+            elif result.get("generation") == "FAIL":
+                record["model_error"] = result.get("http_status") or "generation"
+            elif result.get("generation") == "PASS":
+                record.pop("model_error", None)
         else:
-            record["model_ids"] = [p.get("id") or p.get("name") or p.get("model") for p in result if isinstance(p, dict)]
-            for row in result:
-                if isinstance(row, dict) and row.get("id") == record["settings"]["llm_model"] and type(row.get("stream")) is bool:
-                    checks = record.setdefault("checks", {})
-                    if not row["stream"]:
-                        checks["streaming"] = "UNSUPPORTED"
-                    elif checks.get("streaming") == "UNSUPPORTED":
-                        checks.pop("streaming")
-                    break
-            if self._job_profile == self.profiles.active_id:
-                self.state["connection"]["state"] = "online"
+            entries = catalog(result)
+            record["availability"] = "online"
+            record.setdefault("checks", {}).update(server="PASS", authorization="PASS")
+        if entries is not None:
+            known_chat = {row["id"] for row in record.get("model_catalog", []) if row["kind"] == "chat"}
+            if record.get("checks", {}).get("generation") == "PASS":
+                known_chat.add(record["settings"]["llm_model"])
+            for entry in entries:
+                if entry["kind"] == "unknown" and entry["id"] in known_chat:
+                    entry["kind"] = "chat"
+            record["model_catalog"] = entries
+            record["model_ids"] = chat_ids(entries)
+            if uses_hub(record["settings"]):
+                selected = next((row for row in entries if row["id"] == record["settings"]["llm_model"]), {})
+                checks = record.setdefault("checks", {})
+                if selected.get("stream") is False:
+                    checks["streaming"] = "UNSUPPORTED"
+                elif selected.get("stream") and checks.get("streaming") == "UNSUPPORTED":
+                    checks.pop("streaming")
         if self._job_profile == self.profiles.active_id:
-            unsupported = record.get("checks", {}).get("streaming") == "UNSUPPORTED"
-            self.settings["_hub_no_stream"] = self.session.settings["_hub_no_stream"] = unsupported
-        verified = kind != "check" or (result.get("server") == result.get("authorization") == "PASS")
-        record["availability"] = "online" if verified else "offline"
+            self.state["connection"] = connection_state(record)
+            options = self.profiles.model_options(record)
+            self.settings.update(options)
+            self.session.settings.update(options)
         try:
             self.profiles.persist()
         except OSError:
             self._error("Не удалось сохранить результат проверки. Проверьте доступ к файлу профилей.")
-            return
+        if error:
+            self._error(error)
         self._emit()
 
     def _cancel_stt_probe(self):
@@ -819,14 +892,20 @@ class WebBackend(QObject):
             self.setup_gateway()
         elif action == "profile:activate":
             draft = self.profiles.fork()
-            if not draft.record(data["id"])["settings"]["llm_model"].strip():
-                raise RuntimeError("Выберите модель и сохраните профиль перед использованием.")
+            item = draft.record(data["id"])
+            require_chat(item, item["settings"]["llm_model"])
             draft.activate(data["id"])
             self._configure(draft.runtime_settings(self.settings), draft)
         elif action == "model:select":
             draft = self.profiles.fork()
-            draft.update(draft.active_id, {"llm_model": str(data["model"])})
+            name = str(data["model"]).strip()
+            require_chat(draft.record(draft.active_id), name)
+            draft.update(draft.active_id, {"llm_model": name})
+            retry_question = self.state["question"] if self.state["ai"]["state"] == "error" else ""
             self._configure(draft.runtime_settings(self.settings), draft)
+            if retry_question:
+                # Only a model switch inside this same profile. Never auto-send it.
+                self.state.update(question=retry_question, questionEdited=True)
         elif action == "profile:save":
             draft = self.profiles.fork()
             identifier = data.get("id") or draft.create(str(data.get("name", "Новый профиль")), data["settings"]["llm_api_type"])
@@ -836,6 +915,9 @@ class WebBackend(QObject):
             elif public_url(data["settings"].get("llm_url", "")) != data["settings"].get("llm_url", ""):
                 raise RuntimeError("Введите API-ключ в защищённом окне, а не в URL")
             draft.update(identifier, data["settings"], name=str(data.get("name", "Профиль")), scope=data.get("scope", "personal"))
+            item = draft.record(identifier)
+            if item["settings"]["llm_model"].strip():
+                require_chat(item, item["settings"]["llm_model"])
             if identifier == draft.active_id:
                 self._configure(draft.runtime_settings(self.settings), draft)
             else:

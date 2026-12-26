@@ -10,6 +10,8 @@ from dataclasses import dataclass
 
 import httpx
 
+from .provider_errors import ProviderError, connection_error, http_error, timeout_error
+
 
 class GenerationCancelled(Exception):
     pass
@@ -62,6 +64,7 @@ class GenerationEvent:
     kind: str
     text: str = ""
     tools: tuple = ()
+    from_provider: bool = True
 
 
 def parse_tool_calls(items):
@@ -97,7 +100,16 @@ def http_events(url, headers, payload, native, timeout, token, connect_timeout=1
                                     timeout=httpx.Timeout(timeout, connect=min(timeout, connect_timeout))) as client:
             async with client.stream("POST", url, headers=headers, json=payload) as response:
                 if response.status_code >= 300:
-                    raise RuntimeError(f"LLM HTTP {response.status_code}. Проверьте адрес, ключ и модель.")
+                    # Open WebUI wraps a failed upstream connection in HTTP 500.
+                    # Inspect a small plain response only. Never echo the body.
+                    hint = b""
+                    if (response.status_code == 400 or response.status_code >= 500) and "content-encoding" not in response.headers:
+                        try:
+                            if 0 < int(response.headers.get("content-length", "0")) <= 4096:
+                                hint = (await response.aread()).lower()
+                        except (ValueError, httpx.HTTPError):
+                            pass
+                    raise http_error(response.status_code, hint=hint)
                 if not payload.get("stream"):
                     await response.aread()
                     await put(response.json())
@@ -134,9 +146,16 @@ def http_events(url, headers, payload, native, timeout, token, connect_timeout=1
         except (asyncio.CancelledError, GenerationCancelled):
             pass
         except Exception as exc:
-            message = str(exc) if isinstance(exc, RuntimeError) else "Ошибка соединения или формата ответа LLM"
+            if isinstance(exc, ProviderError):
+                error = exc
+            elif isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.ProxyError)):
+                error = connection_error()
+            elif isinstance(exc, httpx.TimeoutException):
+                error = timeout_error()
+            else:
+                error = ProviderError("Поток LLM прерван или ответ имеет неверный формат.", "unknown")
             try:
-                await put(RuntimeError(message))
+                await put(error)
             except GenerationCancelled:
                 pass
         finally:

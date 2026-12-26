@@ -9,7 +9,9 @@ import requests
 import httpx
 
 from meeting_helper import build_llm_request, parse_llm_response
-from .hub_contract import CHAT_PATH, hub_headers, list_hub_models
+from .hub_contract import CHAT_PATH, hub_headers, list_hub_models, validate_hub
+from .model_catalog import CHAT_KINDS, NON_CHAT, catalog, kind_for, safe_models
+from .provider_errors import ProviderError, connection_error, http_error, timeout_error
 from .gateway import auth_headers, validate_gateway
 from .oral import SPOKEN_PROMPT
 from .streaming import CancellationToken, GenerationEvent, http_events, parse_tool_calls
@@ -22,7 +24,11 @@ def completion_url(api_type, url):
     if parts.query or parts.fragment:
         raise RuntimeError("Адрес API не должен содержать query или fragment")
     path = parts.path.rstrip("/")
-    if api_type == "openwebui":
+    if api_type == "hub":
+        if path not in ("", CHAT_PATH):
+            raise RuntimeError("Укажите базовый адрес AI Agent Hub или адрес чата PySufler v1.")
+        path, suffix = CHAT_PATH, ""
+    elif api_type == "openwebui":
         suffix = "/chat/completions" if path.endswith("/api") else "/api/chat/completions"
     elif api_type in ("ollama", "ollama_generate"):
         suffix = "/api/chat" if api_type == "ollama" else "/api/generate"
@@ -35,7 +41,20 @@ def completion_url(api_type, url):
             suffix = "/chat/completions" if path.endswith("/v1") else "/v1/chat/completions"
     if suffix and not path.endswith(suffix):
         path += suffix
-    return urlunsplit((parts.scheme, parts.netloc, path, "", ""))
+    result = urlunsplit((parts.scheme, parts.netloc, path, "", ""))
+    if path == CHAT_PATH:
+        validate_hub(result)
+    return result
+
+
+def uses_hub(settings):
+    """Keep earlier explicit v1 URLs working. Never discover or start a Hub."""
+    if settings.get("llm_api_type") == "hub":
+        return True
+    try:
+        return urlsplit(settings.get("llm_url", "")).path.rstrip("/") == CHAT_PATH
+    except ValueError:
+        return False
 
 
 @dataclass(frozen=True)
@@ -67,12 +86,14 @@ class ChatProvider:
                 raise RuntimeError("Рабочий шлюз недоступен в личном профиле.")
             validate_gateway(settings["llm_api_type"], settings["llm_url"], settings.get("auth_method", "bearer"))
         self.settings["llm_url"] = completion_url(settings["llm_api_type"], settings["llm_url"])
-        self.is_hub = urlsplit(self.settings["llm_url"]).path == CHAT_PATH
+        self.is_hub = uses_hub(self.settings)
+        if self.is_hub:
+            validate_hub(self.settings["llm_url"], settings.get("openai_api_key") or "")
         self.transport = transport
 
     def wire_settings(self):
         result = dict(self.settings)
-        if result["llm_api_type"] in ("corporate", "rustingstrata"):
+        if result["llm_api_type"] in ("corporate", "rustingstrata", "hub"):
             result["llm_api_type"] = "openai"
         return result
 
@@ -96,30 +117,19 @@ class ChatProvider:
             raise RuntimeError("URL LLM не соответствует выбранному типу API")
         return urlunsplit((parts.scheme, parts.netloc, path[:-len(suffix)] + target, "", ""))
 
-    def _checked(self, response):
-        if 300 <= response.status_code < 400:
-            raise RuntimeError("LLM вернула перенаправление. Укажите конечный адрес API.")
-        try:
-            response.raise_for_status()
-        except requests.HTTPError as exc:
-            code = response.status_code
-            if code == 404 and self.settings.get("_work_gateway"):
-                detail = "Проверьте путь к API шлюза и идентификатор модели."
-            elif code == 404:
-                detail = "Проверьте URL и модель. В Open WebUI очистите chat_id."
-            elif code in (401, 403):
-                detail = "Проверьте API-ключ и права доступа к модели."
-            else:
-                detail = "Сервер не выполнил запрос. Проверьте настройки LLM."
-            raise RuntimeError(f"LLM HTTP {code}. {detail}") from exc
+    def _checked(self, response, *, listing=False):
+        if response.status_code >= 300:
+            raise http_error(response.status_code, catalog=listing)
         return response
 
     def list_models(self):
+        token = self.settings.get("openai_api_key") or ""
         if self.is_hub:
-            return list_hub_models(
-                self.settings["llm_url"], api_key=self.settings.get("openai_api_key") or "",
+            rows = list_hub_models(
+                self.settings["llm_url"], api_key=token,
                 connect_timeout=self.settings.get("connect_timeout", 10),
                 timeout=min(30, self.settings["llm_timeout"]))
+            return safe_models(rows, token)
         try:
             if self.settings.get("_work_gateway") and self.transport is requests:
                 # Use Windows' trusted CAs for the internal gateway. Never forward a key to another origin.
@@ -128,35 +138,38 @@ class ChatProvider:
                                                         connect=self.settings.get("connect_timeout", 10))) as client:
                     response = client.get(self.models_url(), headers=self.headers())
                     if response.status_code != 200:
-                        raise RuntimeError(f"LLM HTTP {response.status_code}. Проверьте адрес шлюза и права токена.")
+                        raise http_error(response.status_code, catalog=True)
                 data = response.json()
             else:
                 response = self.transport.get(self.models_url(), headers=self.headers(), allow_redirects=False, timeout=(
                     self.settings.get("connect_timeout", 10), min(30, self.settings["llm_timeout"])))
-                data = self._checked(response).json()
-            models = data.get("models", []) if self.settings["llm_api_type"] in (
+                data = self._checked(response, listing=True).json()
+            models = data.get("models") if self.settings["llm_api_type"] in (
                 "ollama", "ollama_generate"
-            ) else data.get("data", [])
+            ) else data.get("data")
             if not isinstance(models, list):
                 raise ValueError("invalid model list")
-            if self.settings.get("_work_gateway"):
-                token = self.settings.get("openai_api_key")
-                return [{"id": name} for row in models if isinstance(row, dict)
-                        and isinstance(name := row.get("id"), str) and name.isprintable()
-                        and name.strip() and len(name) <= 256 and not (token and token in name)]
-            return models
-        except (requests.RequestException, httpx.HTTPError) as exc:
-            raise RuntimeError("Ошибка подключения к LLM. Проверьте доступность сервиса.") from exc
+            return safe_models(models, token)
+        except (requests.ReadTimeout, httpx.ReadTimeout):
+            raise timeout_error() from None
+        except (requests.RequestException, httpx.HTTPError):
+            raise connection_error() from None
         except (ValueError, AttributeError) as exc:
-            raise RuntimeError("LLM вернула некорректный список моделей") from exc
+            raise ProviderError("LLM вернула некорректный список моделей") from exc
 
     def check_ready(self):
         models = self.list_models()
-        ids = {item.get("id") or item.get("name") or item.get("model")
-               for item in models if isinstance(item, dict)}
-        if self.settings["llm_model"] not in ids:
+        roles = {row["id"]: row["kind"] for row in catalog(models)}
+        if self.settings["llm_model"] not in roles:
             raise RuntimeError("Выбранная модель не найдена на сервере LLM")
+        self.settings["_model_kind"] = roles[self.settings["llm_model"]]
+        self._require_chat()
         return models
+
+    def _require_chat(self):
+        name = self.settings.get("llm_model", "")
+        if (self.settings.get("_model_kind") or kind_for(name)) not in CHAT_KINDS:
+            raise RuntimeError(NON_CHAT)
 
     def _final_options(self, payload):
         if self.wire_settings()["llm_api_type"] == "openai":
@@ -169,6 +182,7 @@ class ChatProvider:
                 payload["system"] = (payload.get("system", "") + "\n" + SPOKEN_PROMPT).strip()
 
     def complete(self, question, history=()):
+        self._require_chat()
         if self.settings.get("_work_gateway"):
             return "".join(e.text for e in self.generate(question, history, stream=False) if e.kind == "text")
         payload = build_llm_request(self.wire_settings(), question, list(history))
@@ -183,8 +197,10 @@ class ChatProvider:
                 timeout=min(90, self.settings["llm_timeout"]), allow_redirects=False,
             )
             self._checked(response)
-        except requests.RequestException as exc:
-            raise RuntimeError("Ошибка подключения к LLM. Проверьте доступность сервиса.") from exc
+        except requests.ReadTimeout:
+            raise timeout_error() from None
+        except requests.RequestException:
+            raise connection_error() from None
         try:
             answer = parse_llm_response(self.wire_settings(), response)
             if not isinstance(answer, str) or not answer.strip():
@@ -195,6 +211,7 @@ class ChatProvider:
             raise RuntimeError("LLM вернула пустой или некорректный ответ") from exc
 
     def generate(self, question, history=(), *, token=None, stream=None, tools=(), messages=None):
+        self._require_chat()
         token = token or CancellationToken()
         stream = self.settings.get("stream_answers", True) if stream is None else stream
         if self.is_hub and self.settings.get("_hub_no_stream", False):
@@ -223,13 +240,14 @@ class ChatProvider:
             self._prepare_hub_payload(payload)
         native = self.settings["llm_api_type"] in ("ollama", "ollama_generate")
         finished = False
+        token_limit = False
         accumulated_tools = {}
         any_content = False
         for item in http_events(self.settings["llm_url"], self.headers(), payload, native,
                                 self.settings["llm_timeout"], token, self.settings.get("connect_timeout", 10)):
             token.check()
             if item.get("error"):
-                raise RuntimeError("Сервер LLM сообщил об ошибке генерации")
+                raise ProviderError("Сервер LLM сообщил об ошибке генерации выбранной моделью.")
             if item.get("_done"):
                 finished = True
                 continue
@@ -238,6 +256,7 @@ class ChatProvider:
                 text = item.get("response", "") if self.settings["llm_api_type"] == "ollama_generate" else message.get("content", "")
                 calls = message.get("tool_calls", [])
                 finished = finished or bool(item.get("done")) or not stream
+                token_limit |= item.get("done_reason") == "length"
             else:
                 choices = item.get("choices", [])
                 if not choices:
@@ -246,6 +265,7 @@ class ChatProvider:
                 message = choice.get("delta", {}) if stream else choice.get("message", {})
                 text, calls = message.get("content") or "", message.get("tool_calls", [])
                 finished = finished or bool(choice.get("finish_reason")) or not stream
+                token_limit |= choice.get("finish_reason") == "length"
             if text:
                 any_content = True
                 yield GenerationEvent("text", text)
@@ -271,7 +291,9 @@ class ChatProvider:
         except (ValueError, KeyError, TypeError) as exc:
             raise RuntimeError("LLM вернула некорректный вызов инструмента") from exc
         if not any_content and not calls:
-            raise RuntimeError("LLM вернула пустой ответ")
+            if token_limit:
+                raise ProviderError("Лимит токенов исчерпан до появления текста. Увеличьте «Лимит токенов» в AI-профиле.")
+            raise ProviderError("LLM вернула пустой ответ")
         yield GenerationEvent("completed", tools=calls)
 
     def _prepare_hub_payload(self, payload):
@@ -293,7 +315,7 @@ class ProviderRegistry:
     def __init__(self, transport=requests):
         self.transport = transport
         self._factories = {name: ChatProvider for name in (
-            "openai", "openwebui", "ollama", "ollama_generate", "corporate", "rustingstrata",
+            "openai", "openwebui", "ollama", "ollama_generate", "corporate", "rustingstrata", "hub",
         )}
 
     def register(self, api_type, factory):

@@ -3,6 +3,8 @@
 from datetime import datetime, timezone
 
 from .providers import ProviderRegistry
+from .model_catalog import catalog, chat_ids
+from .provider_errors import ProviderError
 from .streaming import CancellationToken, GenerationCancelled
 
 ECHO_TOOL = {"type": "function", "function": {
@@ -24,16 +26,22 @@ class CapabilityChecker:
             token.check()
             models = provider.list_models()
             report.update(server="PASS", authorization="PASS", models="PASS")
-            ids = {p.get("id") or p.get("name") or p.get("model") for p in models if isinstance(p, dict)}
-            report["model_ids"] = sorted(name for name in ids if name)
-            if settings["llm_model"] not in ids:
+            entries = catalog(models)
+            report.update(model_catalog=entries, model_ids=chat_ids(entries))
+            if settings["llm_model"] not in report["model_ids"]:
                 report["models"] = "FAIL"
                 return report
-        except RuntimeError as exc:
-            if "401" in str(exc) or "403" in str(exc):
+            provider.settings["_model_kind"] = next(r["kind"] for r in entries if r["id"] == settings["llm_model"])
+        except ProviderError as exc:
+            report["availability"] = exc.availability
+            report["http_status"] = exc.status
+            if exc.availability == "auth":
                 report.update(server="PASS", authorization="FAIL")
-            elif "LLM HTTP" in str(exc):
+            elif exc.availability == "reachable":
                 report.update(server="PASS", authorization="NOT_VERIFIED", models="FAIL")
+            return report
+        except RuntimeError:
+            report["availability"] = "unknown"
             return report
         for field, streamed in (("generation", False), ("streaming", True)):
             if streamed and getattr(provider, "is_hub", False) is True and any(
@@ -47,6 +55,19 @@ class CapabilityChecker:
                 report[field] = "PASS" if any(e.kind == "text" for e in events) else "FAIL"
             except GenerationCancelled:
                 raise
+            except ProviderError as exc:
+                report[field] = "FAIL"
+                if exc.status == 401:
+                    report.update(authorization="FAIL", availability="auth", http_status=401)
+                    return report
+                if field == "generation":
+                    report["http_status"] = exc.status
+                    if exc.availability == "offline":
+                        report["availability"] = "offline"
+                        return report
+                    if exc.status in (403, 404, 429) or (exc.status or 0) >= 500:
+                        # Do not multiply calls to a failing model with stream/tool probes.
+                        return report
             except RuntimeError:
                 report[field] = "FAIL"
         report["tools"] = self.check_tools(provider, token)
