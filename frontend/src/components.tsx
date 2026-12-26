@@ -1,24 +1,32 @@
-import { useEffect, useLayoutEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, ChevronDown, Search, X } from 'lucide-react'
 
-function TooltipButton({title,children,...props}:React.ButtonHTMLAttributes<HTMLButtonElement>){
-  const reference=useRef<HTMLButtonElement>(null),id=useId()
+export function TooltipButton({title,children,buttonRef,clippedOnly,...props}:React.ButtonHTMLAttributes<HTMLButtonElement> & {
+  buttonRef?:RefObject<HTMLButtonElement|null>; clippedOnly?:boolean
+}){
+  const local=useRef<HTMLButtonElement>(null),id=useId()
+  const reference=buttonRef||local
   const [visible,setVisible]=useState(false)
   const tip=useRef<HTMLDivElement>(null)
   useLayoutEffect(()=>{
     if(!visible || !title || !tip.current || !reference.current) return
+    if(document.querySelector('.popover') || (document.querySelector('.modal')&&!reference.current.closest('.modal'))){setVisible(false);return}
+    const caption=reference.current.querySelector('span')
+    if(clippedOnly && caption && caption.scrollWidth<=caption.clientWidth){setVisible(false);return}
     const box=reference.current.getBoundingClientRect(), node=tip.current
     const x=box.left+(box.width-node.offsetWidth)/2, h=node.offsetHeight
+    const bottom=innerHeight-h-8
     node.style.left=Math.max(8,Math.min(x,innerWidth-node.offsetWidth-8))+'px'
-    node.style.top=Math.max(8,box.bottom+h+15<=innerHeight?box.bottom+7:box.top-h-7)+'px'
+    node.style.top=Math.max(8,Math.min(bottom,box.bottom+7<=bottom?box.bottom+7:box.top-h-7))+'px'
     const hide=()=>setVisible(false)
     const keys=(event: KeyboardEvent)=>{if(event.key==='Escape')hide()}
     window.addEventListener('scroll',hide,true)
     window.addEventListener('resize',hide)
     window.addEventListener('keydown',keys,true)
-    return ()=>{window.removeEventListener('scroll',hide,true);window.removeEventListener('resize',hide);window.removeEventListener('keydown',keys,true)}
-  },[visible,title])
+    window.addEventListener('pointerdown',hide,true)
+    return ()=>{window.removeEventListener('scroll',hide,true);window.removeEventListener('resize',hide);window.removeEventListener('keydown',keys,true);window.removeEventListener('pointerdown',hide,true)}
+  },[visible,title,reference,clippedOnly])
   return <><button {...props} ref={reference} aria-describedby={visible&&title?id:undefined}
     onMouseEnter={e=>{props.onMouseEnter?.(e);if(title)setVisible(true)}}
     onFocus={e=>{props.onFocus?.(e);if(title)setVisible(true)}}
@@ -42,34 +50,74 @@ export function Field({ label, hint, children }: {label: string; hint?: string; 
 export function Section({ title, description, children, action }: { title: string; description?: string; children: ReactNode; action?: ReactNode }) {
   return <section className="section-card"><header className="section-heading"><div><h2>{title}</h2>{description && <p>{description}</p>}</div>{action}</header>{children}</section>
 }
-export function Confirm({ title, children, onCancel, onConfirm, confirm = 'Подтвердить', variant = 'danger' }: {title: string; children: ReactNode; onCancel: () => void; onConfirm: () => void; confirm?: string; variant?:'primary'|'danger'}) {
-  const ref = useRef<HTMLDivElement>(null), cancel = useRef(onCancel)
-  cancel.current = onCancel
-  useEffect(() => {
+type DialogProps = {
+  title:string; children:ReactNode; onClose:()=>void
+  label?:string; closeLabel?:string; className?:string
+}
+
+export function Dialog({title,children,onClose,label=title,closeLabel='Закрыть диалог',className=''}:DialogProps) {
+  const ref = useRef<HTMLDivElement>(null), cancel = useRef(onClose)
+  cancel.current = onClose
+  useLayoutEffect(() => {
     const previous = document.activeElement as HTMLElement | null
-    ref.current?.querySelector<HTMLButtonElement>('footer button')?.focus()
+    const node = ref.current!
+    const controls = () => Array.from(node.querySelectorAll<HTMLElement>(
+      'button:enabled,input:enabled,textarea:enabled,a[href],[tabindex="0"]'))
+    const isTop = () => Array.from(document.querySelectorAll('[aria-modal=true]')).at(-1) === node
+    const primary = node.querySelector<HTMLElement>('footer button:enabled')
+    // Keep a long confirmation at its beginning, with the cancel action first.
+    if (node.scrollHeight > node.clientHeight) node.focus({preventScroll:true})
+    else (primary ?? node).focus({preventScroll:true})
     const handler = (e: KeyboardEvent) => {
-      if (document.querySelector('.popover'))return
-      if (e.key === 'Escape') { e.stopPropagation(); cancel.current() }
-      if (e.key === 'Tab') {
-        const controls = ref.current?.querySelectorAll<HTMLButtonElement>('button')
-        if (!controls?.length) return
-        const first = controls[0], last = controls[controls.length - 1]
-        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus() }
-        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus() }
+      if (!isTop() || document.querySelector('.popover'))return
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        cancel.current()
+      } else if (e.key === 'Tab') {
+        const buttons = controls()
+        const first = buttons[0], last = buttons[buttons.length - 1]
+        const current = document.activeElement
+        if (!buttons.length || !node.contains(current) || current === node ||
+            (e.shiftKey ? current===first : current===last)) {
+          e.preventDefault()
+          const next = e.shiftKey ? last : first
+          next?.focus()
+        }
       }
     }
     document.addEventListener('keydown', handler, true)
-    return () => { document.removeEventListener('keydown', handler, true); previous?.focus() }
+    return () => {
+      document.removeEventListener('keydown', handler, true)
+      if (previous?.isConnected) previous.focus({preventScroll:true})
+    }
   }, [])
-  return createPortal(<div className="modal-backdrop"><div ref={ref} className="modal" role="dialog" aria-modal="true" aria-label={title}><header><h2>{title}</h2><IconButton label="Закрыть диалог" onClick={onCancel}><X size={18}/></IconButton></header><div className="modal-content">{children}</div><footer><Button onClick={onCancel}>Отмена</Button><Button variant={variant} onClick={onConfirm}>{confirm}</Button></footer></div></div>, document.body)
+  return createPortal(<div className="modal-backdrop" onClick={e=>{
+    if(e.currentTarget===e.target)onClose()
+  }}>
+    <div ref={ref} className={('modal '+className).trim()} tabIndex={-1}
+      role="dialog" aria-modal="true" aria-label={label}>
+      <header><h2>{title}</h2><IconButton label={closeLabel} onClick={onClose}><X size={18}/></IconButton></header>
+      {children}
+    </div>
+  </div>, document.body)
+}
+
+export function Confirm({ title, children, onCancel, onConfirm, confirm = 'Подтвердить', variant = 'danger' }: {title: string; children: ReactNode; onCancel: () => void; onConfirm: () => void; confirm?: string; variant?:'primary'|'danger'}) {
+  return <Dialog title={title} onClose={onCancel}>
+    <div className="modal-content">{children}</div>
+    <footer><Button onClick={onCancel}>Отмена</Button><Button variant={variant} onClick={onConfirm}>{confirm}</Button></footer>
+  </Dialog>
 }
 export interface Option { id: string; label: string; description?: string }
 export function Combo({ value, options, onChange, label, searchable = false, disabled = false }: {value: string; options: Option[]; onChange: (v: string) => void; label: string; searchable?: boolean; disabled?: boolean}) {
   const [open, setOpen] = useState(false), [query, setQuery] = useState('')
   const trigger = useRef<HTMLButtonElement>(null), popover = useRef<HTMLDivElement>(null)
   const selected = options.find(o => o.id === value)
-  const filtered = options.filter(o => `${o.label} ${o.description || ''}`.toLowerCase().includes(query.toLowerCase()))
+  const showSearch = searchable || options.length > 7
+  const filter = query.trim().toLocaleLowerCase()
+  const filtered = filter ? options.filter(o =>
+    [o.id,o.label,o.description].some(v=>v?.toLocaleLowerCase().includes(filter))) : options
   const listId = useId()
   const close = (focus=true) => {
     setOpen(false)
@@ -83,8 +131,9 @@ export function Combo({ value, options, onChange, label, searchable = false, dis
       if(!anchor || !node)return
       const rect=anchor.getBoundingClientRect(), gap=6, inset=10
       const below=innerHeight-rect.bottom-gap-inset, above=rect.top-gap-inset
-      const upwards=below<Math.min(315,node.scrollHeight+14) && above>below
-      const width=Math.min(Math.max(rect.width,280), innerWidth-2*inset)
+      const desired=Math.min(node.querySelector('.options')?.scrollHeight||0,254)+(showSearch?62:14)
+      const upwards=below<desired && above>below
+      const width=Math.min(Math.max(rect.width,showSearch?380:280),innerWidth-2*inset)
       const left=Math.max(inset, Math.min(rect.left,innerWidth-width-inset))
       Object.assign(node.style, {
         left:left+'px', width:width+'px',
@@ -108,7 +157,7 @@ export function Combo({ value, options, onChange, label, searchable = false, dis
     window.addEventListener('resize',position)
     window.addEventListener('scroll',scroll,true)
     return ()=>{observer?.disconnect();window.removeEventListener('resize',position);window.removeEventListener('scroll',scroll,true)}
-  }, [open, disabled, options.length])
+  }, [open, disabled, options.length,showSearch])
   useEffect(() => {
     if (!open) return
     if(disabled){close(false);return}
@@ -129,7 +178,7 @@ export function Combo({ value, options, onChange, label, searchable = false, dis
       if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close();return}
       if(e.key==='Tab'){close();return}
       if(e.key==='Enter'&&at<0){e.preventDefault();list[0]?.click();return}
-      if(e.key==='ArrowDown'||e.key==='ArrowUp'){
+      if((e.key==='ArrowDown'||e.key==='ArrowUp')&&list.length){
         e.preventDefault()
         focus(list[at<0?(e.key==='ArrowDown'?0:list.length-1):(at+(e.key==='ArrowDown'?1:-1)+list.length)%list.length])
       }
@@ -137,18 +186,19 @@ export function Combo({ value, options, onChange, label, searchable = false, dis
     }
     document.addEventListener('pointerdown',outside,true)
     document.addEventListener('focusin',outside,true)
+    document.addEventListener('click',outside,true)
     document.addEventListener('keydown',keyboard,true)
-    return ()=>{clearTimeout(timer);document.removeEventListener('pointerdown',outside,true);document.removeEventListener('focusin',outside,true);document.removeEventListener('keydown',keyboard,true)}
+    return ()=>{clearTimeout(timer);document.removeEventListener('pointerdown',outside,true);document.removeEventListener('focusin',outside,true);document.removeEventListener('click',outside,true);document.removeEventListener('keydown',keyboard,true)}
   },[open,disabled])
   const expand=()=>{setQuery('');setOpen(true)}
-  return <><button ref={trigger} className="combo" type="button" aria-label={label} aria-haspopup="listbox"
-    aria-expanded={open} aria-controls={open?listId:undefined} disabled={disabled} title={selected?.label || value}
+  return <><TooltipButton buttonRef={trigger} clippedOnly className="combo" type="button" aria-label={label} aria-haspopup="listbox"
+    aria-expanded={open} aria-controls={open?listId:undefined} disabled={disabled} title={open?undefined:selected?.label || value} aria-description={selected?.label || value}
     onClick={()=>open?close():expand()} onKeyDown={e=>{if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();expand()}}}>
-    <span>{selected?.label || value || 'Выберите'}</span><ChevronDown size={15}/></button>
+    <span>{selected?.label || value || 'Выберите'}</span><ChevronDown size={15}/></TooltipButton>
     {open && !disabled && createPortal(<div ref={popover} className="popover" onClick={e=>e.stopPropagation()}>
-      {searchable&&<div className="search small"><Search size={16}/><input aria-label={`Поиск: ${label}`} aria-controls={listId} placeholder="Поиск…" value={query} onChange={e=>setQuery(e.target.value)}/></div>}
+      {showSearch&&<div className="search small"><Search size={16}/><input aria-label={`Поиск: ${label}`} aria-controls={listId} placeholder="Поиск…" value={query} onChange={e=>{setQuery(e.target.value);const list=popover.current?.querySelector('.options');if(list)list.scrollTop=0}}/></div>}
       <div id={listId} role="listbox" aria-label={label} className="options">
-        {filtered.map(option=><button type="button" key={option.id} role="option" aria-selected={value===option.id} title={option.label}
+        {filtered.map(option=><button type="button" key={option.id} role="option" aria-selected={value===option.id}
           onClick={()=>{onChange(option.id);close()}}>
           <span><strong>{option.label}</strong>{option.description&&<small>{option.description}</small>}</span>
           {value===option.id&&<Check size={15}/>}</button>)}

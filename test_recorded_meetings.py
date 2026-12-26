@@ -484,6 +484,37 @@ class BridgeTests(LibraryCase):
         self.assertFalse(self.lib.search())
         self.assertFalse(self.bridge.meters()["active"])
 
+    def test_seek_is_lightweight_and_checks_file_for_every_access(self):
+        meta = self.meeting()
+        args = {"id": meta["id"], "track": "file", "at": 4}
+        self.bridge.dispatch("open", args)
+        self.bridge.current["segments"] *= 3000
+        self.bridge.player = Mock()
+        updates = []
+        self.backend.changed.connect(updates.append)
+        with patch.object(self.lib, "read", side_effect=AssertionError("reread")), \
+                patch.object(self.lib, "track", return_value=self.root / "file.wav") as check:
+            for seek in (4, 8, 12):
+                result = self.backend.dispatch("library:play", json.dumps(dict(args, at=seek)))
+                self.assertTrue(json.loads(result)["ok"])
+            self.assertEqual(check.call_count, 3)
+        self.assertEqual(len(updates), 3)
+        for data in updates:
+            self.assertLess(len(data), 1024)
+            self.assertEqual(set(json.loads(data)["patch"]["library"]), {"busy", "message", "error"})
+        with self.assertRaises(RuntimeError):
+            self.bridge.dispatch("play", args)
+
+    def test_stale_progress_cannot_modify_new_library(self):
+        self.bridge.token = self.token
+        ticket = self.bridge._ticket
+        self.bridge._progress(ticket, "Операция")
+        self.assertEqual(self.bridge.message, "Операция")
+        self.backend.settings["active_profile_id"] = "other"
+        self.bridge.reset()
+        self.bridge._progress(ticket, "Из предыдущего профиля")
+        self.assertFalse(self.bridge.message)
+
     def test_profile_change_ignores_outgoing_result(self):
         meta = self.meeting()
         self.bridge.dispatch("open", {"id": meta["id"]})

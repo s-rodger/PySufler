@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, ArrowUpRight, AudioLines, BookOpen, Check, ChevronRight, Circle, Clock3, Download, FileAudio,
   FileText, FolderOpen, Headphones, ListChecks, LoaderCircle, LockKeyhole, MessageSquare, Mic, Monitor,
   Pause, Pencil, Play, RotateCcw, Save, Search, Send as SendIcon, Sparkles, Square, Upload, Users, X } from 'lucide-react'
@@ -98,6 +98,7 @@ export function Meetings({state,send,visible}:{visible:boolean}&Props){
   useEffect(()=>{if(lib?.current)setTab('library')},[lib?.current?.id])
   if(!lib)return null
   const current=lib.current, busy=!!lib.busy
+  const cancelled=!busy&&lib.message==='Действие отменено'
   const change=(next:Tab)=>{
     const run=()=>{
       if(current)void send('library:clear')
@@ -121,12 +122,12 @@ export function Meetings({state,send,visible}:{visible:boolean}&Props){
       </div>
       <span className="archive-scope" title={active.name}><LockKeyhole size={14}/><span>{active.name}</span></span>
     </div>
-    {(lib.message||lib.error||busy)&&<div className={'archive-note'+(lib.error?' failed':'')} role={lib.error?'alert':'status'}>
-      {busy?<LoaderCircle className="spin" size={17}/>:lib.error?<Circle size={13}/>:<Check size={16}/>}
+    {(lib.message||lib.error||busy)&&<div className={'archive-note'+(lib.error?' failed':cancelled?' cancelled':busy?' pending':'')} role={lib.error?'alert':'status'}>
+      {busy?<LoaderCircle className="spin" size={17}/>:lib.error||cancelled?<Circle size={13}/>:<Check size={16}/>}
       <span>{lib.error||lib.message}</span>{busy&&<Button onClick={()=>void send('library:cancel')}>Отменить</Button>}
     </div>}
     {tab==='record'&&<RecorderView state={state} send={send} lib={lib}/>}
-    {tab==='library'&&current&&!recording?<MeetingDetail key={current.id} state={state} send={send} item={current} lib={lib}
+    {tab==='library'&&current&&!recording?<MeetingDetail key={current.id} visible={visible} state={state} send={send} item={current} lib={lib}
       confirm={setPrompt} back={()=>change('library')} setDirty={setUnsaved} initialSeek={pendingSeek}/>:!recording&&<>
       {tab==='ask'&&<section className="ask-box">
         <h2>Вопрос по расшифровкам</h2>
@@ -174,9 +175,9 @@ export function Meetings({state,send,visible}:{visible:boolean}&Props){
 
 type DetailTab='transcript'|'minutes'|'export'
 interface DetailProps extends Props {
-  item:MeetingFile; lib:Library; confirm:(v:Dialog)=>void; back:()=>void; setDirty:(v:boolean)=>void; initialSeek:Seek|null
+  visible:boolean; item:MeetingFile; lib:Library; confirm:(v:Dialog)=>void; back:()=>void; setDirty:(v:boolean)=>void; initialSeek:Seek|null
 }
-function MeetingDetail({item,lib,state,send,confirm,back,setDirty,initialSeek}:DetailProps){
+function MeetingDetail({visible,item,lib,state,send,confirm,back,setDirty,initialSeek}:DetailProps){
   const [page,setPage]=useState<DetailTab>('transcript'),[edit,setEdit]=useState(false)
   const [title,setTitle]=useState(item.title),[people,setPeople]=useState(item.participants.join(', '))
   const [changes,setChanges]=useState<Record<number,Segment>>({})
@@ -184,6 +185,7 @@ function MeetingDetail({item,lib,state,send,confirm,back,setDirty,initialSeek}:D
   const [position,setPosition]=useState(initialSeek?.at||0)
   const [selection,setSelection]=useState(item.selection in item.tracks?item.selection:trackOptions(item)[0].id)
   const [detail,setDetail]=useState(item.minutes?.detail||'standard')
+  const [brief,setBrief]=useState(false)
   const [chunk,setChunk]=useState(initialSeek?Math.floor(initialSeek.index/40):0),[find,setFind]=useState('')
   const [kind,setKind]=useState(item.minutes?'minutes':item.segments.length?'transcript':'audio')
   const [ext,setExt]=useState(kind==='audio'?'wav':'docx')
@@ -194,9 +196,31 @@ function MeetingDetail({item,lib,state,send,confirm,back,setDirty,initialSeek}:D
   const canPlay=!busy&&!state.audio.recording
   const count=item.segments.length, dirty=title!==item.title||people!==item.participants.join(', ')||!!Object.keys(changes).length
   const viewRef=useRef<HTMLDivElement>(null)
+  const scroll=useRef<Partial<Record<DetailTab,number>>>({})
+  const nextRow=useRef(false)
+  useLayoutEffect(()=>{
+    const parent=viewRef.current?.closest('.page-content')
+    if(!visible||!parent)return
+    parent.scrollTop=scroll.current[page]??0
+    const remember=()=>{scroll.current[page]=parent.scrollTop}
+    parent.addEventListener('scroll',remember,{passive:true})
+    return ()=>parent.removeEventListener('scroll',remember)
+  },[visible,page])
+  useLayoutEffect(()=>{
+    if(!nextRow.current)return
+    nextRow.current=false
+    const first=viewRef.current?.querySelector<HTMLElement>('.segment-row')
+    first?.scrollIntoView?.({block:'start'})
+    first?.focus({preventScroll:true})
+  },[chunk])
+  const turnPage=(to:number)=>{
+    nextRow.current=true
+    setHighlight(-1)
+    setChunk(to)
+  }
   useEffect(()=>{setDirty(dirty)},[dirty,setDirty])
   useEffect(()=>{
-    if(page==='transcript'&&highlight>=0){
+    if(page==='transcript'&&highlight>=0&&viewRef.current?.querySelector('.highlighted')){
       viewRef.current?.querySelector('[data-index="'+highlight+'"]')?.scrollIntoView?.({block:'nearest'})
     }
   },[page,highlight,chunk])
@@ -238,15 +262,32 @@ function MeetingDetail({item,lib,state,send,confirm,back,setDirty,initialSeek}:D
     setChanges(copy)
   }
   const save=async()=>{
-    if(await action('edit',{title,participants:people.split(',').map(p=>p.trim()).filter(Boolean),changes})){
-      setPeople(people.split(',').map(p=>p.trim()).filter(Boolean).join(', '))
-      setTitle(title.trim());setEdit(false);setChanges({})
+    const participants=[...new Set(people.split(',').map(p=>p.trim()).filter(Boolean))]
+    if(await action('edit',{title,participants,changes})){
+      setPeople(participants.join(', '))
+      setTitle(title.trim());setEdit(false)
+      if (find && Object.keys(changes).length) {
+        const first=Object.keys(changes).map(Number)[0]
+        setFind('');setHighlight(first);setChunk(Math.floor(first/40))
+      }
+      setChanges({})
     }
   }
-  const rows=item.segments.map((seg,i)=>({i,seg:changes[i]||seg})).filter(({seg})=>!find||
-    (seg.speaker+' '+seg.text).toLocaleLowerCase().includes(find.trim().toLocaleLowerCase()))
-  const groups=[...new Set(item.segments.map(s=>s.speaker).filter(Boolean))]
-  const timed=count>0&&item.segments.every(s=>s.start!==null&&s.end!==null&&s.start>=0&&s.end>s.start)
+  // Match saved text while editing. A keystroke must not unmount the active
+  // editor, even when the new text no longer matches the original search.
+  const {groups,timed,index}=useMemo(()=>{
+    const speakers=new Map<string,number>()
+    let timed=item.segments.length>0
+    const index=item.segments.map((seg,i)=>{
+      if(seg.speaker&&!speakers.has(seg.speaker))speakers.set(seg.speaker,i)
+      timed &&= seg.start!==null&&seg.end!==null&&seg.start>=0&&seg.end>seg.start
+      return {i,key:(seg.speaker+' '+seg.text).toLowerCase()}
+    })
+    return {groups:[...speakers],timed,index}
+  },[item.segments])
+  const term=find.trim().toLowerCase()
+  const rows=useMemo(()=>term?index.filter(row=>row.key.includes(term)):index,[index,term])
+  const visibleRows=rows.slice(chunk*40,chunk*40+40).map(({i})=>({i,seg:changes[i]||item.segments[i]}))
   const formats=kind==='audio'?['wav',...(lib.codecs.flac?['flac']:[]),...(lib.codecs.mp4?['mp4']:[])]:
     ['docx','md','txt','json',...(kind==='transcript'&&timed?['srt','vtt']:[])]
   const dialect=stt?.settings.stt_api_type==='idp'?'IDP':'STT'
@@ -256,15 +297,15 @@ function MeetingDetail({item,lib,state,send,confirm,back,setDirty,initialSeek}:D
   return <section className="meeting-detail" ref={viewRef}>
     <div className="detail-caption">
       <IconButton label="К списку встреч" disabled={busy} onClick={back}><ArrowLeft size={18}/></IconButton>
-      <div><h2>{item.title}</h2><p>{date(item.date)} · {time(item.duration)}{item.participants.length?' · '+item.participants.join(', '):''}</p></div>
-      {!edit&&<Button disabled={busy} variant="ghost" onClick={()=>{setPage('transcript');setEdit(true);setFind('')}}><Pencil size={15}/>Изменить</Button>}
+      <div><h2>{item.title}</h2><p>{date(item.date)} · {time(item.duration)}{item.participants.length?' · Участники: '+item.participants.join(', '):''}</p></div>
+      {!edit&&<Button disabled={busy} variant="ghost" onClick={()=>{setPage('transcript');setEdit(true)}}><Pencil size={15}/>Изменить</Button>}
     </div>
     {!!item.warnings.length&&<p>{item.warnings.join(' ')}</p>}
     {edit&&<div className="detail-edit">
       <div className="form-grid"><Field label="Название"><input maxLength={180} value={title} onChange={e=>setTitle(e.target.value)}/></Field>
-        <Field label="Участники через запятую"><input value={people} onChange={e=>setPeople(e.target.value)}/></Field></div>
+        <Field label="Участники через запятую" hint="Укажите тех, кто участвовал в разговоре. Упоминание имени или поручение не подтверждает присутствие."><input value={people} onChange={e=>setPeople(e.target.value)}/></Field></div>
       {!!groups.length&&<details><summary>Переименовать спикера во всех репликах</summary>
-        <div className="form-grid">{groups.map(g=><Field label={g} key={g}><input maxLength={120} value={changes[item.segments.findIndex(s=>s.speaker===g)]?.speaker??g} onChange={e=>rename(g,e.target.value)}/></Field>)}</div></details>}
+        <div className="form-grid">{groups.map(([g,first])=><Field label={g} key={g}><input maxLength={120} value={changes[first]?.speaker??g} onChange={e=>rename(g,e.target.value)}/></Field>)}</div></details>}
       <div className="rec-buttons"><Button variant="primary" disabled={!dirty||!title.trim()||busy} onClick={()=>{
         if(item.minutes&&Object.keys(changes).length)confirm({title:'Сохранить новую расшифровку?',body:'Протокол составлен по предыдущему тексту. После сохранения его нужно сформировать заново.',action:'Сохранить',run:()=>void save()})
         else void save()
@@ -294,12 +335,16 @@ function MeetingDetail({item,lib,state,send,confirm,back,setDirty,initialSeek}:D
           body:trackName[selection]+' · '+stt?.name+' · '+stt?.settings.whisper_url+'. '+(count?'После успешной обработки текущий текст и протокол будут заменены. ':'')+'Убедитесь, что передача разрешена.',
           action:'Распознать',run:()=>{setChunk(0);setFind('');void action('transcribe',{track:selection,confirmed:true})}})}>
           <AudioLines size={17}/>{count?'Распознать заново':'Распознать'}</Button></div>}
-      <p className="archive-info"><Users size={15}/><span>{item.diarized?'STT разделил реплики по спикерам. Можно назначить имена.':count?'Сервис не вернул метки спикеров. Подписи можно назначить вручную.':'Спикеры появятся, если сервис поддерживает диаризацию. MIC и SYS обозначают источники звука.'}
+      <p className="archive-info"><Users size={15}/><span>{item.diarized?'STT разделил реплики по спикерам. Можно назначить имена.':groups.length?'Спикеры подписаны вручную.':count?'Сервис не вернул метки спикеров. Подписи можно назначить вручную.':'Спикеры появятся, если сервис поддерживает диаризацию. MIC и SYS обозначают источники звука.'}
         {!!count&&!timed&&' Точных временных меток нет. Доступен переход к началу аудиофрагмента.'}</span></p>
       {!!count&&<>
-        {count>6&&<input type="search" aria-label="Поиск по расшифровке" placeholder="Найти реплику или спикера" value={find} onChange={e=>{setFind(e.target.value);setChunk(0)}}/>}
+        {count>6&&<input type="search" aria-label="Поиск по расшифровке" placeholder="Найти реплику или спикера" value={find} onChange={e=>{setFind(e.target.value);setChunk(0);setHighlight(-1)}}/>}
+        {term&&<div className="segment-search-result">
+          <span role="status">{rows.length?'Найдено реплик: '+rows.length:'Реплик не найдено'}</span>
+          <Button variant="ghost" onClick={()=>{setFind('');setChunk(0);setHighlight(-1)}}>Сбросить поиск</Button>
+        </div>}
         <div className="segment-list">
-          {rows.slice(chunk*40,chunk*40+40).map(({seg,i})=><div key={i} data-index={i} className={'segment-row'+(highlight===i?' highlighted':'')}>
+          {visibleRows.map(({seg,i})=><div key={i} tabIndex={-1} data-index={i} className={'segment-row'+(highlight===i?' highlighted':'')}>
             <button type="button" className="time-link" disabled={!canPlay} title={seg.start===null?'Начало аудиофрагмента':'Воспроизвести с этой реплики'}
               onClick={()=>{setHighlight(i);jump(seg.at)}}><Play size={12}/>{seg.start===null?'≈ ':''}{time(seg.at)}</button>
             {edit?<div className="segment-editor">
@@ -308,8 +353,8 @@ function MeetingDetail({item,lib,state,send,confirm,back,setDirty,initialSeek}:D
             </div>:<div>{seg.speaker&&<strong>{seg.speaker}</strong>}<p>{seg.text}</p></div>}
           </div>)}
         </div>
-        {rows.length>40&&<div className="rec-buttons"><Button disabled={!chunk} onClick={()=>setChunk(chunk-1)}>Назад</Button>
-          <span>{chunk+1} из {Math.ceil(rows.length/40)}</span><Button disabled={chunk+1>=Math.ceil(rows.length/40)} onClick={()=>setChunk(chunk+1)}>Далее</Button></div>}
+        {rows.length>40&&<div className="rec-buttons"><Button disabled={!chunk} onClick={()=>turnPage(chunk-1)}>Назад</Button>
+          <span>{chunk+1} из {Math.ceil(rows.length/40)}</span><Button disabled={chunk+1>=Math.ceil(rows.length/40)} onClick={()=>turnPage(chunk+1)}>Далее</Button></div>}
       </>}
     </>}
     {page==='minutes'&&<>
@@ -322,14 +367,19 @@ function MeetingDetail({item,lib,state,send,confirm,back,setDirty,initialSeek}:D
       {!count&&<p>Сначала получите расшифровку встречи.</p>}
       {item.minutes?<article className="minutes-body">
         <p className="archive-info">{detailOptions.find(o=>o.id===item.minutes?.detail)?.label} протокол · {item.minutes.model}. Проверьте выводы AI по репликам.{item.minutes.discarded?' Неподтверждённые поля пропущены.':''}</p>
-        <h3>Краткое содержание</h3><p>{item.minutes.summary}</p>
-        {noteGroups.map(([name,group])=><section key={name}><h3>{name}</h3>
-          {!group.length&&<p className="nothing">В записи не указано</p>}
+        <div className="minute-switch">
+          <Button variant="ghost" aria-pressed={!brief} onClick={()=>setBrief(false)}>По разделам</Button>
+          <Button variant="ghost" aria-pressed={brief} onClick={()=>setBrief(true)}>Краткое содержание</Button>
+        </div>
+        {brief?<p>{item.minutes.summary}</p>:<>
+        {!!(item.minutes.intro??item.minutes.summary)&&<p>{item.minutes.intro??item.minutes.summary}</p>}
+        {noteGroups.filter(([name,group])=>name!=='Ход обсуждения'||group.length>0).map(([name,group])=><section key={name}><h3>{name}</h3>
+          {!group.length&&<p className="nothing">AI не выделил сведений для этого раздела</p>}
           {group.map((row,i)=><div className="minute-line" key={i}><div>{row.text}
-            {name==='Поручения'&&<small>Ответственный — {row.owner||'не указан'}. Срок — {row.due||'не указан'}.</small>}</div>
+            {name==='Поручения'&&<small>{row.owner?'Ответственный — '+row.owner:'Ответственный не определён'}. {row.due?'Срок — '+row.due:'Срок не установлен'}.</small>}</div>
             <button className="time-link" onClick={()=>reference(row)} title="К исходной реплике">
               {item.segments[row.ref-1]?.start!=null?time(item.segments[row.ref-1].at):'Реплика '+row.ref}<ArrowUpRight size={14}/></button>
-          </div>)}</section>)}
+          </div>)}</section>)}</>}
       </article>:!!count&&<p className="archive-info">AI выделит решения, поручения, сроки, открытые вопросы и упомянутые задачи Jira.</p>}
     </>}
     {page==='export'&&<div className="export-grid">

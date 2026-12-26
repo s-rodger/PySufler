@@ -17,7 +17,14 @@ export function useNative() {
       reference.current = bridge
       bridge.changed.connect(value => {
         const event = JSON.parse(value) as { state?: State; patch?: Partial<State> }
-        setState(previous => event.state || (previous ? { ...previous, ...event.patch } : previous))
+        setState(previous => {
+          if (event.state || !previous) return event.state ?? previous
+          const next = { ...previous, ...event.patch }
+          if (previous.library && event.patch?.library) {
+            next.library = { ...previous.library, ...event.patch.library }
+          }
+          return next
+        })
       })
       bridge.bootstrap(value => {
         setState(JSON.parse(value))

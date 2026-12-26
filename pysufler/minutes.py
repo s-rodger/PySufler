@@ -3,6 +3,7 @@ import json
 import re
 from .providers import ProviderRegistry
 from .meeting_store import clock_text
+from .meeting_facts import category, dated, has_reference, sentences, task_fields as _literal_task_fields
 
 DETAIL = {"brief": "до двух основных реплик и один важнейший пункт обсуждения",
           "standard": "до четырёх основных реплик и основные темы в порядке обсуждения",
@@ -16,9 +17,14 @@ EXTRACT = """Верни строго один JSON без Markdown. Пример
 "actions":[{"ref":4,"owner":"имя из реплики","due":"срок из реплики"}], "questions":[5]}.
 Используй только номера ref из данных. Не копируй текст реплик в массивы.
 summary — номера реплик о теме и итогах, прежде всего о решениях и поручениях.
-details — номера ключевых реплик в порядке обсуждения, decisions — номера принятых решений,
-actions — только явные поручения. Завершённые работы не считай поручениями.
-questions — только оставшиеся без ответа вопросы.
+details — номера ключевых реплик в порядке обсуждения, включая задачи, версии и контуры.
+decisions — номера принятых решений,
+actions — только явно поставленные задачи. Завершённые работы, упоминания и предложения
+не считай поручениями. Не повторяй вывод в разных разделах. Подпись говорящего
+и упоминание человека не означают, что он назначен исполнителем. Не выводи участников.
+Для краткого ответа сначала выбери принятые решения с датами и поручения со сроками.
+questions — все и только те вопросы, которые остались без ответа. Просьба выяснить
+что-либо не является ответом. Не отбрасывай открытые вопросы при краткой детализации.
 Неизвестные owner и due оставь пустыми строками. Копируй их дословно из той же реплики.
 Если нет фактов, верни пустые массивы. Не придумывай имена, даты и числа. Детализация: """
 ASK = """Ответь на вопрос по выбранным встречам. Факты подкрепляй ссылками [номер встречи:номер реплики].
@@ -44,9 +50,7 @@ def _sections(segments, limit=5200):
     batch, size, number = [], 0, 0
     for i, row in enumerate(segments, 1):
         # Split for extraction only. Keep the editor row and original STT time.
-        for sentence in re.split(r"(?<=[.!?])\s+|\s+(?=Решили\b|Договорились\b|Согласовали\b|"
-                                 r"Сколько\b|Когда\b|Как\b|Кто\b|[А-ЯЁ][а-яё]+ (?:подготовит|пришлёт|проверит)\b)",
-                                 row["text"]):
+        for sentence in sentences(row["text"]):
             for start in range(0, len(sentence), limit):
                 part = sentence[start:start + limit].strip()
                 if not part:
@@ -102,44 +106,6 @@ def _resolve(obj, refs, key):
     return ref, body, data
 
 
-def _uncertain(section, source):
-    # Inspect the complete source sentence. A model can quote the positive
-    # half of a negation, or classify a discussion as a decision.
-    text = _norm(source)
-    if section == "actions":
-        text = re.split(r"[,;]\s*(?:но )?(?:ответственн\w*|исполнитель|срок\w*|дат\w*)\s+(?:пока )?не\b", text)[0]
-        if re.search(r"\b(?:уже (?:готов\w*|сдела\w*)|проверили|выполнили|пришло|дошла|завершили|сделали)\b", text):
-            return True
-    if "?" in source or re.search(
-        r"\b(?:не (?:реш\w*|договор\w*|прин\w*|согласова\w*|утверд\w*|утвержд\w*|"
-        r"назнач\w*|поруч\w*|определ\w*|подтвер\w*)|предлага\w*|может быть|возможно|"
-        r"пока не|если бы|давайте обсудим|подумаем|предложени\w*|отменили)\b", text
-    ):
-        return True
-    if section == "decisions":
-        return not re.search(
-            r"\b(?:решили|решено|договорились|согласовали|согласовано|утвердили|утвержден\w*|"
-            r"приняли|принято|выбрали|одобрили|подтвердили|остановились на|зафиксировали)\b", text)
-    return False
-
-
-def _literal_task_fields(row):
-    # Only lift explicit phrases. A speaker label is not an assignment.
-    due = re.search(r"\b(?:к|до|не позднее)\s+(?:понедельника|вторника|среды|четверга|пятницы|субботы|"
-                    r"воскресенья|понедельнику|вторнику|среде|четвергу|пятнице|субботе|воскресенью|"
-                    r"\d{1,2}[./]\d{1,2}(?:[./]\d{2,4})?|\d{1,2}:\d\d)\b", row["text"], re.I)
-    if due:
-        row["due"] = due.group()
-    owner = re.match(r"^([А-ЯЁ][а-яё]{1,30})\s+(?:подготовит|пришлёт|проверит|отправит|предоставит|"
-                     r"передаст|согласует|уточнит|проведёт|создаст)\b", row["text"])
-    if owner and owner[1] not in ("Кто", "Он", "Она", "Команда", "Отдел", "Завтра", "Сегодня"):
-        row["owner"] = owner[1]
-    if re.search(r"\b(?:без срока|срок\w* (?:пока )?не|дат\w* (?:пока )?не)\b", row["text"], re.I):
-        row["due"] = ""
-    if re.search(r"\b(?:ответственн\w*|исполнитель)\s+(?:пока )?не\b", row["text"], re.I):
-        row["owner"] = ""
-
-
 def _notes(raw, batch):
     try:
         data = json.loads(raw[raw.index("{"):raw.rindex("}")+1])
@@ -155,31 +121,33 @@ def _notes(raw, batch):
     # Lift the requested sentences from the actual transcript, including the summary.
     for section in ("summary", "details", "decisions", "actions", "questions"):
         items = clean[section] = []
+        seen = set()
         values = data.get(section)
         for obj in values if isinstance(values, list) else ():
             try:
                 ref, _, obj = _resolve(obj, refs, section)
                 source = refs[ref]
-                if section in ("decisions", "actions") and _uncertain(section, source):
+                if section in ("decisions", "actions", "questions") and category(source) != section:
                     raise ValueError()
-                # The UI and exported minutes always cite the original wording.
-                body = source
+                if _norm(source) in seen:
+                    continue
+                seen.add(_norm(source))
                 row = {"ref": lines[ref], "text": source}
                 if section == "actions":
-                    for k in ("owner", "due"):
-                        row[k] = _quote(obj.get(k), body)
                     _literal_task_fields(row)
-                    for k in ("owner", "due"):
-                        if obj.get(k) and not row[k]:
+                    for key in ("owner", "due"):
+                        if obj.get(key) and _norm(obj[key]) != _norm(row[key]):
                             clean["discarded"] += 1
                 items.append(row)
             except (TypeError, KeyError, ValueError, OverflowError):
                 clean["discarded"] += 1
-    if not clean["details"]:
-        # A summary string without a reference cannot justify an attribution.
-        # Keep the actual discussion available even with a weak JSON model.
-        for ref, text in refs.items():
+    # An omitted reference is useful as context, never proof of a decision.
+    # Without usable detail references fall back to the original discussion.
+    chosen = {_norm(row["text"]) for row in clean["details"]}
+    for ref, text in refs.items():
+        if not chosen or (_norm(text) not in chosen and ("?" in text or JIRA.search(text) or has_reference(text))):
             clean["details"].append({"ref": lines[ref], "text": text})
+    clean["details"].sort(key=lambda row: row["ref"])
     return clean
 
 
@@ -206,17 +174,23 @@ def analyze(settings, rows, detail, token, progress, registry=None):
             for record in result[section]:
                 unique.setdefault(_norm(record["text"]), record)
         notes[section] = list(unique.values())
+    # Keep background discussion separate from outcomes, even across batches.
+    outcomes = {_norm(row["text"]) for key in ("decisions", "actions", "questions") for row in notes[key]}
+    notes["details"] = [row for row in notes["details"] if _norm(row["text"]) not in outcomes]
     # Select a small, chronologically ordered set across the whole meeting.
     # Prioritize actual outcomes and sample across time on long recordings.
     selected = {}
     limit = {"brief": 2, "standard": 4, "detailed": 6}[detail]
     highlights = [r for result in results for r in result["summary"]]
-    for group in (notes["decisions"][:1], highlights[:1], notes["actions"][:1],
-                  highlights, notes["decisions"], notes["details"]):
+    decisions = sorted(notes["decisions"], key=lambda r: not dated(r["text"]))
+    actions = sorted(notes["actions"], key=lambda r: not bool(r["due"]))
+    for group in (decisions[:1], actions[:1], [r for r in highlights if dated(r["text"])],
+                  [r for r in notes["details"] if has_reference(r["text"]) or JIRA.search(r["text"])],
+                  highlights, decisions, actions, notes["details"], notes["questions"]):
         slots = limit - len(selected)
         if not slots:
             break
-        pending = [row for row in group if _norm(row["text"]) not in selected]
+        pending = list({_norm(row["text"]): row for row in group if _norm(row["text"]) not in selected}.values())
         if len(pending) > slots:
             pending = [pending[round(i * (len(pending)-1) / max(slots-1, 1))] for i in range(slots)]
         for row in pending:
@@ -226,7 +200,12 @@ def analyze(settings, rows, detail, token, progress, registry=None):
         return text if text.endswith((".", "!", "?", "…")) else text + "."
     def position(row):
         return row["ref"], rows[row["ref"]-1]["text"].find(row["text"])
-    notes["summary"] = " ".join(sentence(row) for row in sorted(selected.values(), key=position))
+    ordered = sorted(selected.values(), key=position)
+    notes["summary"] = " ".join(sentence(row) for row in ordered)
+    # The standalone brief includes outcomes. In the full report those are
+    # already listed with their source, so only retain distinct introductory facts.
+    notes["intro"] = " ".join(sentence(row) for row in ordered if _norm(row["text"]) not in outcomes)
+    notes["details"] = [row for row in notes["details"] if _norm(row["text"]) not in selected]
     jira = {}
     for i, row in enumerate(rows, 1):
         for key in JIRA.findall(row["text"]):

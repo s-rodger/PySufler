@@ -47,7 +47,7 @@ export interface MeetingEntry {
 export interface Segment {text:string; speaker:string; start:number|null; end:number|null; at:number}
 export interface Evidence {text:string;ref:number;owner?:string;due?:string}
 export interface Minutes {
-  summary:string; detail:string; model:string; discarded:number
+  summary:string; intro?:string; detail:string; model:string; discarded:number
   details:Evidence[]; decisions:Evidence[]; actions:Evidence[]; questions:Evidence[]; jira:Evidence[]
 }
 export interface MeetingFile extends MeetingEntry {

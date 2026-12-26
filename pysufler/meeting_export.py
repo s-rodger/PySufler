@@ -25,21 +25,25 @@ def _lines(meta, kind):
             yield "Normal", label + segment["text"]
         return
     notes = meta["minutes"]
-    yield "Heading1", "Краткое содержание"
-    yield "Normal", notes["summary"]
+    intro = notes.get("intro", notes["summary"])
+    if intro:
+        yield "Heading1", "Краткое содержание"
+        yield "Normal", intro
     for key, title in SECTIONS:
+        if key == "details" and not notes[key]:
+            continue
         yield "Heading1", title
         if not notes[key]:
-            yield "Normal", "В записи не указано."
+            yield "Normal", "AI не выделил сведений для этого раздела."
         for item in notes[key]:
             ref = item["ref"]
             seg = meta["segments"][ref-1]
             cite = clock_text(seg["start"]) if seg.get("start") is not None else f"реплика {ref}"
             suffix = ""
             if key == "actions":
-                owner = item.get("owner") or "не указан"
-                due = item.get("due") or "не указан"
-                suffix = f"\nОтветственный — {owner}. Срок — {due}."
+                owner = "Ответственный — " + item["owner"] if item.get("owner") else "Ответственный не определён"
+                due = "Срок — " + item["due"] if item.get("due") else "Срок не установлен"
+                suffix = f"\n{owner}. {due}."
             yield "Normal", item["text"] + " (" + cite + ")" + suffix
     yield "Meta", "Протокол подготовлен с помощью ИИ. Сверьте выводы с расшифровкой."
 

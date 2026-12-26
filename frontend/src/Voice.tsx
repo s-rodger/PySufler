@@ -70,7 +70,8 @@ export function Voice({speech,send,...microphones}: {speech:SpeechState;send:Sen
     <HomeConnection speech={speech} send={send}/>
     <VoiceWizard speech={speech} send={send} {...microphones} phrases={phrases} base={defaults} onClose={()=>{setDraft(current||defaults);setWizard(false)}}/>
   </>
-  return <>
+  return <div className="settings-frame">
+    <div className="settings-scroll">
     <HomeConnection speech={speech} send={send}/>
     {!speech.work&&<div className="voice-entry"><div><strong>Личный голос</strong><p>Запишите 2–3 короткие фразы или послушайте готовый голос.</p></div>
       <div className="voice-actions"><Button disabled={recording||active} onClick={demo}><Volume2 size={16}/>Демо XTTS</Button>
@@ -88,7 +89,7 @@ export function Voice({speech,send,...microphones}: {speech:SpeechState;send:Sen
       </div>
       {owner&&!home&&<Button onClick={()=>update({url:ownerURL,model:'xtts-v2',pcm_rate:24000})}>Подключить профиль к домашнему XTTS</Button>}
       {home&&!owner&&<div className="field"><span className="field-label">Демонстрационные голоса</span>
-        <Combo label="Голос XTTS" value={draft.voice} options={(speech.home?.voices||['demo-ruslan','demo-irina']).map(id=>({id,label:id}))} onChange={voice=>update({voice})}/></div>}
+        <Combo searchable label="Голос XTTS" value={draft.voice} options={(speech.home?.voices||['demo-ruslan','demo-irina']).map(id=>({id,label:id}))} onChange={voice=>update({voice})}/></div>}
       {!owner&&!home&&<div className="setting-row"><div><strong>{catalogStatus}</strong>{!!catalog?.voices.length&&<Combo searchable label="Выбрать голос из каталога"
         value={draft.voice} options={catalog.voices.map(voice=>({id:voice,label:voice}))} onChange={voice=>update({voice})}/>}</div>
         <Button disabled={recording||catalog?.state==='checking'||(remote&&!draft.url.trim())} onClick={()=>void send('speech:voices',{profile:draft})}>
@@ -133,6 +134,7 @@ export function Voice({speech,send,...microphones}: {speech:SpeechState;send:Sen
         <div className="speech-controls"><Button disabled={active||recording||(remote&&!draft.url.trim())||(home&&speech.home?.state!=='online')||(owner&&!draft.samples)||(remote&&speech.work)} onClick={()=>void send('speech:test',{text,profile:draft})}><Volume2 size={15}/>Прослушать</Button>
           <Button disabled={!active} onClick={()=>void send('speech:stop')}><Square size={14}/>Стоп</Button></div></div>
     </Section>
+    </div>
     <div className="save-bar"><span>{changed?'Есть несохранённые изменения':'Профиль сохранён'}</span><div>
       <Button disabled={recording||changed||current?.id==='windows'} onClick={()=>setConfirm('delete')}><Trash2 size={16}/>Удалить профиль</Button>
       <Button variant="primary" disabled={recording||!changed||!draft.name.trim()||(remote&&!draft.url.trim())} onClick={()=>void send('speech:save',draft)}>Сохранить</Button>
@@ -142,5 +144,5 @@ export function Voice({speech,send,...microphones}: {speech:SpeechState;send:Sen
       onConfirm={()=>{void send(actions[confirm],confirm==='import'||confirm==='record'?{consent:true}:confirm==='sample'?{id:sample}:{});setConfirm(null)}}>
       <p>{confirm==='import'||confirm==='record'?'Это мой голос, разрешаю использовать его для синтеза. Записи хранятся на ПК и передаются только домашнему XTTS через SSH при синтезе.':confirm==='delete'?'Настройки профиля и копии его образцов будут удалены.':'PySufler удалит свои копии выбранных образцов. Исходные файлы останутся на месте.'}</p>
     </Confirm>}
-  </>
+  </div>
 }

@@ -46,7 +46,7 @@ class WebWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle("PySufler")
         self.setWindowIcon(QIcon(str(ROOT / "meeting_helper.ico")))
-        self.setMinimumSize(720, 580)
+        self.setMinimumSize(640, 580)
         self.resize(1240, 900)
         self.preferences_path = config.APP_DIR / "ui.json"
         try:
@@ -132,7 +132,7 @@ class WebWindow(QMainWindow):
         # the very first show(), when Qt reports an empty frame margin.
         width = max(1, available.width() - 16)
         height = max(1, available.height() - 48)
-        self.setMinimumSize(min(400 if self.backend.ui["mode"] == "compact" else 720, width),
+        self.setMinimumSize(min(400 if self.backend.ui["mode"] == "compact" else 640, width),
                             min(430 if self.backend.ui["mode"] == "compact" else 580, height))
         if self.isMaximized() or self.isFullScreen():
             return

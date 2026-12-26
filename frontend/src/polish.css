@@ -45,3 +45,85 @@
 input[type=range]{accent-color:var(--primary);cursor:pointer;border:none;background:transparent;padding:12px 0}
 @media(max-width:1050px){.source-title .meter{display:inline-flex}.source-title small{font-size:10px}.source-title{gap:6px}.record-control .button{padding:10px}}
 @media(max-width:850px){.app-shell:not(.compact){grid-template-columns:72px minmax(0,1fr)}.sidebar nav button{justify-content:center}.button{font-size:13px}.profile-card>span{white-space:normal}}
+
+/* Keep the actions outside the scrolling settings, including the tab order. */
+.page-content:has(> .settings-frame) { padding-bottom: 4px }
+.settings-frame { height: 100%; display: flex; flex-direction: column; min-height: 0 }
+.settings-scroll {
+  overflow-y: auto;
+  min-height: 0;
+  flex: 1;
+  padding: 5px 8px 10px 5px;
+  scrollbar-gutter:stable;
+  scroll-padding: 10px;
+}
+.settings-frame .save-bar { margin-inline: 5px; gap: 6px 12px }
+@media (max-height:820px) {
+  .settings-content .setting-search { margin-bottom:14px }
+  .settings-scroll:has(.setting-search) {
+    .section-heading { margin-bottom:12px }
+    .section-card { margin-bottom:14px; padding-block:15px }
+    .setting-row { padding-block:11px }
+    .theme-grid { margin-bottom:11px }
+  }
+}
+.setting-row, .section-heading, .profile-probes { flex-wrap: wrap }
+.setting-row>div:first-child { flex-basis: 182px }
+.setting-row strong, .section-heading :is(h2,p), .profile-probes, .field-label, .hint {
+  overflow-wrap: anywhere;
+}
+.setting-row p, .section-heading p, .section-card .field .hint, .notice, .page-header p,
+.field .hint, .profile-card>span:not(.profile-card-top):not(.profile-foot) { font-size: 12px }
+.setting-row strong { font-size: 13px }
+.section-card .button, .save-bar .button, .voice-actions .button {
+  white-space: normal;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+.section-card .button svg, .button>svg, .combo>svg, .options button>svg { flex-shrink: 0 }
+.button:focus-visible, .combo:focus-visible, summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.button:disabled:hover { transform:none }
+.page-content :is(button,input,textarea,summary) { scroll-margin-block: 6px }
+.page-content .toggle { flex-shrink: 0 }
+.sidebar nav button { min-height: 38px; flex-shrink: 0 }
+.app-shell .source-title { flex-wrap: nowrap; gap: 6px }
+.app-shell .source-title small { font-size: 12px; min-width: 0; overflow-wrap:anywhere }
+.app-shell .source-title .toggle { margin-left:auto }
+.app-shell .source-title .meter { margin-left: 0 }
+.app-shell .source-card { position:relative;container-type:inline-size }
+@container (max-width:235px) {
+  .app-shell .source-title { display:grid; grid-template-columns:auto auto minmax(0,1fr) auto; gap:4px 6px }
+  .app-shell .source-title .meter { display:inline-flex;position:absolute;right:9px;bottom:11px }
+  .app-shell .source-card>.combo { max-width:calc(100% - 51px) }
+  .app-shell .source-title small { font-size: 11px }
+}
+@media (max-width:850px) {
+  .sidebar .collapse-button,.sidebar .local-label {display:none}
+  .sidebar .workspace-label { height:0; margin:0 }
+  .app-shell .sidebar nav { margin-top:14px }
+  .app-shell .sidebar nav button { min-height:38px; padding:10px 0 }
+  .app-shell .settings-frame .setting-row p { font-size:12px }
+  .app-shell .detail-empty { min-height:140px;padding-block:20px }
+  .app-shell .connection-bar .connection { flex-shrink:0 }
+}
+@media(max-width:720px) {
+  .section-card {padding: 15px}
+  .form-grid.three {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .setting-row {gap:10px}
+  .settings-frame .save-bar {padding-block:8px}
+  .section-heading { align-items:flex-start }
+}
+@media(max-width:470px) {
+  .about-dialog { padding:18px }
+  .about-dialog .about-details>div { grid-template-columns:94px minmax(0,1fr); gap:8px }
+  .about-dialog .about-brand { margin:18px 0; gap:12px }
+  .about-dialog .about-brand strong { font-size:26px }
+  .about-dialog .about-brand img { width:48px; height:48px }
+  .app-shell .connection-bar>.combo { font-size:12px }
+  .compact .status-bar { padding-block:5px;font-size:11px }
+  .compact .error-banner>span { max-height:54px }
+}

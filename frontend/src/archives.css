@@ -34,7 +34,9 @@
 .archive-head{margin-bottom:20px;flex-wrap:wrap}
 .archive-scope,.archive-folder span{min-width:0;color:var(--muted)}
 .archive-scope{gap:7px;max-width:36%;font-size:13px}
-.archive-scope span,.chosen-rows span,.archive-folder small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.archive-scope span{overflow-wrap:anywhere;line-height:1.45}
+.archive-scope svg{flex:none}
+.chosen-rows span,.archive-folder small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .archive-tabs,.detail-nav{gap:4px;flex-wrap:wrap}
 .archive-tabs{padding:4px;background:var(--panel);border-radius:12px}
 .archive-tabs button,.detail-nav button{background:transparent;display:flex;align-items:center;gap:8px;min-height:36px;border-radius:9px;color:var(--muted);font-size:13px;font-weight:550;padding:7px 13px}
@@ -127,6 +129,8 @@
 .minutes-body .nothing,.minutes-body .archive-info{color:var(--muted);font-size:13px}
 .minute-line{padding:8px 0;gap:14px}
 .minute-line small{display:block;margin-top:4px}
+.minute-switch{display:flex;flex-wrap:wrap;gap:4px;margin:12px 0}
+.minute-switch [aria-pressed=true]{background:var(--accent-bg);color:var(--accent)}
 .export-grid p{grid-column:1/-1}
 @container(max-width:680px){
   .recorder-box,.meeting-detail,.ask-box{padding:16px;gap:15px}
@@ -237,3 +241,67 @@
   .compact .connection-bar>.combo{min-height:28px;padding-block:4px}
   .compact .assistant-actions{padding-block:3px 0}
 }
+
+/* Size the two reading areas by the selected fonts, also between breakpoints.
+   Use the available panel height to drop secondary copy before the text. */
+.assistant-page .assistant-body .work-panels {
+  --qfloor:calc(65px + 1.55 * var(--question-font, 17px));
+  --afloor:calc(98px + 1.6 * var(--answer-font, 17px));
+  min-height:calc(var(--qfloor) + var(--afloor) + 10px);
+}
+.assistant-page.question-folded .assistant-body .work-panels { min-height:calc(44px + var(--afloor)) }
+.assistant-page .work-panels:has(.transcript-preview) {
+  --qfloor:calc(99px + 1.55 * var(--question-font, 17px));
+}
+.text-panel { container:reading / size }
+.text-panel>header { flex:none }
+.text-panel>header>div { flex-shrink:0 }
+.text-panel>header>div:first-child { flex-shrink:1 }
+.text-panel footer { align-items:center }
+.text-panel footer span:last-child { white-space:nowrap; margin-left:auto }
+.answer-content .prose {line-height:inherit}
+.compact .answer-content {line-height:1.48; margin-bottom:6px; padding-block:6px 9px}
+.compact .meeting-status[data-idle="true"] {display:none}
+@container reading (max-height:200px) {
+  .compact .assistant-body .answer-panel footer:not(:has(button)) { display:none }
+}
+@container reading (max-height:160px) {
+  .app-shell .assistant-body .text-panel>header { padding:4px 10px 0 }
+  .app-shell .assistant-body .question-panel footer { display:none }
+  .app-shell .assistant-body .text-panel textarea { padding:4px 13px 8px; line-height:1.4 }
+  .app-shell .assistant-body .answer-content { padding:5px 13px 8px; line-height:1.45 }
+  .app-shell .assistant-body .answer-panel footer:not(:has(button)) { display:none }
+  .app-shell .assistant-body .answer-panel footer { padding-block: 0 4px }
+  .app-shell .assistant-body .transcript-preview { max-height:30px; margin:0 12px 3px }
+}
+@container reading (max-width:385px) {
+  .text-panel>header>div { gap:5px }
+  .text-panel>header .badge {font-size:0;gap:0;padding:2px}
+  .text-panel>header .panel-icon { display:none }
+  .text-panel footer { font-size:11px }
+}
+@media (max-height:510px) {
+  .compact .assistant-page .assistant-body .work-panels {
+    --qfloor:calc(51px + 1.4 * var(--question-font, 17px));
+    --afloor:calc(82px + 1.45 * var(--answer-font, 17px));
+  }
+  .compact .assistant-page .assistant-body .work-panels:has(.transcript-preview){
+    --qfloor:calc(84px + 1.4 * var(--question-font, 17px));
+  }
+}
+.modal-backdrop .modal { max-height:100%; overflow-y:auto; overscroll-behavior:contain; scroll-padding:10px }
+.modal-backdrop .modal:focus-visible { outline:none }
+.modal-backdrop .modal :is(header,footer) { gap:10px }
+.modal-backdrop .modal footer button { max-width:100%; white-space:normal; overflow-wrap:anywhere }
+.app-tooltip { max-height:calc(100dvh - 16px) }
+
+.archive-note.cancelled { color:var(--muted) }
+.archive-note:not(.failed,.pending,.cancelled) svg {color:var(--green)}
+.archive-note span,.archive-note .button { overflow-wrap:anywhere;white-space:normal }
+.segment-search-result {display:flex;gap:12px;flex-wrap:wrap;justify-content:space-between;align-items:center;color:var(--muted);font-size:13px}
+.segment-row {scroll-margin:10px}
+.segment-row:focus-visible {outline:1px solid var(--accent);outline-offset:-1px;border-radius:8px}
+.segment-editor textarea {font-size:15px;line-height:1.55;overflow-wrap:anywhere}
+.segment-editor input {font-size:14px}
+.material-tools .combo, .track-player .combo {flex-shrink:0}
+.minute-line>.time-link {flex-shrink:0}

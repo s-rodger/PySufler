@@ -211,3 +211,62 @@ describe('Связь встреч с профилями',()=>{
     expect(send.mock.calls.flat()).not.toContain('library:play')
   })
 })
+
+describe('Полировка совещаний',()=>{
+  it('keeps the filtered utterance mounted while editing and returns to it after saving',async()=>{
+    const item=entry()
+    item.segments=Array.from({length:250},(_,i)=>({speaker:'',text:'Исходный текст '+i,at:i,start:i,end:i+1}))
+    const send=setup(item)
+    const search=screen.getByRole('searchbox',{name:'Поиск по расшифровке'})
+    fireEvent.change(search,{target:{value:'текст 207'}})
+    expect(document.querySelectorAll('.segment-row')).toHaveLength(1)
+    press('Изменить')
+    const row=screen.getByLabelText('Реплика 208')
+    row.focus()
+    fireEvent.change(row,{target:{value:'Зафиксировали DEMO-42.'}})
+    expect(row).toBe(document.activeElement)
+    press('Сохранить')
+    await waitFor(()=>expect(document.querySelector('.segment-row.highlighted')?.getAttribute('data-index')).toBe('207'))
+    expect(send).toHaveBeenLastCalledWith('library:edit',expect.objectContaining({changes:{207:{speaker:'',text:'Зафиксировали DEMO-42.',at:207,start:207,end:208}}}))
+  })
+  it('provides a way back when transcript search yields no results',()=>{
+    const item=entry()
+    item.segments=Array.from({length:85},()=>({...item.segments[0]}))
+    setup(item)
+    const search=screen.getByRole('searchbox',{name:'Поиск по расшифровке'})
+    fireEvent.change(search,{target:{value:'нет такой строки'}})
+    expect(screen.getByText('Реплик не найдено')).toBeTruthy()
+    press('Сбросить поиск')
+    press('Далее')
+    expect(document.activeElement?.getAttribute('data-index')).toBe('40')
+    expect(document.querySelectorAll('.segment-row')).toHaveLength(40)
+  })
+  it('keeps manual participants separate from speaker labels and deduplicates entries',async()=>{
+    const item=entry()
+    item.segments[0].speaker='Лектор'
+    item.segments[0].text='Нужно получить ответ у Бориса.'
+    const send=setup(item)
+    expect(screen.getByText(/Спикеры подписаны вручную/)).toBeTruthy()
+    press('Изменить')
+    const field=document.querySelectorAll('.detail-edit input')[1] as HTMLInputElement
+    fireEvent.change(field,{target:{value:'Вера, Вера, Ольга  '}})
+    press('Сохранить')
+    await waitFor(()=>expect(send).toHaveBeenLastCalledWith('library:edit',expect.objectContaining({
+      participants:['Вера','Ольга'],changes:{}
+    })))
+    expect(screen.queryByRole('button',{name:'Сохранить'})).toBeNull()
+  })
+  it('shows each outcome once and separates the brief from the report',()=>{
+    const item=entry()
+    item.minutes={summary:'Утвердили план. Нужно проверить DEMO-4.',intro:'',detail:'standard',model:'test',discarded:0,
+      decisions:[{text:'Утвердили план.',ref:1}],actions:[{text:'Нужно проверить DEMO-4.',ref:1}],details:[],jira:[],questions:[]}
+    setup(item)
+    expect(document.querySelector('.minutes-body')?.textContent?.split('Утвердили план.')).toHaveLength(2)
+    expect(screen.getByText(/Ответственный не определён. Срок не установлен/)).toBeTruthy()
+    press('Краткое содержание')
+    expect(screen.queryByText('Принятые решения')).toBeNull()
+    expect(screen.getByText(item.minutes.summary)).toBeTruthy()
+    press('По разделам')
+    expect(screen.getByText('Принятые решения')).toBeTruthy()
+  })
+})

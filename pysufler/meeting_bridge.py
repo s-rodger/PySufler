@@ -150,6 +150,11 @@ class MeetingBridge(QObject):
     def _emit(self):
         self.backend._emit({"library": self.state(), "capture": self.meters()})
 
+    def emit_activity(self):
+        # Progress and seek events must not serialize the transcript or protocol.
+        self.backend._emit({"library": {"message": self.message, "error": self.error,
+                                        "busy": self.job}, "capture": self.meters()})
+
     def tick(self, now):
         if self.writer and self.writer.problem:
             self._finish()
@@ -175,7 +180,7 @@ class MeetingBridge(QObject):
     def _progress(self, ticket, text):
         if self._ticket == ticket and self.token:
             self.message = text
-            self._emit()
+            self.emit_activity()
 
     def _recording_title(self):
         state = ("recording" if self.writer.started is not None else "paused") if self.writer else ""
@@ -402,7 +407,12 @@ class MeetingBridge(QObject):
             self.current = self.answer = None
             return
         key = data.get("id")
-        meta = lib.read(key)
+        # The open item was already validated for this profile. preview() still
+        # checks the file and its owner on every access, including further seeks.
+        if action == "play" and self.current and self.current["id"] == key:
+            meta = self.current
+        else:
+            meta = lib.read(key)
         query = self.query
         if action == "recover":
             def fix(token, _):

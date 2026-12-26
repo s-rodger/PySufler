@@ -13,7 +13,7 @@
 .profile-detail .secret-card .button { min-height:36px }
 .profile-detail .secret-card { flex-wrap:wrap }
 .profile-detail .secret-card>div { min-width:150px }
-.profile-detail :is(input,button,summary) { scroll-margin-block:14px 90px }
+.profile-frame .editor-footer { position:static; flex-wrap:wrap; margin-inline:5px; flex:none }
 .profile-detail .profile-probes { align-items:center }
 .diagnostic-profile p { display:flex; flex-wrap:wrap; gap:6px; align-items:center }
 .diagnostic-profile .connection { margin-left:0 }
@@ -23,7 +23,7 @@
 .profile-detail input[readonly] { color:var(--muted) }
 .profile-detail { container-type:inline-size }
 .profile-detail .form-grid { row-gap:0 }
-.profile-detail .editor-footer,.profile-detail .profile-probes { flex-wrap:wrap }
+.profile-detail .profile-probes { flex-wrap:wrap }
 .profile-detail .editor-heading>div { min-width:0 }
 .model-catalog { margin-top:9px; font-size:13px }
 .model-catalog summary { cursor:pointer; padding:9px 0; color:var(--accent); font-weight:550 }
@@ -43,14 +43,13 @@
 .catalog-group button[aria-pressed=true] { color:var(--accent); background:var(--accent-bg) }
 .catalog-group .model-id { color:var(--muted); user-select:text }
 @media(min-width:851px) {
-  .profile-list { position:sticky; align-self:start; top:0; max-height:calc(100vh - 152px); overflow:auto; padding-right:4px }
+  .profile-list { position:sticky; align-self:start; top:0; max-height:calc(100vh - 225px); overflow:auto; padding-right:4px }
   .profile-list>.button { flex-shrink:0; white-space:normal; line-height:1.4 }
 }
 @media(max-width:850px) {
   .profile-list>.button:not(.ghost) { display:inline-flex; align-self:flex-start }
   .connection-bar .connection { font-size:11px; flex-shrink:0 }
   .profile-cards { align-items:stretch }
-  .profile-detail .editor-footer { bottom:-24px }
 }
 @media(max-width:550px) {
   .connection-bar .connection { font-size:10px; white-space:normal; max-width:105px }
@@ -60,6 +59,5 @@
   .profile-detail .editor-heading,.profile-detail .section-heading,.profile-detail .secret-card { flex-wrap:wrap }
   .profile-detail .secret-card>div { min-width:65% }
   .profile-detail .checks { grid-template-columns:minmax(0,1fr) }
-  .profile-detail .editor-footer { position:static }
   .model-catalog summary small { display:block; margin:5px 0 }
 }

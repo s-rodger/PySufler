@@ -778,7 +778,10 @@ class WebBackend(QObject):
                     self._job_token.cancel()
                 if self.state["connection"]["state"] == "busy" and not self.session.is_generating:
                     self.state["connection"]["state"] = "unknown"
-            self._emit()
+            if action in ("library:play", "library:stopPreview", "library:cancel"):
+                self.library.emit_activity()
+            else:
+                self._emit()
             return '{"ok":true}'
         except Exception as exc:
             message = str(exc) if isinstance(exc, RuntimeError) else "Не удалось выполнить действие. Проверьте параметры и доступ к локальным файлам."
