@@ -187,6 +187,64 @@ def _subtract_spill(mic, system, mic_span, sys_span, *, min_similarity=.68, play
     return cleaned
 
 
+def _packet_match(samples, packet):
+    """Find a coherent playback packet, allowing partial packets at window edges."""
+    x = samples[:, 0].astype(np.float32)
+    y = packet[:, 0].astype(np.float32, copy=False)
+    n, m = len(x), len(y)
+    minimum = SAMPLE_RATE // 125  # 8 ms of a packet clipped by the window
+    if m < minimum or n < minimum or not x.any():
+        return None
+    # Normalize each candidate lag by the energy of the overlapping samples.
+    # Raw correlation can align a quiet packet with an unrelated loud syllable.
+    lag = np.arange(minimum - m, n - minimum + 1)
+    left = lag.clip(min=0)
+    right = (lag + m).clip(max=n)
+    xx = np.r_[0., np.cumsum(x * x, dtype=np.float64)]
+    yy = np.r_[0., np.cumsum(y * y, dtype=np.float64)]
+    power_x = xx[right] - xx[left]
+    power_y = yy[right - lag] - yy[left - lag]
+    dots = correlate(x, y, method="fft")[minimum - 1:n + m - minimum]
+    scores = np.abs(dots) / np.sqrt((power_x * power_y).clip(min=1.))
+    scores[np.minimum(power_x, power_y) < 40**2 * (right - left)] = 0.
+    best = int(scores.argmax())
+    lo, hi = left[best], right[best]
+    if scores[best] < (.95 if hi - lo < SAMPLE_RATE // 25 else .83):
+        return None
+    # Only remove the shared component, retaining a person talking over TTS.
+    ref = y[lo - lag[best]:hi - lag[best]]
+    gain = np.sum(x[lo:hi] * ref) / power_y[best]
+    residual = x[lo:hi] - gain * ref
+    if abs(gain) > 3 or np.sum(residual**2) > .6 * power_x[best]:
+        return None
+    return lo, hi, scores[best], residual.clip(-32768, 32767).astype(np.int16)
+
+
+def _align_playback_packets(samples, span, packets, fallback):
+    """Recover from short underruns that shift part of the playback within a run."""
+    cleaned = None
+    for packet, timing in packets:
+        start = max(0, round((timing[0] - span[0] - .4) * SAMPLE_RATE))
+        end = min(len(samples), round((timing[1] - span[0] + .4) * SAMPLE_RATE))
+        match = _packet_match(samples[start:end], packet)
+        if match is None:
+            continue
+        lo, hi, score, residual = match
+        area = slice(start + lo, start + hi)
+        if cleaned is None:
+            cleaned = samples.copy()
+            confidence = np.zeros(len(samples), dtype=np.float32)
+        # Compare against the original signal. Subtract at most once per sample.
+        better = confidence[area] < score
+        cleaned[area, 0][better] = residual[better]
+        confidence[area][better] = score
+    if cleaned is None:
+        return fallback
+    if np.sum(cleaned.astype(np.float32)**2) >= np.sum(fallback.astype(np.float32)**2):
+        return fallback
+    return cleaned
+
+
 def _has_speech_signal(samples):
     """Reject brief clicks and very low background noise before asking Whisper."""
     data = samples.reshape(-1).astype(np.float32)
@@ -312,10 +370,15 @@ class AudioWindow:
             self.spans[source] = (left, left + len(self.tracks[source]) / SAMPLE_RATE)
         self.end, self.complete = cut, True
 
-    def speech(self, settings):
+    def speech(self, settings, remove_playback=None):
         if self.silent:
             return {}
         mic, system = self.tracks.get("mic"), self.tracks.get("sys")
+        # The exact player reference must see the original tracks. Fitting
+        # the room response first can distort the tail of a short TTS burst.
+        if remove_playback is not None:
+            mic = remove_playback(mic, self.spans, "mic")
+            system = remove_playback(system, self.spans, "sys")
         # Also remove spill in manual mode before mixing the two tracks.
         tracks = dict(speech_tracks([mic] if mic is not None else [],
                                     [system] if system is not None else [], self.spans,

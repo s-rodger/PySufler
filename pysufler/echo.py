@@ -136,7 +136,7 @@ class PlaybackEcho:
                 reference[0] += drop / 16000
                 reference[4] -= drop
 
-    def audio_references(self, span, *, split_stalls=False):
+    def audio_references(self, span, *, split_stalls=False, packets=False):
         if span is None:
             return ()
         with self._lock:
@@ -153,12 +153,16 @@ class PlaybackEcho:
         references = []
         for start, blocks, length in data:
             offset = 0
-            for gap, group in groupby(blocks, key=stalled):
+            runs = (((False, (block,)) for block in blocks) if packets
+                    else groupby(blocks, key=stalled))
+            for gap, group in runs:
                 pieces = list(group)
                 end = min(length, offset + sum(map(len, pieces)))
                 timing = (start + offset / 16000, start + end / 16000)
                 if not gap and overlaps(span, timing, padding=.4):
-                    references.append((np.concatenate(pieces)[:end-offset], timing))
+                    samples = pieces[0] if packets else np.concatenate(pieces)
+                    if not packets or samples.any():
+                        references.append((samples[:end-offset], timing))
                 offset = end
                 if offset >= length:
                     break

@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 
-VERSION='2.0.0-rc.1'
+VERSION='2.0.0-rc.2'
 APP_ID='PySufler.Modern.Preview'
 ROOT=Path(getattr(sys,'_MEIPASS',Path(__file__).resolve().parents[1]))
 

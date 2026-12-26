@@ -178,6 +178,67 @@ class ClientRecoveryTest(unittest.IsolatedAsyncioTestCase):
 
 
 class EchoAndPronunciation(unittest.TestCase):
+    def test_returned_playback_on_both_sources_preserves_an_interruption(self):
+        now = [0.]
+        echo = PlaybackEcho(lambda: now[0])
+        controller = SessionController({}, on_status=Mock(), on_answer=Mock(),
+                                       on_transcript=Mock(), echo=echo)
+        self.addCleanup(controller.close)
+        ref = echo.begin("Речь из динамиков.")
+        system = np.zeros((2 * SAMPLE_RATE, 1), dtype=np.int16)
+        rng = np.random.default_rng(59)
+        for i in range(10):
+            now[0] = i * .1
+            packet = rng.normal(0, 3300, (1280, 1)).astype(np.int16)
+            echo.record(ref, packet)
+            at = round(now[0] * SAMPLE_RATE) + 580
+            system[at:at+len(packet)] = .7 * packet
+        now[0] = 1.2
+        echo.end(ref)
+        microphone = np.zeros_like(system)
+        microphone[1440:] = system[:-1440] * .46
+        settings = {"_meeting_split_sources": True}
+        spans = {"mic": (0., 2.), "sys": (0., 2.)}
+        window = AudioWindow(len(system), True, False, {"mic": microphone, "sys": system}, spans)
+        self.assertEqual(window.speech(settings, controller._remove_playback_audio), {})
+        other = np.zeros_like(system)
+        other[1800:10400] = rng.normal(0, 260, (8600, 1))
+        window.tracks["mic"] = microphone + other
+        tracks = window.speech(settings, controller._remove_playback_audio)
+        self.assertEqual(set(tracks), {"mic"})
+        self.assertGreater(np.corrcoef(tracks["mic"][:, 0], other[:, 0])[0, 1], .99)
+
+    def test_subsecond_pcm_jitter_and_overlapping_speaker(self):
+        now = [0.]
+        echo = PlaybackEcho(lambda: now[0])
+        controller = SessionController({}, on_status=Mock(), on_answer=Mock(),
+                                       on_transcript=Mock(), echo=echo)
+        self.addCleanup(controller.close)
+        handle = echo.begin("Синтетический ответ.")
+        system = np.zeros((2 * SAMPLE_RATE, 1), dtype=np.int16)
+        rng = np.random.default_rng(746)
+        # A streamed response. The device drains between some packets,
+        # while the reference still sees a single continuous utterance.
+        pos = 0
+        for i, size in enumerate((1364, 1366, 800, 1366, 1366, 1364, 730, 1366, 1366, 1366)):
+            packet = rng.normal(0, 3400, (size, 1)).astype(np.int16)
+            echo.record(handle, packet)
+            pos += (583, 0, 157, 41)[i % 4]
+            system[pos:pos + size] = .65 * packet
+            now[0] += size / SAMPLE_RATE
+            pos += size
+        echo.end(handle)
+        # Check full and clipped windows. The first and last packet can be partial.
+        for start, end in [(0, len(system)), (983, pos - 500)]:
+            with self.subTest(start=start):
+                span = {"sys": (start / SAMPLE_RATE, end / SAMPLE_RATE)}
+                x = system[start:end]
+                self.assertIsNone(controller._remove_playback_audio(x, span, "sys"))
+                other = rng.normal(0, 440, x.shape).astype(np.int16)
+                clean = controller._remove_playback_audio(x + other, span, "sys")
+                self.assertGreater(np.corrcoef(clean[:, 0], other[:, 0])[0, 1], .994)
+                np.testing.assert_array_equal(controller._remove_playback_audio(other, span, "sys"), other)
+
     def test_short_xtts_bursts_after_stalls_follow_independent_output_delays(self):
         now = [0.]
         echo = PlaybackEcho(lambda: now[0])

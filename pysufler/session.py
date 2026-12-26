@@ -6,7 +6,7 @@ import inspect
 
 from meeting_helper import ConversationHistory, save_history_entry
 from .answers import AnswerService
-from .audio import AudioCapture, speech_tracks, _has_speech_signal, _subtract_spill
+from .audio import AudioCapture, speech_tracks, _align_playback_packets, _has_speech_signal, _subtract_spill
 from .continuous import ContinuousTranscript
 from .providers import connection_identity
 from .provider_errors import ProviderError
@@ -194,11 +194,9 @@ class SessionController:
             self.on_status(generation, retry_status(seconds, attempt, limit))
 
         parts = {}
-        for source, samples in window.speech(settings).items():
+        token.check()
+        for source, samples in window.speech(settings, self._remove_playback_audio).items():
             token.check()
-            samples = self._remove_playback_audio(samples, window.spans, source)
-            if samples is None:
-                continue
             remaining = progress.retry_at - time.monotonic()
             if remaining > TranscriptionService.MAX_RETRY_WAIT:
                 raise STTBusyError("Сервис распознавания ещё занят. Повторите запись позже.")
@@ -325,13 +323,21 @@ class SessionController:
         if samples is None or self.echo is None:
             return samples
         span = self._audio_span(spans, source)
+        references = self.echo.audio_references(span, split_stalls=True)
+        if not references:
+            return samples
         residual = samples
-        for reference, timing in self.echo.audio_references(span, split_stalls=True):
+        for reference, timing in references:
             # The playback reference is exact application audio. A lower
             # threshold retains the overlapping speaker after subtraction.
             residual = _subtract_spill(residual, reference, span, timing, min_similarity=.40, playback=True)
         if residual is not samples and not _has_speech_signal(residual):
             return None
+        packets = self.echo.audio_references(span, packets=True)
+        if packets:
+            residual = _align_playback_packets(samples, span, packets, residual)
+            if residual is not samples and not _has_speech_signal(residual):
+                return None
         return residual
 
     def _publish_source(self, generation, source, text, final, ranges):
