@@ -58,7 +58,7 @@ export function MeetingControls({meeting, recording, generating, send, onSelect,
           <Plus size={17} aria-hidden="true"/>
         </IconButton>
       </div>
-      {(status || stopPrompt) && <span className="meeting-status" role="status" title={stopPrompt ? undefined : status}>
+      {(status || stopPrompt) && <span className="meeting-status" data-idle={meeting.status === 'idle' && !stopPrompt} role="status" title={stopPrompt ? undefined : status}>
         {stopPrompt ? 'Остановите запись, чтобы переключиться на раздельные дорожки MIC и SYS.' : status}
       </span>}
     </div>

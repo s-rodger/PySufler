@@ -218,13 +218,22 @@
   .app-shell .assistant-body .transcript-preview{max-height:24px;margin-bottom:2px}
   .compact .meeting-status{font-size:10px;margin:0}
 }
-@media(max-height:510px){
+@media (max-height:510px){
+  .compact .meeting-status[data-idle="true"]{display:none}
   .compact .assistant-page{min-height:170px}
   .compact .page-header{padding-block:3px}
-  .compact .connection-bar{padding-block:2px}
   .compact .meeting-toolbar .meeting-status:not(.failed){margin:0}
-  .compact .assistant-body .work-panels{--qfloor:72px;--afloor:92px;min-height:176px}
-  .compact .question-folded .work-panels{min-height:144px}
   .compact .assistant-body .answer-panel footer:not(:has(button)){display:none}
   .compact .assistant-body .answer-panel .panel-icon{display:none}
+  .compact .assistant-body .answer-panel footer:has(button){padding-block:0 3px}
+  .compact .assistant-body{padding-block:0}
+  .compact .assistant-body :is(.compact-sources,.service-status){margin-block:0 2px}
+  .compact .assistant-body .meeting-controls{margin-bottom:3px}
+  .compact .assistant-body .work-panels{--qfloor:68px;--afloor:86px;min-height:164px}
+  .compact .question-folded .work-panels{min-height:130px}
+  .app-shell.compact .archive-indicator{min-height:34px;padding-block:2px;margin-bottom:3px}
+  .compact .archive-indicator .button{min-height:28px;padding-block:4px}
+  .compact .connection-bar{padding-block:1px;margin-block:0 3px}
+  .compact .connection-bar>.combo{min-height:28px;padding-block:4px}
+  .compact .assistant-actions{padding-block:3px 0}
 }
