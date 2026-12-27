@@ -52,10 +52,14 @@ function Connection({state}: {state: State}) {
 }
 function Meter({value}: {value: number}) { return <span className="meter" aria-label={`Уровень ${Math.round(value * 100)}%`}>{Array.from({length:12},(_,i) => <i key={i} className={value * 12 > i ? 'lit' : ''}/>)}</span> }
 
-function Assistant({state,send,question,setQuestion}: {state:State;send:Send;question:string;setQuestion:(v:string)=>void}) {
+function Assistant({state,send,question,setQuestion,request,openMemory}: {state:State;send:Send;question:string;
+  setQuestion:(v:string)=>void;request:(details?:boolean)=>void;openMemory:()=>void}) {
   const panel = useRef<HTMLDivElement>(null), answer = useRef<HTMLDivElement>(null), questionArea = useRef<HTMLTextAreaElement>(null)
   const [split,setSplit] = useState(state.ui.split)
   const compact=state.ui.mode==='compact', folded=compact&&!!state.ui.compactQuestionCollapsed
+  const source=state.answerSource||'llm'
+  const [approveAuto,setApproveAuto]=useState(false)
+  useEffect(()=>setApproveAuto(false),[state.activeProfile])
   const recordHint=state.capture?.active?(state.audio.recording?
     'Остановить только суфлёр. Записью встречи можно управлять выше.':
     'Включить суфлёр и обработку звука через активный STT.'):undefined
@@ -65,10 +69,10 @@ function Assistant({state,send,question,setQuestion}: {state:State;send:Send;que
   useEffect(()=>setSplit(state.ui.split),[state.ui.split])
   useEffect(() => {
     if(state.generating&&!wasGenerating.current)followAnswer.current=true
-    if(!state.generating&&!wasGenerating.current)answer.current?.scrollTo({top:0,behavior:'instant'})
+    if(!state.generating&&(state.memoryAnswer||!wasGenerating.current))answer.current?.scrollTo({top:0,behavior:'instant'})
     else if(followAnswer.current)answer.current?.scrollTo({top:answer.current.scrollHeight,behavior:'instant'})
     wasGenerating.current=state.generating
-  },[state.answer,state.generating])
+  },[state.answer,state.generating,state.memoryAnswer])
   useEffect(() => { if(!state.questionEdited&&state.transcript)questionArea.current?.scrollTo({top:questionArea.current.scrollHeight,behavior:'instant'}) },[state.transcript])
   const updateSource = (key: 'mic_enabled' | 'system_audio_enabled', value: boolean) => void send('settings:save',{[key]:value})
   const deviceOptions = (sys:boolean) => [{id:'auto',label:sys?'Авто WASAPI':'По умолчанию'}, ...(sys?state.devices.loopbacks:state.devices.inputs).map(d=>({id:String(d.id),label:d.name}))]
@@ -83,6 +87,26 @@ function Assistant({state,send,question,setQuestion}: {state:State;send:Send;que
     <div className="assistant-body">
     <ServiceStatus state={state} send={send}/>
     <AgentContext state={state}/>
+    <div className="assistant-memory-controls">
+      <Combo label="Источник ответа" value={source} disabled={state.generating}
+        options={[{id:'llm',label:'Обычный ответ'},{id:'memory',label:'Память встреч'},{id:'mixed',label:'Память и знания модели'}]}
+        onChange={mode=>void send('answer:source',{mode})}/>
+      {source!=='llm'&&<Button disabled={state.generating||(state.audio.recording&&!state.voiceQuestion)}
+        onClick={()=>void send('record:voiceQuestion')}><Mic size={15}/>{state.voiceQuestion&&state.audio.recording?'Остановить вопрос':'Голосовой вопрос'}</Button>}
+      {source!=='llm'&&!compact&&<Button aria-pressed={!!state.memoryAuto} disabled={state.generating}
+        onClick={()=>state.memoryAuto?void send('answer:memoryAuto',{enabled:false}):setApproveAuto(true)}>
+        {state.memoryAuto?'Память по ходу встречи · вкл.':'Включить память по ходу встречи'}</Button>}
+      {(state.library?.busy==='assistantMemory'||state.memoryAnswer)&&<small role="status">
+        {state.library?.busy==='assistantMemory'?state.library.message:state.memoryAnswer?.status==='ready'?
+          'Ответ получен':state.memoryAnswer?.status==='cancelled'?'Операция отменена':
+          state.memoryAnswer?.status==='error'?'Ошибка поиска':'Контекст недоступен'}
+        {state.memoryAnswer?.degraded?' · доступен текстовый поиск':''}
+      </small>}
+    </div>
+    {approveAuto&&<Confirm title="Использовать память по ходу встречи?" variant="primary"
+      onCancel={()=>setApproveAuto(false)} onConfirm={()=>{setApproveAuto(false);void send('answer:memoryAuto',{enabled:true,confirmed:true})}}>
+      <p>Если включено обнаружение вопросов, подтверждённые записи могут передаваться выбранному AI-профилю, а фрагменты для поиска по смыслу — настроенному сервису embeddings. Разрешение действует до смены профиля или режима ответа.</p>
+    </Confirm>}
     {compact&&<div className="compact-sources">{state.capture?.active&&<strong>Суфлёр</strong>}<span>MIC: {sourceState(state.config.mic_enabled,state.audio.micOpen,state.audio.micLevel,state.audio.recording)}</span><span>SYS: {sourceState(state.config.system_audio_enabled,state.audio.sysOpen,state.audio.sysLevel,state.audio.recording)}</span></div>}
     {state.ui.mode !== 'compact' && <div className="source-toolbar">
       <div className="source-card"><div className="source-title"><Mic size={16}/><strong>MIC</strong><small>{sourceState(state.config.mic_enabled,state.audio.micOpen,state.audio.micLevel,state.audio.recording)}</small><Meter value={state.audio.micLevel}/><Toggle label="Включить MIC" checked={state.config.mic_enabled} disabled={state.audio.recording||state.capture?.active} onChange={v=>updateSource('mic_enabled',v)}/></div><Combo searchable label="Устройство микрофона" value={String(state.config.input_device ?? 'auto')} options={deviceOptions(false)} disabled={state.audio.recording||state.capture?.active} onChange={id=>void send('settings:save',{input_device:id==='auto'?null:Number(id)})}/></div>
@@ -101,12 +125,20 @@ function Assistant({state,send,question,setQuestion}: {state:State;send:Send;que
       </section>
       <div className="split-handle" role="separator" aria-label="Изменить размеры панелей" aria-orientation="horizontal" aria-valuenow={Math.round(split)} tabIndex={0} data-split={split} onPointerDown={moveSplit} onKeyDown={e=>{if(['ArrowUp','ArrowDown'].includes(e.key)){e.preventDefault();const n=Math.max(25,Math.min(70,split+(e.key==='ArrowDown'?3:-3)));setSplit(n);void send('ui:update',{split:n})}}}><span/></div>
       <section className="text-panel answer-panel"><header><div><span className="panel-icon accent"><Sparkles size={16}/></span><h2>Ответ</h2>{state.generating&&<span className="badge"><LoaderCircle className="spin" size={12}/> Формируется</span>}</div><div className="speech-controls"><SpeechControls speech={state.speech} send={send} disabled={!state.answer||state.generating} compact={state.ui.mode==='compact'}/><IconButton label="Копировать ответ" disabled={!state.answer} onClick={()=>void send('clipboard:copy',{field:'answer'})}><Copy size={16}/></IconButton></div></header>
-        <div ref={answer} onScroll={e=>{const el=e.currentTarget;followAnswer.current=el.scrollHeight-el.scrollTop-el.clientHeight<60}} className="answer-content" tabIndex={0} aria-label="Ответ помощника" aria-live={state.generating?'off':'polite'}>{state.answer?<div className="prose"><SafeMarkdown text={state.answer} onCopy={text=>void send('clipboard:code',{text})}/>{state.generating&&<span className="cursor"/>}</div>:<div className="answer-empty"><span><Sparkles size={28}/></span><h3>Ответ появится здесь</h3><p>Запишите разговор или напишите своими словами.<br/>Помощник использует выбранный AI-профиль.</p></div>}</div>
-        <footer>{state.ui.quickAnswers&&state.answer&&!state.generating?<button className="time-link" disabled={!question.trim()} onClick={()=>void send('answer:request',{question,details:true})}>Подробнее и источники<ArrowUpRight size={14}/></button>:<span>{state.generating?'Можно остановить в любой момент':'Проверьте ответ перед использованием'}</span>}<span>{state.answer.length.toLocaleString('ru-RU')} зн.</span></footer>
+        <div ref={answer} onScroll={e=>{const el=e.currentTarget;followAnswer.current=el.scrollHeight-el.scrollTop-el.clientHeight<60}} className="answer-content" tabIndex={0} aria-label="Ответ помощника" aria-live={state.generating?'off':'polite'}>{state.answer?<div className="prose"><SafeMarkdown text={state.answer} onCopy={text=>void send('clipboard:code',{text})}/>{state.generating&&<span className="cursor"/>}</div>:<div className="answer-empty"><span><Sparkles size={28}/></span><h3>Ответ появится здесь</h3><p>Запишите разговор или напишите своими словами.<br/>Помощник использует выбранный AI-профиль.</p></div>}
+          {!!state.memoryAnswer?.sources.length&&<details className="assistant-citations" open={!compact}>
+            <summary>Источники совещаний · {state.memoryAnswer.sources.length}</summary>
+            {state.memoryAnswer.sources.map(row=><div key={row.id}>{row.refs.map(ref=><button type="button" className="time-link" key={ref.ref}
+              title={ref.quote} disabled={state.generating} onClick={async()=>{if(await send('library:memorySource',{id:row.id,ref:ref.ref}))openMemory()}}>
+              {row.day.slice(0,10)} · {row.title} · {ref.at===null?'реплика '+ref.ref:clock(Math.floor(ref.at))}
+            </button>)}</div>)}
+          </details>}
+        </div>
+        <footer>{source==='llm'&&state.ui.quickAnswers&&state.answer&&!state.generating?<button className="time-link" disabled={!question.trim()} onClick={()=>request(true)}>Подробнее и источники<ArrowUpRight size={14}/></button>:<span>{state.generating?'Можно остановить в любой момент':'Проверьте ответ перед использованием'}</span>}<span>{state.answer.length.toLocaleString('ru-RU')} зн.</span></footer>
       </section>
     </div>
     </div>
-    <div className="assistant-actions"><Button variant="ghost" onClick={()=>{setQuestion('');void send('session:clear')}} disabled={!question&&!state.answer&&!state.generating}><Trash2 size={16}/>Очистить</Button>{state.ui.mode==='compact'&&<Button title={recordHint} variant={state.audio.recording?'danger':''} onClick={()=>void send('record:toggle')} disabled={!state.audio.recording&&!state.config.mic_enabled&&!state.config.system_audio_enabled}>{state.audio.recording?<Square size={14}/>:<Mic size={15}/>} {state.audio.recording?'Стоп':state.capture?.active?'Суфлёр':'Запись'} {clock(state.audio.seconds)}</Button>}<div className="spacer"/>{state.generating?<Button variant="danger" onClick={()=>void send('answer:cancel')}><Square size={14}/>Остановить AI <kbd>Esc</kbd></Button>:<Button variant="primary" disabled={!question.trim()} onClick={()=>void send('answer:request',{question})}><Sparkles size={17}/>Получить ответ <kbd>Ctrl ↵</kbd></Button>}</div>
+    <div className="assistant-actions"><Button variant="ghost" onClick={()=>{setQuestion('');void send('session:clear')}} disabled={!question&&!state.answer&&!state.generating}><Trash2 size={16}/>Очистить</Button>{state.ui.mode==='compact'&&<Button title={recordHint} variant={state.audio.recording?'danger':''} onClick={()=>void send('record:toggle')} disabled={!state.audio.recording&&!state.config.mic_enabled&&!state.config.system_audio_enabled}>{state.audio.recording?<Square size={14}/>:<Mic size={15}/>} {state.audio.recording?'Стоп':state.capture?.active?'Суфлёр':'Запись'} {clock(state.audio.seconds)}</Button>}<div className="spacer"/>{state.generating?<Button variant="danger" onClick={()=>void send('answer:cancel')}><Square size={14}/>Остановить AI <kbd>Esc</kbd></Button>:<Button variant="primary" disabled={!question.trim()} onClick={()=>request()}><Sparkles size={17}/>Получить ответ <kbd>Ctrl ↵</kbd></Button>}</div>
   </div>
 }
 
@@ -248,19 +280,27 @@ function Diagnostics({state,send}: {state:State;send:Send}) {
 
 export function Workspace({state,send}: {state:State;send:Send}) {
   const [aboutOpen,setAboutOpen]=useState(false)
+  const [memoryConsent,setMemoryConsent]=useState<string|null>(null)
   const [page,setPage]=useState<Page>('assistant'),[question,setQuestion]=useState(state.question),[draft,setDraft]=useState(clone(state.config))
   const previousConfig=useRef(JSON.stringify(state.config)), editing=useRef(false), questionRef=useRef(question)
   const dirty=JSON.stringify(draft)!==JSON.stringify(state.config), compact=state.ui.mode==='compact'
   questionRef.current=question
   useEffect(()=>{if(!editing.current)setQuestion(state.question)},[state.question])
-  useEffect(()=>{editing.current=false;setQuestion(state.question)},[state.activeProfile])
+  useEffect(()=>{editing.current=false;setQuestion(state.question);setMemoryConsent(null)},[state.activeProfile])
   useEffect(()=>{const next=JSON.stringify(state.config);if(next!==previousConfig.current){if(JSON.stringify(draft)===previousConfig.current)setDraft(clone(state.config));previousConfig.current=next}},[state.config])
   useEffect(()=>{
     const query=window.matchMedia?.('(prefers-color-scheme: dark)')
     const apply=()=>document.documentElement.dataset.theme=state.ui.theme==='system'?(query?.matches?'dark':'light'):state.ui.theme
     apply();query?.addEventListener('change',apply);return()=>query?.removeEventListener('change',apply)
   },[state.ui.theme])
-  useEffect(()=>{const keys=(e:KeyboardEvent)=>{if(document.querySelector('[role=dialog],.popover')||e.defaultPrevented)return;if((page==='assistant'||compact)&&e.ctrlKey&&e.key==='Enter'){e.preventDefault();if(!state.generating&&questionRef.current.trim())void send('answer:request',{question:questionRef.current})}if(e.key==='Escape'&&state.generating){e.preventDefault();void send('answer:cancel')}if(e.ctrlKey&&e.key===','){e.preventDefault();setPage('settings')}};window.addEventListener('keydown',keys);return()=>window.removeEventListener('keydown',keys)},[state.generating,send,page,compact])
+  const request=(details=false)=>{
+    const text=questionRef.current.trim()
+    if(!text||state.generating)return
+    if(!state.answerSource||state.answerSource==='llm'){
+      void send('answer:request',details?{question:text,details:true}:{question:text})
+    }else setMemoryConsent(text)
+  }
+  useEffect(()=>{const keys=(e:KeyboardEvent)=>{if(document.querySelector('[role=dialog],.popover')||e.defaultPrevented)return;if((page==='assistant'||compact)&&e.ctrlKey&&e.key==='Enter'){e.preventDefault();request()}if(e.key==='Escape'&&state.generating){e.preventDefault();void send('answer:cancel')}if(e.ctrlKey&&e.key===','){e.preventDefault();setPage('settings')}};window.addEventListener('keydown',keys);return()=>window.removeEventListener('keydown',keys)},[state.generating,state.answerSource,send,page,compact])
   const archive=state.capture?.active&&!state.capture.paused?state.capture:null
   const captureStatus=state.audio.recording?
     (archive?'Запись встречи и суфлёр':'Суфлёр слушает'):
@@ -275,9 +315,12 @@ export function Workspace({state,send}: {state:State;send:Send}) {
       {state.error&&<div className="error-banner" role="alert"><XCircle size={18}/><span>{state.error.message}</span>{state.error.retry&&<Button onClick={()=>void send('error:retry')}>Повторить</Button>}<IconButton label="Скрыть ошибку" onClick={()=>void send('error:dismiss')}><X size={16}/></IconButton></div>}
       <div className={`page-content ${page==='assistant'||compact?'is-assistant':''}`} onFocusCapture={e=>{if((e.target as HTMLElement).tagName==='TEXTAREA')editing.current=true}} onBlurCapture={e=>{if((e.target as HTMLElement).tagName==='TEXTAREA')editing.current=false}}>
         {state.library&&<Meetings key={active.scope+':'+active.id} visible={page==='meetings'&&!compact} state={state} send={send}/>}
-        {(page==='assistant'||compact)?<Assistant state={state} send={send} question={question} setQuestion={setQuestion}/>:page==='meetings'?null:page==='memory'?<MeetingMemory key={state.activeProfile} state={state} send={send} visit={()=>setPage('meetings')}/>:page==='profiles'?<Profiles state={state} send={send}/>:page==='audio'?<Audio state={state} draft={draft} setDraft={setDraft} dirty={dirty} save={()=>void save()} send={send}/>:page==='settings'?<Settings state={state} draft={draft} setDraft={setDraft} dirty={dirty} save={()=>void save()} send={send}/>:page==='voice'&&state.speech?<Voice key={state.activeProfile} speech={state.speech} send={send} inputs={state.devices.inputs} mic={state.config.input_device} meeting={state.audio.recording||!!state.capture?.active}/>:page==='mcp'?<Integrations key={state.activeProfile} state={state} send={send}/>:page==='history'?<HistoryPanel state={state} send={send} onOpen={()=>setPage('assistant')}/>:<Diagnostics state={state} send={send}/>}
+        {(page==='assistant'||compact)?<Assistant state={state} send={send} question={question} setQuestion={setQuestion} request={request} openMemory={()=>{setPage('meetings');if(compact)void send('window:mode')}}/>:page==='meetings'?null:page==='memory'?<MeetingMemory key={state.activeProfile} state={state} send={send} visit={()=>setPage('meetings')}/>:page==='profiles'?<Profiles state={state} send={send}/>:page==='audio'?<Audio state={state} draft={draft} setDraft={setDraft} dirty={dirty} save={()=>void save()} send={send}/>:page==='settings'?<Settings state={state} draft={draft} setDraft={setDraft} dirty={dirty} save={()=>void save()} send={send}/>:page==='voice'&&state.speech?<Voice key={state.activeProfile} speech={state.speech} send={send} inputs={state.devices.inputs} mic={state.config.input_device} meeting={state.audio.recording||!!state.capture?.active}/>:page==='mcp'?<Integrations key={state.activeProfile} state={state} send={send}/>:page==='history'?<HistoryPanel state={state} send={send} onOpen={()=>setPage('assistant')}/>:<Diagnostics state={state} send={send}/>}
       </div><footer className="status-bar"><span className={`dot ${state.audio.recording||archive?'recording':''}`}/><span title={captureStatus}>{captureStatus}</span><div className="spacer"/><span className={state.audio.micOpen||archive?.sources.includes('mic')?'source-active':''}>MIC</span><span className={state.audio.sysOpen||archive?.sources.includes('sys')?'source-active':''}>SYS</span><span className="private-label"><LockKeyhole size={12}/>Локальный интерфейс</span></footer></main>
-  </div><AgentConfirmation key={state.activeProfile} state={state} send={send}/>{aboutOpen&&<AboutDialog info={state.about} onClose={()=>setAboutOpen(false)}/>}</>
+  </div>{memoryConsent&&<Confirm title="Использовать память встреч?" variant="primary" onCancel={()=>setMemoryConsent(null)}
+    onConfirm={()=>{void send('answer:request',{question:memoryConsent,confirmed:true});setMemoryConsent(null)}}>
+    <p>В выбранный AI-профиль может уйти вопрос и до восьми подтверждённых записей. При включённых embeddings запрос и индексируемые фрагменты передаются настроенному сервису. Общие знания модели будут показаны отдельно.</p>
+  </Confirm>}<AgentConfirmation key={state.activeProfile} state={state} send={send}/>{aboutOpen&&<AboutDialog info={state.about} onClose={()=>setAboutOpen(false)}/>}</>
 }
 export default function App() {
   const {state,send,unavailable}=useNative()

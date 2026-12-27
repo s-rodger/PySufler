@@ -149,6 +149,8 @@ class WebBackend(QObject):
                       "devices": {"inputs": [], "loopbacks": []}}
         self.state.update(stt={"state":"idle", "message":"Не проверено", "seconds":None},
                           ai={"state":"idle", "message":"Готов", "seconds":None})
+        self.state.update(answerSource="llm", memoryAuto=False, memoryAnswer=None, voiceQuestion=False)
+        self._voice_question_generation = None
         self._stt_serial = 0
         self._probe_token = None
         self._stt_started = self._ai_started = None
@@ -200,7 +202,7 @@ class WebBackend(QObject):
                 "speech": self._public_speech(), "library": self.library.state(), "capture": self.library.meters(),
                 "config": {key: public_url(self.settings.get(key)) if key == "whisper_url" else self.settings.get(key)
                            for key in GLOBAL_KEYS}, "ui": dict(self.ui),
-                "audio": self.audio_state(), "generating": self.session.is_generating,
+                "audio": self.audio_state(), "generating": self.session.is_generating or self.library.job == "assistantMemory",
                 "history": self._history_entries()}
 
     def _public_stt(self):
@@ -340,19 +342,26 @@ class WebBackend(QObject):
             if "распоз" in text.lower() or "Whisper" in text or "текст" in text.lower():
                 stage = "error" if text.startswith("Ошибка") else "ready" if ("готов" in text or "Ничего" in text) else "processing"
                 self.state["stt"] = {"state":stage,"message":text,"seconds":round(time.monotonic()-self._stt_started,1) if self._stt_started else None}
+                if generation == self._voice_question_generation and stage in ("error","ready"):
+                    self.state["voiceQuestion"] = False
             if text.startswith("Ошибка"):
                 self._error(text)
             else:
-                self._emit({"status": text, "stt":self.state["stt"], "history": self._history_entries()})
+                self._emit({"status": text, "stt":self.state["stt"], "history": self._history_entries(),
+                            "voiceQuestion": self.state["voiceQuestion"]})
 
     def _transcript(self, generation, text, final):
         if self.session.is_current(generation):
             self.state["transcript"] = text
             if not self.state["questionEdited"]:
                 self.state["question"] = text
-            self._emit({"transcript": text, "question": self.state["question"]})
+            if final and generation == self._voice_question_generation:
+                self.state["voiceQuestion"] = False
+            self._emit({"transcript": text, "question": self.state["question"], "voiceQuestion": self.state["voiceQuestion"]})
 
     def _source_transcript(self, generation, source, text, final, ranges=()):
+        if generation == self._voice_question_generation:
+            return
         if self.session.is_current(generation) and self.meeting.mode != "manual":
             self.meeting.ingest(text, source, final=final, ranges=ranges)
             if final:
@@ -384,6 +393,7 @@ class WebBackend(QObject):
 
     def _advance_meeting(self):
         if (self._closed or self.meeting.mode == "manual" or self.session.is_generating
+                or self.library.job == "assistantMemory" or self.state["voiceQuestion"]
                 or self._meeting_running or self._meeting_user_edit or time.monotonic() < self._meeting_next_at):
             return
         item = self.meeting.next_question()
@@ -391,12 +401,27 @@ class WebBackend(QObject):
             return
         self._meeting_selected = item["id"]
         self.state.update(question=item["text"], questionEdited=True)
-        self._request_answer(item["text"], automatic=True)
+        mode = self.state["answerSource"]
+        if self.state["memoryAuto"] and mode != "llm":
+            if self.library.token:
+                self.meeting.finish(item["id"], "cancelled")
+                return
+            try:
+                self._memory_request(item["text"], mode)
+                self._meeting_running = item["id"]
+                self.meeting.finish(item["id"], "running")
+            except RuntimeError as exc:
+                self.meeting.finish(item["id"], "error")
+                self._meeting_user_edit = True
+                self._error(str(exc))
+        else:
+            self._request_answer(item["text"], automatic=True)
         self._emit()
 
     def _request_answer(self, question, *, automatic=False, details=False):
-        if self.session.is_generating:
+        if self.session.is_generating or self.library.job == "assistantMemory":
             return
+        self.state["memoryAnswer"] = None
         try:
             require_chat(self.profiles.record(self.profiles.active_id), self.settings["llm_model"])
         except RuntimeError as exc:
@@ -424,6 +449,25 @@ class WebBackend(QObject):
         if not automatic and self.state["questionEdited"]:
             self.history.append(self.settings, "transcript.txt", question)
         self.session.request_answer(question)
+
+    def _memory_request(self, question, mode):
+        if self.session.is_generating or self.library.token:
+            raise RuntimeError("Дождитесь завершения или отмените текущее действие.")
+        if len(question) > 1600:
+            raise RuntimeError("Для поиска по памяти сократите вопрос до 1600 символов.")
+        self._retry = None
+        self.library.assistant_memory(mode, question)
+        self.state.update(question=question, answer="", memoryAnswer=None, error=None)
+
+    def _memory_response(self, result):
+        response = result.get("assistant")
+        if not response:
+            self.state["memoryAnswer"] = {"status": "error" if result.get("error") else "cancelled",
+                                          "sources": []}
+            self._end_meeting_answer("error" if result.get("error") else "cancelled")
+            return
+        self.state.update(answer=response["text"], memoryAnswer={k:v for k,v in response.items() if k != "text"})
+        self._end_meeting_answer("answered", response["text"])
 
     def _end_meeting_answer(self, status, answer=""):
         if self._meeting_running:
@@ -531,6 +575,9 @@ class WebBackend(QObject):
         self.settings = settings
         if switched or self.library.token:
             self.library.reset()
+        if switched or changed:
+            self.state.update(answerSource="llm",memoryAuto=False,memoryAnswer=None,voiceQuestion=False)
+            self._voice_question_generation = None
         self._job += 1
         if self._job_token:
             self._job_token.cancel()
@@ -862,12 +909,33 @@ class WebBackend(QObject):
             self._end_meeting_answer("cancelled")
             self.agent.cancel()
             self.session.cancel_answer()
+            if self.library.job == "assistantMemory":
+                self.library.token.cancel()
+        elif action == "answer:source":
+            mode = data.get("mode")
+            if mode not in ("llm","memory","mixed") or self.library.job == "assistantMemory" or self.session.is_generating:
+                raise RuntimeError("Остановите ответ перед изменением источника.")
+            if mode != self.state["answerSource"]:
+                self.state.update(answerSource=mode,memoryAuto=False)
+        elif action == "answer:memoryAuto":
+            if data.get("enabled") is True and (data.get("confirmed") is not True or self.state["answerSource"] == "llm"):
+                raise RuntimeError("Выберите память и подтвердите автоматическую передачу.")
+            self.state["memoryAuto"] = data.get("enabled") is True
+            if self.state["memoryAuto"]:
+                self._meeting_user_edit = False
         elif action == "answer:request":
             question = str(data.get("question", self.state["question"])).strip()
             if not question:
                 raise RuntimeError("Введите вопрос или запишите речь")
-            self._request_answer(question, details=data.get("details") is True)
+            if self.state["answerSource"] == "llm":
+                self._request_answer(question, details=data.get("details") is True)
+            else:
+                if data.get("confirmed") is not True:
+                    raise RuntimeError("Подтвердите использование памяти для этого ответа.")
+                self._memory_request(question, self.state["answerSource"])
         elif action == "answer:cancel":
+            if self.library.job == "assistantMemory":
+                self.library.token.cancel()
             if self._meeting_running:
                 self._meeting_user_edit = True
             self._end_meeting_answer("cancelled")
@@ -878,13 +946,20 @@ class WebBackend(QObject):
                 raise RuntimeError("Остановите запись перед началом новой встречи")
             self._new_meeting()
             self.agent.cancel()
+            if self.library.job == "assistantMemory":
+                self.library.reset()
             self.session.clear()
-            self.state.update(question="", answer="", transcript="", questionEdited=False, error=None)
+            self._voice_question_generation = None
+            self.state.update(question="", answer="", transcript="", questionEdited=False, error=None,
+                              memoryAnswer=None, voiceQuestion=False)
             self._retry = self._pending_answer = None
             self.settings.pop("_history_session", None)
             self.state["ai"]={"state":"idle","message":"Готов","seconds":None}
-        elif action == "record:toggle":
+        elif action in ("record:toggle", "record:voiceQuestion"):
+            voice = action == "record:voiceQuestion"
             if self.session.audio.running:
+                if voice and not self.state["voiceQuestion"]:
+                    raise RuntimeError("Остановите текущую запись перед голосовым вопросом.")
                 self._stt_started=time.monotonic()
                 self.state["stt"]={"state":"processing","message":"Распознаю…","seconds":None}
                 self.session.stop_recording()
@@ -898,7 +973,15 @@ class WebBackend(QObject):
                 self.settings["_history_session"] = uuid.uuid4().hex
                 self._end_meeting_answer("cancelled")
                 self.meeting.new_capture()
-                self.session.start_recording({**self.settings, "_meeting_split_sources": self.meeting.mode != "manual"})
+                runtime = {**self.settings, "_meeting_split_sources": self.meeting.mode != "manual"}
+                if voice:
+                    runtime.update(mic_enabled=True, system_audio_enabled=False, stt_processing_mode="final",
+                                   live_transcription=False, _meeting_split_sources=False)
+                self.session.start_recording(runtime)
+                self._voice_question_generation = self.session.generation if voice else None
+                self.state["voiceQuestion"] = voice
+                if voice:
+                    self.state.update(question="",transcript="",questionEdited=False)
                 self._record_started = time.monotonic()
                 self._stt_started = None
                 self.state["stt"]={"state":"listening","message":"Слушаю","seconds":None}

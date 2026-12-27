@@ -52,7 +52,8 @@ def groups(query, vocabulary=(), *, related=False):
         options, width = [], 1
         for variants in alternatives:
             for variant in variants:
-                if variant and len(variant) >= width and words[:len(variant)] == list(variant):
+                if (variant and len(variant) >= width
+                        and [_stem(word) for word in words[:len(variant)]] == [_stem(word) for word in variant]):
                     if len(variant) > width:
                         options.clear()
                     width = len(variant)

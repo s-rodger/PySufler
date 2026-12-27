@@ -12,7 +12,8 @@ import time
 from .meeting_store import ID
 from . import memory_query
 from .memory_reports import report_period
-from .memory_embeddings import embedding_settings
+from .memory_embeddings import VectorCache, embedding_settings
+import config_manager as config
 from .minutes import JIRA, _generate
 from .provider_errors import ProviderError
 
@@ -261,7 +262,17 @@ class MeetingMemory:
                 if self._fts(db):
                     db.execute("DELETE FROM search WHERE id IN (SELECT id FROM facts WHERE meeting=?)", (mid,))
                 db.execute("DELETE FROM meetings WHERE id=?", (mid,))
-            return count
+        if count or known.keys() - present:
+            self.prune_vectors()
+        return count
+
+    def prune_vectors(self):
+        cache = VectorCache(self.library)
+        if cache.path.exists():
+            with self.connect() as db:
+                active = {cache.identity(dict(r)) for r in db.execute(
+                    "SELECT id,revision,text FROM facts WHERE active=1 AND confirmed=1")}
+            cache.prune(active)
 
     def search(self, filters, *, limit=60, confirmed=False, relaxed=False, historical=False,
                vocabulary=(), related=False, count=False):
@@ -288,6 +299,14 @@ class MeetingMemory:
                 values.append(memory_query.fold(owner))
             if filters.get("queue"):
                 where.append("f.status='pending' AND f.kind IN ('decision','task','question','system','jira')")
+                order = """CASE f.kind WHEN 'decision' THEN 0 WHEN 'task' THEN 1
+                           WHEN 'question' THEN 2 ELSE 3 END, """ + order
+                category = filters.get("category")
+                if category in ("decision","task","question"):
+                    where.append("f.kind=?")
+                    values.append(category)
+                elif category == "support":
+                    where.append("f.kind IN ('system','jira')")
             if filters.get("unfinished"):
                 where.append("f.kind='task' AND f.status IN ('open','progress')")
             if filters.get("deadline") in ("overdue", "upcoming"):
@@ -349,18 +368,27 @@ class MeetingMemory:
         with self.connect() as db:
             db.execute("INSERT OR REPLACE INTO metadata VALUES('owner',?)", (_text(value, 120),))
 
-    def embeddings(self):
-        if not self.library.key.startswith("personal-"):
-            return {"url": "", "model": ""}
+    def embeddings(self, *, private=False):
         with self.connect() as db:
             row = db.execute("SELECT value FROM metadata WHERE key='embeddings'").fetchone()
-            return embedding_settings(**json.loads(row[0])) if row else {"url": "", "model": ""}
+        saved = json.loads(row[0]) if row else {}
+        settings = embedding_settings(saved.get("url",""), saved.get("model",""), saved.get("api","ollama"),
+                                      saved.get("enabled", bool(saved.get("model"))))
+        protected = saved.get("protected", "")
+        settings["hasKey"] = bool(protected)
+        if private and protected:
+            settings["key"] = config._dpapi_unprotect(protected)
+        return settings
 
-    def save_embeddings(self, url, model):
-        if not self.library.key.startswith("personal-"):
-            raise RuntimeError("Поиск по смыслу через embeddings доступен в личной библиотеке.")
-        settings = embedding_settings(url, model)
+    def save_embeddings(self, url, model, api="ollama", enabled=True, *, key=None):
+        settings = embedding_settings(url, model, api, enabled)
         with self.connect() as db:
+            row = db.execute("SELECT value FROM metadata WHERE key='embeddings'").fetchone()
+            old = json.loads(row[0]) if row else {}
+            if key is not None:
+                settings["protected"] = config._dpapi_protect(key) if key else ""
+            elif settings["url"] == old.get("url"):
+                settings["protected"] = old.get("protected","")
             db.execute("INSERT OR REPLACE INTO metadata VALUES('embeddings',?)", (_json(settings),))
 
     def candidates(self, filters, question, vocabulary=(), *, confirmed=True):
@@ -371,8 +399,9 @@ class MeetingMemory:
         scopes = ("поруч", "ответствен", "отвеч", "вопрос", "решил", "решени", "предыдущ",
                   "прошл", "совещан", "встреч", "изменил", "изменени", "сравнени", "уточнил", "обсуждал",
                   "открыт", "требу", "выполн", "противореч", "расхожд")
-        stop = {"что", "кто", "когда", "как", "какие", "были", "нужно", "следующем", "остались",
-                "эта", "эту", "задача", "задачу", "дейлике", "поднять", "можно", "это"}
+        stop = {"что", "кто", "когда", "как", "какие", "какая", "какой", "какое", "какую", "были",
+                "нужно", "следующем", "остались", "эта", "эту", "задача", "задачу", "дейлике",
+                "поднять", "можно", "это", "про", "для", "нам", "уже", "там", "где"}
         terms = [t for t in re.findall(r"\w+", query) if len(t) >= 3 and t not in stop
                  and not t.startswith(scopes)]
         local = {**filters, "query": " ".join(terms), "offset": 0}
@@ -439,6 +468,7 @@ class MeetingMemory:
                           project=:project,status=:status,confirmed=:confirmed,revision=:revision WHERE id=:id""", record)
             self._history(db, record)
             self._index(db, record)
+        self.prune_vectors()
 
     def related(self, identifier):
         with self.connect() as db:
@@ -508,6 +538,7 @@ class MeetingMemory:
                     or src.execute("SELECT value FROM metadata WHERE key='version'").fetchone() != ("1",)):
                 raise RuntimeError("Копия повреждена, несовместима или относится к другой библиотеке.")
             src.backup(dst)
+        self.prune_vectors()
 
 
 def prepare(memory, filters, vocabulary=(), *, report=False):
@@ -520,10 +551,12 @@ def prepare(memory, filters, vocabulary=(), *, report=False):
     def select(confirmed=True, **extra):
         return memory.search({**base, **extra}, limit=120 if report else 60,
                              confirmed=confirmed, vocabulary=vocabulary)
+    # Current commitments carry forward regardless of the period selected for decisions.
+    obligations = {} if report else {"since":"", "until":""}
     data = {
-        "open": select(kind="task", unfinished=True),
-        "deadlines": select(deadline="upcoming"),
-        "overdue": select(deadline="overdue"),
+        "open": select(kind="task", unfinished=True, **obligations),
+        "deadlines": select(deadline="upcoming", **obligations),
+        "overdue": select(deadline="overdue", **obligations),
         "questions": select(kind="question", status="open"),
         "decisions": select(kind="decision"),
     }
@@ -552,7 +585,8 @@ def overview_counts(memory, filters, vocabulary=()):
                        ("questions", {"kind": "question", "status": "open"}),
                        ("deadlines", {"deadline": "upcoming"}), ("overdue", {"deadline": "overdue"}),
                        ("pending", {"queue": True})):
-        counts[key] = memory.search({**base, **extra}, limit=0, confirmed=key != "pending",
+        carry = {"since":"", "until":""} if key in ("open","deadlines","overdue") else {}
+        counts[key] = memory.search({**base, **carry, **extra}, limit=0, confirmed=key != "pending",
                                     count=True, vocabulary=vocabulary)["total"]
     if not any(base.get(key) for key in ("project", "query", "owner", "task", "meeting", "since", "until")):
         with memory.connect() as db:

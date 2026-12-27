@@ -6,7 +6,8 @@ from unittest.mock import patch
 
 from pysufler.meeting_memory import MeetingMemory, answer, prepare, overview_counts
 from pysufler.memory_reports import export_report
-from pysufler.memory_embeddings import hybrid_rank
+from pysufler.memory_embeddings import VectorCache, allow_route, hybrid_rank, probe
+from pysufler.memory_assistant import respond
 from pysufler.meeting_store import Library
 from pysufler.streaming import CancellationToken
 
@@ -173,11 +174,11 @@ class MeetingMemoryTests(unittest.TestCase):
         self.memory.save_embeddings(**settings)
         self.assertTrue(self.memory.embeddings()["url"].endswith("/api/embed"))
         with self.assertRaises(RuntimeError):
-            self.memory.save_embeddings("http://example.test", "model")
+            self.memory.save_embeddings("http://user@example.test", "model")
         work = MeetingMemory(Library(self.path, {"connection_scope":"work","active_profile_id":"demo"}))
         self.assertEqual(work.embeddings()["model"], "")
         with self.assertRaises(RuntimeError):
-            work.save_embeddings(**settings)
+            allow_route(self.memory.embeddings(),"work",{"_work_gateway":True,"llm_url":"https://example.test/v1/chat/completions"})
         lexical = [{"id":"literal","text":"точное совпадение"}]
         pool = [{"id":"semantic","text":"близкий смысл"},{"id":"other","text":"другая запись"}]
         with patch("pysufler.memory_embeddings.http_events", side_effect=[
@@ -185,3 +186,50 @@ class MeetingMemoryTests(unittest.TestCase):
         ]):
             result = hybrid_rank(self.memory.embeddings(), "запрос", lexical, pool, self.token)
         self.assertEqual([row["id"] for row in result], ["literal","semantic"])
+
+    def test_openai_response_order_and_separate_bearer(self):
+        settings={"url":"https://example.test/v1/embeddings","api":"openai","model":"small","key":"demo-value"}
+        with patch("pysufler.memory_embeddings.http_events",return_value=[{"data":[{"index":0,"embedding":[1,2]}]}]) as call:
+            self.assertEqual(probe(settings,self.token),2)
+        self.assertEqual(call.call_args.args[1],{"Authorization":"Bearer demo-value"})
+        with self.assertRaises(RuntimeError):
+            allow_route({**settings,"url":"http://192.0.2.1/api/embed"},"personal",{})
+
+    def test_vector_cache_reuses_then_removes_changed_evidence(self):
+        fixture(self.lib, 7)
+        self.memory.refresh(self.token)
+        row, = self.memory.search({"kind":"decision"})["items"]
+        self.memory.update(row["id"],{"confirmed":True,"revision":1})
+        row, = self.memory.search({"kind":"decision"},confirmed=True)["items"]
+        cache=VectorCache(self.lib)
+        cfg={"url":"http://127.0.0.1/api/embed","model":"test"}
+        with patch("pysufler.memory_embeddings.http_events",return_value=[{"embeddings":[[1,0]]}]) as events:
+            hybrid_rank(cfg,"вопрос",[],[row],self.token,cache=cache)
+            self.assertEqual(events.call_count,2)
+            hybrid_rank(cfg,"вопрос",[],[row],self.token,cache=cache)
+            self.assertEqual(events.call_count,3)
+            self.memory.update(row["id"],{"revision":2,"text":"Уточнили исходную договорённость."})
+            saved, = self.memory.search({"kind":"decision"},confirmed=True)["items"]
+            hybrid_rank(cfg,"вопрос",[],[saved],self.token,cache=cache)
+            self.assertEqual(events.call_count,5)
+
+    def test_current_obligations_and_priority_of_review(self):
+        old=fixture(self.lib,1)
+        self.memory.refresh(self.token)
+        self.assertEqual(self.memory.search({"queue":True})["items"][0]["kind"],"decision")
+        self.assertEqual({r["kind"] for r in self.memory.search({"queue":True,"category":"task","meeting":old["id"]})["items"]},{"task"})
+        row,=self.memory.search({"kind":"task"})["items"]
+        self.memory.update(row["id"],{"confirmed":True,"revision":1})
+        self.assertEqual(len(prepare(self.memory,{"since":"2026-03-20"})["open"]),1)
+
+    def test_mixed_response_keeps_general_text_separate_from_citations(self):
+        m=fixture(self.lib,1,"Решили сохранить стенд DEMO-3.")
+        self.memory.refresh(self.token)
+        row,=self.memory.search({"kind":"decision"})["items"]
+        self.memory.update(row["id"],{"confirmed":True,"revision":1})
+        with patch("pysufler.meeting_memory._generate",return_value='{"ids":[1]}'), patch(
+                "pysufler.memory_assistant._generate",return_value="Тестовый стенд используют для проверок.") as general:
+            result=respond(self.memory,{},"personal","mixed","Что решили по DEMO-3?",[],self.token,lambda _:None)
+        self.assertEqual(result["sources"][0]["meeting"],m["id"])
+        self.assertIn("Общие знания модели",result["text"])
+        self.assertNotIn("Решили сохранить стенд",str(general.call_args))

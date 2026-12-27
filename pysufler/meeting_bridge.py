@@ -10,7 +10,7 @@ import time
 import weakref
 
 from PySide6.QtCore import QObject, QUrl, Signal
-from PySide6.QtWidgets import QFileDialog
+from PySide6.QtWidgets import QFileDialog, QInputDialog, QLineEdit
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
 
 from . import meeting_media as media
@@ -19,7 +19,8 @@ from . import meeting_workflow as workflow
 from . import meeting_memory as memory
 from .meeting_export import export
 from .memory_reports import export_report, report_period
-from .memory_embeddings import hybrid_rank
+from .memory_embeddings import VectorCache, allow_route, embedding_settings, hybrid_rank, probe as embedding_probe
+from .memory_assistant import respond as memory_respond
 from .memory_query import issue_id
 from .meeting_processing import MeetingProcessing, entries, export_dictionary, hints, load_dictionary, suggest
 from .meeting_store import Library, Recorder, clock_text, lock_record, partition
@@ -390,6 +391,8 @@ class MeetingBridge(QObject):
         self.job, self.token = "", None
         self.workflow_state = None
         self.message, self.error = result.get("message", ""), result.get("error", "")
+        if kind == "assistantMemory":
+            self.backend._memory_response(result)
         if "current" in result:
             self.current = result["current"]
             self.answer = None
@@ -404,7 +407,26 @@ class MeetingBridge(QObject):
             self.rows = result["items"]
         if kind in ("import", "compress") and "current" not in result:
             self.rows = self.lib.search(self.query)
-        self._emit()
+        if kind == "assistantMemory":
+            self.backend._emit()
+        else:
+            self._emit()
+
+    def assistant_memory(self, mode, question, *, local_only=False):
+        if not self.lib or self.lib.key != partition(self.backend.settings):
+            raise RuntimeError("Выберите библиотеку профиля.")
+        store, settings = memory.MeetingMemory(self.lib), self._llm_config(dict(self.backend.settings))
+        vocabulary = self._dictionary()
+        scope = self.options.scope
+        authorized = not local_only and (scope == "personal" or bool(settings.get("_work_gateway") and not uses_hub(settings)))
+        if mode == "mixed" and not authorized:
+            raise RuntimeError("Для рабочего ответа выберите разрешённое прямое AI-подключение.")
+
+        def work(token, progress):
+            store.refresh(token, [row["term"] for row in vocabulary if row["kind"] == "system"])
+            return {"assistant": memory_respond(store, settings, scope, mode, question, vocabulary, token, progress,
+                                                 llm_allowed=authorized)}
+        self._run("assistantMemory", "Ищу сведения в памяти", work)
 
     def stop_preview(self):
         self._played = ""
@@ -606,6 +628,19 @@ class MeetingBridge(QObject):
                 raise RuntimeError("Для AI-поиска в рабочей памяти выберите разрешённый прямой рабочий шлюз.")
             if data.get("confirmed") is not True:
                 raise RuntimeError("Подтвердите отправку найденных сведений.")
+        if action in ("memoryEmbeddingKey", "memoryEmbeddingUnkey"):
+            settings = store.embeddings()
+            if not settings["url"]:
+                raise RuntimeError("Сначала сохраните параметры embeddings.")
+            if action == "memoryEmbeddingKey":
+                allow_route({**settings, "key": True}, self.options.scope, self._llm_config(config))
+                key, ok = QInputDialog.getText(self.backend.parent(), "Ключ embeddings",
+                                               "Ключ Windows DPAPI", QLineEdit.Password)
+                if not ok or not key.strip():
+                    return
+            else:
+                key = ""
+            store.save_embeddings(settings["url"],settings["model"],settings["api"],settings["enabled"],key=key.strip())
         vocabulary = self._dictionary()
         systems = [row["term"] for row in vocabulary if row["kind"] == "system"]
 
@@ -617,8 +652,20 @@ class MeetingBridge(QObject):
             elif action == "memoryOwner":
                 store.set_owner(data.get("owner"))
             elif action == "memoryEmbeddings":
-                store.save_embeddings(data.get("url", ""), data.get("model", ""))
+                route = embedding_settings(data.get("url",""),data.get("model",""),data.get("api","ollama"),
+                                           data.get("enabled") is True)
+                if route["model"]:
+                    allow_route(route, self.options.scope, self._llm_config(config))
+                store.save_embeddings(route["url"],route["model"],route["api"],route["enabled"])
                 message = "Настройки поиска сохранены"
+            elif action in ("memoryEmbeddingKey","memoryEmbeddingUnkey"):
+                message = "Учётные данные embeddings обновлены"
+            elif action == "memoryEmbeddingProbe":
+                settings = store.embeddings(private=True)
+                if not settings["model"]:
+                    raise RuntimeError("Сначала сохраните модель embeddings.")
+                allow_route(settings, self.options.scope, self._llm_config(config))
+                message = f"Embeddings доступны · размерность {embedding_probe(settings, token)}"
             elif action == "memoryRelated":
                 extra["detail"] = {"id": data.get("id"), **store.related(data.get("id"))}
             elif action == "memorySupersede":
@@ -638,9 +685,10 @@ class MeetingBridge(QObject):
                                    "local": local, "retrievalMs": retrieval_ms}
             elif action == "memorySemantic":
                 query = memory._text(filters.get("query", ""), 500)
-                settings = store.embeddings()
-                if data.get("confirmed") is not True or not query or not settings["model"]:
-                    raise RuntimeError("Настройте и подтвердите локальный поиск по смыслу.")
+                settings = store.embeddings(private=True)
+                if data.get("confirmed") is not True or not query or not settings["enabled"]:
+                    raise RuntimeError("Настройте и подтвердите поиск по смыслу.")
+                allow_route(settings, self.options.scope, self._llm_config(config))
                 lexical = store.search(filters, limit=16, vocabulary=vocabulary)["items"]
                 issue = issue_id(query)
                 pool_filters = {**filters, "query": "", "offset": 0}
@@ -649,15 +697,15 @@ class MeetingBridge(QObject):
                         pool_filters["task"] = issue[0]
                     elif filters["task"].casefold() != issue[0].casefold():
                         pool_filters["task"] = "нет совпадения"
-                pool = store.search(pool_filters, limit=48, confirmed=True, vocabulary=vocabulary)["items"]
+                pool = store.search(pool_filters, limit=1500, confirmed=True, vocabulary=vocabulary)["items"]
                 try:
                     started = time.perf_counter()
-                    found = hybrid_rank(settings, query, lexical, pool, token) if pool else lexical
+                    found = hybrid_rank(settings, query, lexical, pool, token, cache=VectorCache(lib)) if pool else lexical
                     extra["answer"] = {"text": "Результаты полнотекстового поиска и поиска по смыслу.",
                                        "items": found, "status": "semantic", "local": lexical,
                                        "elapsedMs": round((time.perf_counter() - started) * 1000)}
                 except (RuntimeError, ValueError, KeyError, TypeError):
-                    extra["answer"] = {"text": "Локальные embeddings недоступны. Показаны результаты полнотекстового поиска.",
+                    extra["answer"] = {"text": "Embeddings недоступны. Показаны результаты полнотекстового поиска.",
                                        "items": [], "status": "semantic_unavailable", "local": lexical}
             elif action in ("memoryOverview", "memoryReport", "memoryExport"):
                 period = action == "memoryReport" or data.get("period") is True

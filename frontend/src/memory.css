@@ -26,3 +26,9 @@
 .memory-page .rec-buttons { display:flex; align-items:center; flex-direction:row; }
 .memory-filters>.rec-buttons:last-child { grid-column:1/-1; }
 .memory-page textarea,.memory-editor textarea { width:100%; min-height:4rem; resize:vertical; }
+.assistant-memory-controls { display:flex; flex-wrap:wrap; align-items:center; gap:.45rem; min-width:0; }
+.assistant-memory-controls .combo { width:auto; min-width:10rem; max-width:100%; }
+.assistant-memory-controls small { color:var(--muted); }
+.assistant-citations { margin:.75rem 0; overflow-wrap:anywhere; }
+.assistant-citations summary { cursor:pointer; }
+.assistant-citations button { display:block; text-align:left; white-space:normal; overflow-wrap:anywhere; }

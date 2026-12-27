@@ -77,7 +77,7 @@ export interface MemoryView {
   items:MemoryFact[]; more:boolean; owner:string; fts:boolean; meetings:{id:string;title:string}[]
   overview?:Record<string,MemoryFact[]>
   counts?:Record<string,number>
-  embeddings?:{url:string;model:string}
+  embeddings?:{url:string;model:string;api:string;enabled:boolean;hasKey:boolean}
   report?:{groups:Record<string,MemoryFact[]>;period:[string,string]}
   answer?:{text:string;items:MemoryFact[];local?:MemoryFact[];status?:string;candidates?:number;
     retrievalMs?:number;contextBytes?:number;firstMs?:number|null;elapsedMs?:number}
@@ -96,6 +96,10 @@ export interface Library {
 }
 export interface State {
   library?:Library
+  answerSource?:'llm'|'memory'|'mixed'
+  memoryAuto?:boolean
+  memoryAnswer?:{status:string;sources:MemoryFact[];degraded?:boolean}|null
+  voiceQuestion?:boolean
   capture?:Recording
   gatewaySetup?: {id:string;revision:string}
   speech?: SpeechState

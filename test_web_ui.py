@@ -85,6 +85,48 @@ class WebBridgeTest(unittest.TestCase):
         self.bridge._transcript(self.bridge.session.generation - 1, "stale", False)
         self.assertEqual(self.bridge.state["transcript"], "")
 
+    def test_memory_requires_consent_and_profile_switch_rejects_stale_response(self):
+        from pysufler.streaming import CancellationToken
+        self.assertTrue(self.send("answer:source",mode="memory"))
+        self.assertFalse(self.send("answer:request",question="Учебный вопрос"))
+        with patch.object(self.bridge.library,"assistant_memory") as start:
+            self.assertTrue(self.send("answer:request",question="Учебный вопрос",confirmed=True))
+            start.assert_called_once_with("memory","Учебный вопрос")
+        self.bridge.library.job = "assistantMemory"
+        token = self.bridge.library.token = CancellationToken()
+        ticket = self.bridge.library._ticket
+        self.assertTrue(self.send("answer:cancel"))
+        self.assertTrue(token.event.is_set())
+        other = self.store.create("Другой профиль","openai")
+        self.assertTrue(self.send("profile:activate",id=other))
+        stale = {"assistant":{"text":"Не показывать","sources":[],"status":"ready"}}
+        self.bridge.library._receive(ticket,stale)
+        self.assertEqual(self.bridge.state["answer"],"")
+        self.assertFalse(self.bridge.state["memoryAuto"])
+
+    def test_voice_question_opens_only_microphone_and_does_not_send_answer(self):
+        with patch.object(self.bridge,"_require_stt"), patch.object(self.bridge.session,"start_recording") as start, patch.object(
+                self.bridge,"_request_answer") as generate:
+            self.assertTrue(self.send("record:voiceQuestion"))
+            runtime = start.call_args.args[0]
+            self.assertTrue(runtime["mic_enabled"])
+            self.assertFalse(runtime["system_audio_enabled"])
+            self.assertEqual(runtime["stt_processing_mode"],"final")
+            self.bridge._transcript(self.bridge.session.generation,"Синтетический вопрос",True)
+            self.assertEqual(self.bridge.state["question"],"Синтетический вопрос")
+            generate.assert_not_called()
+
+    def test_completed_memory_result_updates_the_assistant_snapshot(self):
+        events = []
+        self.bridge.changed.connect(lambda value: events.append(json.loads(value)))
+        self.bridge.library.job = "assistantMemory"
+        ticket = self.bridge.library._ticket
+        self.bridge.library._receive(ticket, {"assistant":{"text":"Готово", "sources":[], "status":"ready"}})
+        snapshot = events[-1]["state"]
+        self.assertEqual(snapshot["answer"], "Готово")
+        self.assertEqual(snapshot["memoryAnswer"]["status"],"ready")
+        self.assertFalse(snapshot["generating"])
+
     def test_preferences_validated(self):
         self.assertFalse(self.send("ui:update", theme="external"))
         self.assertTrue(self.send("ui:update", split=500))
