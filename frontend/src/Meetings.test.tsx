@@ -33,7 +33,7 @@ it('передаёт вопрос к памяти только после под
   state.library={items:[],current:null,error:'',message:'',busy:'',query:'',folder:'qa',codecs:{flac:true,mp4:false}}
   render(<MeetingMemory state={state} send={send} visit={vi.fn()}/>)
   press('Поиск')
-  fireEvent.change(screen.getByLabelText('Вопрос к подтверждённой памяти'),{target:{value:'Что решили по DEMO-12?'}})
+  fireEvent.change(screen.getByLabelText('Поиск по памяти'),{target:{value:'Что решили по DEMO-12?'}})
   press('Поиск с AI')
   expect(send.mock.calls.some(([name])=>name==='library:memoryAsk')).toBe(false)
   const dialog=within(screen.getByRole('dialog'))
@@ -41,6 +41,22 @@ it('передаёт вопрос к памяти только после под
   fireEvent.click(dialog.getByRole('button',{name:'Подтвердить'}))
   expect(send).toHaveBeenLastCalledWith('library:memoryAsk',expect.objectContaining({
     confirmed:true,question:'Что решили по DEMO-12?',
+  }))
+})
+
+it('показывает обзор сразу и открывает дополнительные фильтры по запросу',()=>{
+  const state=fixture(), send=vi.fn().mockResolvedValue(true)
+  state.library={items:[],current:null,error:'',message:'',busy:'',query:'',folder:'qa',codecs:{flac:true,mp4:false},
+    memory:{items:[],owner:'',meetings:[],more:false,fts:true,counts:{meetings:108,pending:12}}}
+  render(<MeetingMemory state={state} send={send} visit={vi.fn()}/>)
+  expect(screen.getByText('108')).toBeTruthy()
+  expect(screen.queryByLabelText('Встреча памяти')).toBeNull()
+  press('Фильтры')
+  fireEvent.change(screen.getByLabelText('Проект'),{target:{value:'DEMO'}})
+  press('Применить')
+  expect(button('Снять фильтр Проект · DEMO')).toBeTruthy()
+  expect(send).toHaveBeenLastCalledWith('library:memoryOverview',expect.objectContaining({
+    filters:expect.objectContaining({project:'DEMO'}),
   }))
 })
 

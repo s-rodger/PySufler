@@ -1,4 +1,20 @@
 .memory-page,.memory-group,.memory-editor { display:grid; gap:.75rem; min-width:0; }
+.memory-searchbar { display:flex; flex-wrap:wrap; gap:.65rem; align-items:center; min-width:0; }
+.memory-searchbar>input { flex:1 1 17rem; min-width:0; }
+.memory-searchbar .rec-buttons { min-width:0; }
+.memory-chips { display:flex; flex-wrap:wrap; gap:.45rem; }
+.memory-chips button { display:flex; align-items:center; gap:.45rem; max-width:100%; overflow-wrap:anywhere;
+  padding:.25rem .55rem; background:var(--surface); color:var(--text); border:1px solid var(--line); border-radius:1rem; }
+.memory-chips button svg { flex:none; }
+.memory-metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr)); gap:.55rem; margin:0; }
+.memory-metrics>div { padding:.65rem .8rem; border-radius:10px; background:var(--panel); border:1px solid var(--line); }
+.memory-metrics dt { color:var(--muted); }
+.memory-metrics dd { margin:0; font-size:1.55rem; font-weight:650; }
+.memory-citations { overflow-wrap:anywhere; }
+.memory-citations blockquote { margin:.4rem 0; padding:.45rem .7rem; border-left:2px solid var(--accent); background:var(--surface); }
+.memory-citations small { display:block; margin-top:.3rem; color:var(--muted); }
+.memory-report-item>label { display:flex; align-items:center; gap:.5rem; margin-bottom:.35rem; }
+.memory-report-item input[type=checkbox] { accent-color:var(--primary); }
 .memory-filters { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr)); gap:.65rem; }
 .memory-card { min-width:0; padding:.8rem; border:1px solid var(--line); background:var(--panel); border-radius:12px; overflow-wrap:anywhere; }
 .memory-card header,.memory-sources { display:flex; flex-wrap:wrap; align-items:center; gap:.45rem; }
@@ -9,4 +25,4 @@
 .memory-page .archive-tabs,.memory-page .rec-buttons { flex-wrap:wrap; }
 .memory-page .rec-buttons { display:flex; align-items:center; flex-direction:row; }
 .memory-filters>.rec-buttons:last-child { grid-column:1/-1; }
-.memory-page textarea { width:100%; min-height:4rem; }
+.memory-page textarea,.memory-editor textarea { width:100%; min-height:4rem; resize:vertical; }

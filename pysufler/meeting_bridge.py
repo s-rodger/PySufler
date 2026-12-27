@@ -17,7 +17,10 @@ from . import meeting_media as media
 from . import diarization
 from . import meeting_workflow as workflow
 from . import meeting_memory as memory
-from .meeting_export import export, _word
+from .meeting_export import export
+from .memory_reports import export_report, report_period
+from .memory_embeddings import hybrid_rank
+from .memory_query import issue_id
 from .meeting_processing import MeetingProcessing, entries, export_dictionary, hints, load_dictionary, suggest
 from .meeting_store import Library, Recorder, clock_text, lock_record, partition
 from .providers import uses_hub
@@ -580,6 +583,8 @@ class MeetingBridge(QObject):
             return
         path = None
         if action in ("memoryBackup", "memoryRestore", "memoryExport"):
+            if action == "memoryExport" and data.get("period") is True and data.get("confirmed") is not True:
+                raise RuntimeError("Проверьте и подтвердите отчёт перед экспортом.")
             if action == "memoryRestore":
                 name, _ = QFileDialog.getOpenFileName(self.backend.parent(), "Восстановить память", "", "SQLite (*.sqlite3)")
             else:
@@ -601,7 +606,8 @@ class MeetingBridge(QObject):
                 raise RuntimeError("Для AI-поиска в рабочей памяти выберите разрешённый прямой рабочий шлюз.")
             if data.get("confirmed") is not True:
                 raise RuntimeError("Подтвердите отправку найденных сведений.")
-        systems = [row["term"] for row in self._dictionary() if row["kind"] == "system"]
+        vocabulary = self._dictionary()
+        systems = [row["term"] for row in vocabulary if row["kind"] == "system"]
 
         def operate(token, progress):
             store.refresh(token, systems)
@@ -610,6 +616,9 @@ class MeetingBridge(QObject):
                 store.update(data.get("id"), data)
             elif action == "memoryOwner":
                 store.set_owner(data.get("owner"))
+            elif action == "memoryEmbeddings":
+                store.save_embeddings(data.get("url", ""), data.get("model", ""))
+                message = "Настройки поиска сохранены"
             elif action == "memoryRelated":
                 extra["detail"] = {"id": data.get("id"), **store.related(data.get("id"))}
             elif action == "memorySupersede":
@@ -621,33 +630,51 @@ class MeetingBridge(QObject):
                 question = memory._text(data.get("question", ""), 1000)
                 if not question:
                     raise ValueError()
-                candidates = store.candidates(filters, question)
-                extra["answer"] = memory.answer(config, question, candidates, token)
-            elif action in ("memoryOverview", "memoryExport"):
-                overview = memory.prepare(store, {**filters, "offset": 0})
-                extra["overview"] = overview
+                started = time.perf_counter()
+                candidates = store.candidates(filters, question, vocabulary)
+                local = store.candidates(filters, question, vocabulary, confirmed=False)
+                retrieval_ms = round((time.perf_counter() - started) * 1000)
+                extra["answer"] = {**memory.answer(config, question, candidates, token),
+                                   "local": local, "retrievalMs": retrieval_ms}
+            elif action == "memorySemantic":
+                query = memory._text(filters.get("query", ""), 500)
+                settings = store.embeddings()
+                if data.get("confirmed") is not True or not query or not settings["model"]:
+                    raise RuntimeError("Настройте и подтвердите локальный поиск по смыслу.")
+                lexical = store.search(filters, limit=16, vocabulary=vocabulary)["items"]
+                issue = issue_id(query)
+                pool_filters = {**filters, "query": "", "offset": 0}
+                if issue:
+                    if not filters.get("task"):
+                        pool_filters["task"] = issue[0]
+                    elif filters["task"].casefold() != issue[0].casefold():
+                        pool_filters["task"] = "нет совпадения"
+                pool = store.search(pool_filters, limit=48, confirmed=True, vocabulary=vocabulary)["items"]
+                try:
+                    started = time.perf_counter()
+                    found = hybrid_rank(settings, query, lexical, pool, token) if pool else lexical
+                    extra["answer"] = {"text": "Результаты полнотекстового поиска и поиска по смыслу.",
+                                       "items": found, "status": "semantic", "local": lexical,
+                                       "elapsedMs": round((time.perf_counter() - started) * 1000)}
+                except (RuntimeError, ValueError, KeyError, TypeError):
+                    extra["answer"] = {"text": "Локальные embeddings недоступны. Показаны результаты полнотекстового поиска.",
+                                       "items": [], "status": "semantic_unavailable", "local": lexical}
+            elif action in ("memoryOverview", "memoryReport", "memoryExport"):
+                period = action == "memoryReport" or data.get("period") is True
+                overview = memory.prepare(store, filters, vocabulary, report=period)
+                if period:
+                    extra["report"] = {"groups": overview, "period": report_period(filters)}
+                else:
+                    extra["overview"] = overview
+                    extra["counts"] = memory.overview_counts(store, filters, vocabulary)
                 if action == "memoryExport":
-                    lines = [("Title", "Подготовка к совещанию")]
-                    for key, title in (("open", "Незавершённые поручения"), ("deadlines", "Ближайшие сроки"),
-                                       ("questions", "Открытые вопросы"), ("decisions", "Последние решения"),
-                                       ("changes", "Изменения договорённостей")):
-                        lines.append(("Heading1", title))
-                        for item in overview[key]:
-                            origin = ", ".join(f"реплика {r['ref']}" + (f" · {clock_text(r['at'])}" if r["at"] is not None else "")
-                                               for r in item["refs"])
-                            fact = " · ".join(part for part in (item["text"], item["owner"], item["due"]) if part)
-                            lines.append(("Normal", f"{fact} ({item['title']} · {item['day'][:10]} · {origin})"))
-                    ext = data["format"]
-                    if path.suffix.casefold() != "." + ext or path.exists():
-                        raise RuntimeError("Укажите новое имя файла с выбранным расширением.")
-                    if ext == "docx":
-                        _word(lines, path)
-                    else:
-                        with path.open("x", encoding="utf-8", newline="\n") as out:
-                            for style, text in lines:
-                                prefix = {"Title": "# ", "Heading1": "## "}.get(style, "") if ext == "md" else ""
-                                out.write(prefix + text + "\n\n")
-                    message = "Сводка сохранена"
+                    reviewed = data.get("reviewed") if period else None
+                    if period and (not isinstance(reviewed, dict) or len(reviewed) > 600
+                                   or any(type(rev) is not int for rev in reviewed.values())):
+                        raise RuntimeError("Проверьте состав отчёта перед экспортом.")
+                    export_report(path, data["format"], overview, filters, period=period, reviewed=reviewed,
+                                  comment=memory._text(data.get("comment", ""), 4000) if period else "")
+                    message = "Отчёт сохранён" if period else "Сводка сохранена"
             elif action == "memoryBackup":
                 store.backup(path)
                 message = "Копия индекса сохранена"
@@ -661,7 +688,14 @@ class MeetingBridge(QObject):
                 message = "Память восстановлена. Перед заменой сохранена отдельная копия."
             elif action != "memorySearch":
                 raise ValueError()
-            return {"memory": {**store.search(filters), **extra}, "message": message}
+            if data.get("view") == "overview" and "overview" not in extra:
+                extra["overview"] = memory.prepare(store, filters, vocabulary)
+                extra["counts"] = memory.overview_counts(store, filters, vocabulary)
+            if data.get("view") == "report" and "report" not in extra:
+                extra["report"] = {"groups": memory.prepare(store, filters, vocabulary, report=True),
+                                   "period": report_period(filters)}
+            return {"memory": {**store.search(filters, vocabulary=vocabulary),
+                               "embeddings": store.embeddings(), **extra}, "message": message}
         self._run("memory", "Обновляю память встреч", operate)
 
     def dispatch(self, action, data):

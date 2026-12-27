@@ -1,15 +1,20 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowUpRight, BookOpen, Download, History, Search, Sparkles } from 'lucide-react'
+import { ArrowUpRight, BookOpen, Download, History, Search, Settings2, SlidersHorizontal, Sparkles, X } from 'lucide-react'
 import { Button, Combo, Confirm, Field, Toggle } from './components'
 import type { MemoryFact, Send, State } from './types'
 import './memory.css'
 
-const tabs=[['overview','Обзор'],['search','Поиск'],['task','Поручения'],['decision','Решения'],['question','Открытые вопросы']] as const
+const tabs=[['overview','Обзор'],['search','Поиск'],['task','Поручения'],['decision','Решения'],['question','Открытые вопросы'],
+  ['review','Проверка'],['report','Отчёт за период']] as const
 type Tab=typeof tabs[number][0]
 const statuses={pending:'Ожидает подтверждения',open:'Открыто',progress:'В работе',done:'Выполнено',cancelled:'Отменено'}
 const kinds={task:'Поручение',decision:'Решение',question:'Вопрос',jira:'Задача',system:'Система',fragment:'Фрагмент'}
-const groups=[['open','Незавершённые поручения'],['deadlines','Ближайшие сроки'],['questions','Открытые вопросы'],
-  ['decisions','Последние решения'],['changes','Изменения договорённостей']] as const
+const groups=[['open','Незавершённые поручения'],['deadlines','Ближайшие сроки'],['overdue','Просроченные поручения'],
+  ['questions','Открытые вопросы'],['decisions','Последние решения'],['changes','Изменения договорённостей'],['topics','Темы для обсуждения']] as const
+const reportGroups=[['completed','Выполненные поручения'],['open','Текущие задачи'],['decisions','Принятые решения'],
+  ['questions','Оставшиеся проблемы'],['planned','Запланированные действия']] as const
+const metrics=[['meetings','Совещаний'],['open','Открытых поручений'],['decisions','Подтверждённых решений'],
+  ['questions','Открытых вопросов'],['deadlines','Ближайших сроков'],['overdue','Просрочено'],['pending','К проверке']] as const
 const empty={query:'',since:'',until:'',meeting:'',project:'',owner:'',task:'',status:'',mine:false,offset:0}
 const time=(at:number)=>[at/3600,at/60%60,at%60].map(x=>String(Math.floor(x)).padStart(2,'0')).join(':')
 
@@ -19,16 +24,25 @@ export function MeetingMemory({state,send,visit}:{state:State;send:Send;visit:()
   const ai=state.profiles.find(p=>p.id===lib?.processing?.llm&&p.scope===active?.scope)||active
   const [tab,setTab]=useState<Tab>('overview')
   const [filters,setFilters]=useState(empty)
-  const [question,setQuestion]=useState('')
+  const [applied,setApplied]=useState(empty)
+  const [filtersOpen,setFiltersOpen]=useState(false)
+  const [settingsOpen,setSettingsOpen]=useState(false)
+  const [excluded,setExcluded]=useState<string[]>([])
+  const [comment,setComment]=useState('')
+  const [advance,setAdvance]=useState<string|null>(null)
   const [edit,setEdit]=useState<MemoryFact|null>(null)
   const [confirm,setConfirm]=useState<{title:string;body:string;run:()=>void}|null>(null)
   const [format,setFormat]=useState('docx')
   const [myName,setMyName]=useState('')
+  const [semanticUrl,setSemanticUrl]=useState('')
+  const [semanticModel,setSemanticModel]=useState('')
   const busy=!!lib?.busy||!!state.capture?.active
   const initialized=useRef(false)
-  const query=(target=tab,options=filters)=>({...options,kind:['task','decision','question'].includes(target)?target:''})
+  const query=(target=tab,options=applied)=>({...options,kind:['task','decision','question'].includes(target)?target:'',
+    queue:target==='review'})
   const execute=(action:string,data:object={},target=tab,options=filters)=>
-    send('library:memory'+action,{...data,filters:query(target,options)})
+    send('library:memory'+action,{...data,view:target,filters:query(target,options)})
+  const command=(target:Tab)=>target==='overview'?'Overview':target==='report'?'Report':'Search'
   useEffect(()=>{
     if(lib&&!busy&&!initialized.current){
       initialized.current=true
@@ -36,18 +50,41 @@ export function MeetingMemory({state,send,visit}:{state:State;send:Send;visit:()
     }
   },[lib,busy])
   useEffect(()=>{setMyName(view?.owner||'')},[view?.owner])
+  useEffect(()=>{
+    setSemanticUrl(view?.embeddings?.url||'http://127.0.0.1:11434')
+    setSemanticModel(view?.embeddings?.model||'')
+  },[view?.embeddings?.url,view?.embeddings?.model])
+  useEffect(()=>{
+    if(!advance||busy||!view||lib?.error||view.items.some(row=>row.id===advance))return
+    setAdvance(null)
+    setEdit(view.items[0]?{...view.items[0]}:null)
+  },[advance,busy,view,lib?.error])
   const reset=()=>{
-    setFilters(empty);void execute(tab==='overview'?'Overview':'Search',{},tab,empty)
+    setFilters(empty);setApplied(empty);setExcluded([]);void execute(command(tab),{},tab,empty)
   }
   const select=(value:Tab)=>{
     setTab(value);setEdit(null)
-    const next={...filters,offset:0,mine:value==='task'&&filters.mine}
-    setFilters(next)
-    void execute(value==='overview'?'Overview':'Search',{},value,next)
+    const next={...applied,query:value==='overview'||value==='report'?'':applied.query,offset:0,mine:value==='task'&&applied.mine}
+    setFilters(next);setApplied(next);setExcluded([])
+    void execute(command(value),{},value,next)
   }
   const search=()=>{
     const next={...filters,offset:0}
-    setFilters(next);void execute(tab==='overview'?'Overview':'Search',{},tab,next)
+    const target=tab==='overview'&&next.query?'search':tab
+    setTab(target);setFilters(next);setApplied(next);setExcluded([]);void execute(command(target),{},target,next)
+  }
+  const ask=()=>{
+    const question=filters.query.trim()
+    if(!question)return
+    setConfirm({title:'Отправить вопрос в AI?',
+      body:'Будут переданы вопрос и до 8 подтверждённых записей этого профиля в '+ai?.name+' · '+ai?.settings.llm_model+'.',
+      run:()=>{const next={...filters,offset:0};setTab('search');setApplied(next);void execute('Ask',{question,confirmed:true},'search',next)}})
+  }
+  const semantic=()=>{
+    const next={...filters,offset:0}
+    setConfirm({title:'Запустить поиск по смыслу?',
+      body:'В локальную модель embeddings на этом компьютере будут переданы запрос и до 48 подтверждённых записей этого профиля.',
+      run:()=>{setTab('search');setApplied(next);void execute('Semantic',{confirmed:true},'search',next)}})
   }
   const jump=(row:MemoryFact,ref:number)=>{
     visit();void send('library:memorySource',{id:row.id,ref})
@@ -65,21 +102,59 @@ export function MeetingMemory({state,send,visit}:{state:State;send:Send;visit:()
     {controls&&row.kind!=='fragment'&&<div className="rec-buttons">
       <Button disabled={busy} onClick={()=>setEdit({...row})}>{row.confirmed?'Изменить':'Проверить и подтвердить'}</Button>
       <Button variant="ghost" disabled={busy} onClick={()=>void execute('Related',{id:row.id})}><History size={15}/>История и связи</Button>
+      {!!row.confirmed&&<Button variant="ghost" disabled={busy} onClick={()=>setConfirm({title:'Снять подтверждение?',
+        body:'Запись вернётся в очередь проверки. История изменений сохранится.',
+        run:()=>void execute('Update',{id:row.id,revision:row.revision,status:'pending',confirmed:false,withdraw:true},tab,applied)})}>Снять подтверждение</Button>}
     </div>}
   </article>
   const save=(value:MemoryFact)=>{
+    const next=tab==='review'
     void execute('Update',{id:value.id,revision:value.revision,text:value.text,owner:value.owner,
-      due:value.due,task:value.task,project:value.project,status:value.status,confirmed:true})
-      .then(ok=>{if(ok)setEdit(null)})
+      due:value.due,task:value.task,project:value.project,status:value.status,confirmed:true},tab,applied)
+      .then(ok=>{if(ok){setEdit(null);if(next)setAdvance(value.id)}})
+  }
+  const chips=([
+    ['meeting',view?.meetings.find(m=>m.id===applied.meeting)?.title||applied.meeting],
+    ['project',applied.project?'Проект · '+applied.project:''],
+    ['owner',applied.owner?'Ответственный · '+applied.owner:''],
+    ['task',applied.task],['since',applied.since?'с '+applied.since:''],['until',applied.until?'до '+applied.until:''],
+    ['status',statuses[applied.status as keyof typeof statuses]],['mine',applied.mine?'Мои поручения':''],
+  ] as const).filter(([,label])=>!!label)
+  const remove=(key:typeof chips[number][0])=>{
+    const next={...applied,[key]:key==='mine'?false:'',offset:0}
+    setApplied(next);setFilters(next);setExcluded([]);void execute(command(tab),{},tab,next)
+  }
+  const exportPeriod=()=>{
+    const data=view?.report?.groups
+    if(!data)return
+    const reviewed=Object.fromEntries(reportGroups.flatMap(([key])=>(data[key]||[])
+      .filter(row=>!excluded.includes(key+':'+row.id)).map(row=>[key+':'+row.id,row.revision])))
+    setConfirm({title:'Подтвердить отчёт?',
+      body:'В файл войдут отмеченные записи с источниками и ваш комментарий.',
+      run:()=>void execute('Export',{format,period:true,confirmed:true,reviewed,comment},'report',applied)})
   }
   if(!lib)return <p>Откройте библиотеку профиля.</p>
   return <section className="memory-page">
+    <form className="memory-searchbar" onSubmit={e=>{e.preventDefault();search()}}>
+      <input aria-label="Поиск по памяти" value={filters.query} maxLength={500}
+        placeholder="Термин, номер задачи или вопрос" onChange={e=>setFilters({...filters,query:e.target.value})}/>
+      <div className="rec-buttons">
+        <Button type="submit" disabled={busy} variant="primary"><Search size={16}/>Найти</Button>
+        <Button type="button" disabled={busy||!filters.query.trim()} onClick={ask}><Sparkles size={16}/>Поиск с AI</Button>
+        {active?.scope==='personal'&&!!view?.embeddings?.model&&<Button type="button" disabled={busy||!filters.query.trim()}
+          onClick={semantic}>По смыслу</Button>}
+        <Button type="button" aria-expanded={filtersOpen} aria-controls="memory-filters" onClick={()=>setFiltersOpen(!filtersOpen)}>
+          <SlidersHorizontal size={16}/>Фильтры{chips.length?' · '+chips.length:''}</Button>
+        <Button type="button" aria-label="Настройки памяти" title="Настройки памяти" onClick={()=>setSettingsOpen(true)}><Settings2 size={17}/></Button>
+      </div>
+    </form>
     <nav className="archive-tabs" aria-label="Разделы памяти">{tabs.map(([id,label])=><button key={id}
       disabled={busy} aria-pressed={tab===id} onClick={()=>select(id)}>{label}</button>)}</nav>
     <div className="archive-note" role={lib.error?'alert':'status'}>{lib.error||lib.message||(view?.fts===false?'Локальный поиск без FTS5':'Данные профиля · '+(active?.name||''))}
       {lib.busy==='memory'&&<Button onClick={()=>void send('library:cancel')}>Отменить</Button>}</div>
-    <form className="memory-filters" onSubmit={e=>{e.preventDefault();search()}}>
-      <Field label="Поиск по тексту"><input value={filters.query} onChange={e=>setFilters({...filters,query:e.target.value})}/></Field>
+    {!!chips.length&&<div className="memory-chips" aria-label="Активные фильтры">{chips.map(([key,label])=><button type="button" key={key}
+      disabled={busy} onClick={()=>remove(key)} aria-label={'Снять фильтр '+label}>{label}<X size={14}/></button>)}</div>}
+    {filtersOpen&&<form id="memory-filters" className="memory-filters processing-card" onSubmit={e=>{e.preventDefault();search()}}>
       <Field label="Встреча"><Combo label="Встреча памяти" searchable options={[{id:'',label:'Все встречи'},...(view?.meetings||[]).map(x=>({id:x.id,label:x.title}))]}
         value={filters.meeting} onChange={meeting=>setFilters({...filters,meeting})}/></Field>
       {(['since','until','project','owner','task'] as const).map((field,i)=><Field key={field}
@@ -90,41 +165,92 @@ export function MeetingMemory({state,send,visit}:{state:State;send:Send;visit:()
         onChange={status=>setFilters({...filters,status})}/></Field>
       {tab==='task'&&<div className="rec-buttons"><Toggle label="Мои поручения" checked={filters.mine}
         disabled={busy||!view?.owner} onChange={mine=>setFilters({...filters,mine})}/><span>Мои поручения</span></div>}
-      <div className="rec-buttons"><Button type="submit" disabled={busy} variant="primary"><Search size={16}/>Применить</Button>
+      <div className="rec-buttons"><Button type="submit" disabled={busy} variant="primary">Применить</Button>
         <Button type="button" disabled={busy} onClick={reset}>Сбросить</Button></div>
-    </form>
-    {tab==='overview'&&<>
-      <details className="processing-card"><summary>Настройки памяти и копии</summary>
-        <div className="memory-filters">
-          <Field label="Моё имя"><input value={myName} maxLength={120} onChange={e=>setMyName(e.target.value)}/></Field>
-          <div className="rec-buttons">
-            <Button disabled={busy||myName===(view?.owner||'')} onClick={()=>void execute('Owner',{owner:myName})}>Сохранить имя</Button>
-            <Button disabled={busy} onClick={()=>void execute('Backup')}><Download size={15}/>Копия памяти</Button>
-            <Button disabled={busy} onClick={()=>setConfirm({title:'Восстановить память?',body:'Выберите копию текущего профиля. Перед заменой текущая память будет сохранена отдельно.',
-              run:()=>void execute('Restore',{confirmed:true})})}>Восстановить</Button>
-          </div>
+    </form>}
+    {settingsOpen&&<Confirm title="Настройки памяти" confirm="Готово" variant="primary"
+      onCancel={()=>setSettingsOpen(false)} onConfirm={()=>setSettingsOpen(false)}>
+      <div className="memory-editor">
+        <p>Индекс SQLite · {view?.fts===false?'локальный поиск':'FTS5'}. Обновляется из встреч этого профиля.</p>
+        <Field label="Моё имя"><input value={myName} maxLength={120} onChange={e=>setMyName(e.target.value)}/></Field>
+        <div className="rec-buttons">
+          <Button disabled={busy||myName===(view?.owner||'')} onClick={()=>void execute('Owner',{owner:myName},tab,applied)}>Сохранить имя</Button>
+          <Button disabled={busy} onClick={()=>void execute('Backup',{},tab,applied)}><Download size={15}/>Копия памяти</Button>
+          <Button disabled={busy} onClick={()=>{setSettingsOpen(false);setConfirm({
+            title:'Восстановить память?',body:'Выберите копию текущего профиля. Перед заменой текущая память будет сохранена отдельно.',
+            run:()=>void execute('Restore',{confirmed:true},tab,applied)})}}>Восстановить</Button>
         </div>
-      </details>
+        {active?.scope==='personal'&&<details><summary>Поиск по смыслу на этом компьютере</summary>
+          <div className="memory-editor">
+            <Field label="Локальный Ollama"><input maxLength={160} value={semanticUrl} onChange={e=>setSemanticUrl(e.target.value)}/></Field>
+            <Field label="Embeddings-модель"><input maxLength={120} value={semanticModel} onChange={e=>setSemanticModel(e.target.value)}/></Field>
+            <p>Пустое имя модели отключает поиск по смыслу. Поддерживаются только адреса 127.0.0.1 и ::1.</p>
+            <Button disabled={busy} onClick={()=>void execute('Embeddings',{url:semanticUrl,model:semanticModel},tab,applied)}>Сохранить параметры embeddings</Button>
+          </div>
+        </details>}
+      </div>
+    </Confirm>}
+    {tab==='overview'&&<>
+      <dl className="memory-metrics">{metrics.map(([key,label])=><div key={key}><dt>{label}</dt><dd>{view?.counts?.[key]??'—'}</dd></div>)}</dl>
       <div className="rec-buttons"><Combo label="Формат сводки" value={format} onChange={setFormat}
         options={['docx','md','txt'].map(id=>({id,label:id.toUpperCase()}))}/>
-        <Button disabled={busy} onClick={()=>void execute('Export',{format})}><Download size={15}/>Экспорт сводки</Button></div>
+        <Button disabled={busy||!view?.overview} onClick={()=>void execute('Export',{format},tab,applied)}><Download size={15}/>Экспорт сводки</Button>
+        {!!view?.counts?.pending&&<Button onClick={()=>select('review')} disabled={busy}>Проверить предложения</Button>}</div>
       {groups.map(([id,title])=><section className="memory-group" key={id}><h3>{title}</h3>
         {view?.overview?.[id]?.length?view.overview[id].slice(0,12).map(row=>card(row,false)):<p>Подтверждённых записей нет.</p>}
       </section>)}
-      {!!view?.items.some(row=>!row.confirmed)&&<p>Предложения можно проверить во вкладках поиска, поручений и решений.</p>}
     </>}
-    {tab==='search'&&<section className="processing-card">
-      <Field label="Вопрос к подтверждённой памяти"><input value={question} maxLength={1000} onChange={e=>setQuestion(e.target.value)}/></Field>
-      <Button disabled={busy||!question.trim()} onClick={()=>setConfirm({title:'Отправить вопрос в AI?',
-        body:'Будут переданы вопрос и до 8 подтверждённых записей этого профиля в '+ai?.name+' · '+ai?.settings.llm_model+'.',
-        run:()=>void execute('Ask',{question,confirmed:true})})}><Sparkles size={16}/>Поиск с AI</Button>
-      {view?.answer&&<section><p role="status">{view.answer.text}</p>{view.answer.items.map(row=>card(row,false))}</section>}
+    {tab==='search'&&view?.answer&&<section className="processing-card">
+      <p role="status">{view.answer.text}</p>{view.answer.items.map(row=>card(row,false))}
+      {!!view.answer.local?.length&&<details><summary>Исходные результаты поиска · {view.answer.local.length}</summary>
+        {view.answer.local.map(row=>card(row))}</details>}
+      <details><summary>Показатели поиска</summary><p>
+        {[
+          view.answer.retrievalMs!==undefined?'Поиск · '+view.answer.retrievalMs+' мс':'',
+          view.answer.candidates!==undefined?'Записей в запросе · '+view.answer.candidates:'',
+          view.answer.contextBytes!==undefined?'Объём · '+view.answer.contextBytes+' Б':'',
+          view.answer.firstMs!=null?'Первый текст · '+view.answer.firstMs+' мс':'',
+          view.answer.elapsedMs!==undefined?'Ответ · '+view.answer.elapsedMs+' мс':'',
+        ].filter(Boolean).join(' · ')}
+      </p></details>
     </section>}
-    {tab!=='overview'&&<section className="memory-group">
+    {tab==='report'&&<section className="memory-group">
+      <div className="processing-card">
+        <h3>Отчёт за период</h3>
+        <div className="memory-filters">
+          <Field label="Дата с"><input type="date" value={filters.since} onChange={e=>setFilters({...filters,since:e.target.value})}/></Field>
+          <Field label="Дата по"><input type="date" value={filters.until} onChange={e=>setFilters({...filters,until:e.target.value})}/></Field>
+          <Field label="Проект"><input value={filters.project} onChange={e=>setFilters({...filters,project:e.target.value})}/></Field>
+        </div>
+        <Button disabled={busy} onClick={search}>Сформировать отчёт</Button>
+        {view?.report&&<><p>{view.report.period.join(' — ')}{applied.project?' · '+applied.project:''}</p>
+          {Object.values(view.report.groups).some(rows=>rows.length>=120)&&<p>Показано до 120 записей в разделе. Для детализации уточните фильтры.</p>}</>}
+      </div>
+      {view?.report&&<>
+        {reportGroups.map(([key,label])=><section className="memory-group" key={key}><h3>{label}</h3>
+          {view.report!.groups[key]?.length?view.report!.groups[key].map(row=>{
+            const id=key+':'+row.id
+            return <div key={id} className="memory-report-item">
+              <label><input type="checkbox" checked={!excluded.includes(id)}
+                onChange={e=>setExcluded(e.target.checked?excluded.filter(x=>x!==id):[...excluded,id])}/>Включить в отчёт</label>
+              {card(row)}
+            </div>
+          }):<p>Подтверждённых записей нет.</p>}
+        </section>)}
+        <Field label="Комментарий к отчёту"><textarea maxLength={4000} value={comment} onChange={e=>setComment(e.target.value)}/></Field>
+        <div className="rec-buttons"><Combo label="Формат отчёта" value={format} onChange={setFormat}
+          options={['docx','md','txt'].map(id=>({id,label:id.toUpperCase()}))}/>
+          <Button disabled={busy} onClick={exportPeriod}><Download size={15}/>Подтвердить и экспортировать</Button></div>
+      </>}
+    </section>}
+    {tab==='review'&&!!view?.items.length&&<div className="rec-buttons">
+      <Button disabled={busy} variant="primary" onClick={()=>setEdit({...view.items[0]})}>Начать проверку</Button>
+    </div>}
+    {tab!=='overview'&&tab!=='report'&&<section className="memory-group">
       {view?.items.length?view.items.map(row=>card(row)):<p><BookOpen size={16}/> Записей по этим условиям нет.</p>}
-      <div className="rec-buttons">{(filters.offset>0||view?.more)&&<>
-        <Button disabled={busy||!filters.offset} onClick={()=>{const next={...filters,offset:Math.max(0,filters.offset-60)};setFilters(next);void execute('Search',{},tab,next)}}>Назад</Button>
-        <Button disabled={busy||!view?.more} onClick={()=>{const next={...filters,offset:filters.offset+60};setFilters(next);void execute('Search',{},tab,next)}}>Далее</Button>
+      <div className="rec-buttons">{(applied.offset>0||view?.more)&&<>
+        <Button disabled={busy||!applied.offset} onClick={()=>{const next={...applied,offset:Math.max(0,applied.offset-60)};setApplied(next);void execute('Search',{},tab,next)}}>Назад</Button>
+        <Button disabled={busy||!view?.more} onClick={()=>{const next={...applied,offset:applied.offset+60};setApplied(next);void execute('Search',{},tab,next)}}>Далее</Button>
       </>}</div>
     </section>}
     {view?.detail&&<section className="memory-group"><h3>История и связанные источники</h3>
@@ -144,8 +270,16 @@ export function MeetingMemory({state,send,visit}:{state:State;send:Send;visit:()
         <Button disabled={busy} onClick={()=>{const target=view.items.find(item=>item.id===view.detail?.id)
           if(target)setEdit({...target,status:row.proposed||target.status})}}>Проверить изменение</Button></div>)}
     </section>}
-    {edit&&<Confirm title={edit.confirmed?'Изменить сведения':'Подтвердить по источнику'} confirm="Сохранить" onCancel={()=>setEdit(null)}
+    {edit&&<Confirm title={edit.confirmed?'Изменить сведения':'Подтвердить по источнику'} confirm={tab==='review'?'Подтвердить и далее':'Сохранить'}
+      variant="primary" onCancel={()=>{setEdit(null);setAdvance(null)}}
       onConfirm={()=>save(edit)}><div className="memory-editor">
+      <div className="memory-citations"><strong>Цитаты из встречи</strong>{edit.refs.map(ref=><blockquote key={ref.ref}>
+        {ref.quote}<small>{edit.title} · {ref.at===null?'Реплика '+ref.ref:time(ref.at)}</small>
+      </blockquote>)}</div>
+      {tab==='review'&&<Button type="button" onClick={()=>{
+        const index=view?.items.findIndex(row=>row.id===edit.id)??-1
+        const row=view?.items[index+1];setEdit(row?{...row}:null)
+      }}>Пропустить запись</Button>}
       <Field label="Описание"><textarea value={edit.text} maxLength={2000} onChange={e=>setEdit({...edit,text:e.target.value})}/></Field>
       {(['owner','due','task','project'] as const).map((key,i)=><Field key={key} label={['Ответственный','Срок','Номер задачи','Проект'][i]}>
         <input value={edit[key]} onChange={e=>setEdit({...edit,[key]:e.target.value})}/></Field>)}

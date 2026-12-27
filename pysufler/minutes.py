@@ -43,14 +43,16 @@ class InvalidMinutesResponse(RuntimeError):
     """The provider answered, but the reply could not be verified as notes."""
 
 
-def _generate(settings, messages, token, registry):
+def _generate(settings, messages, token, registry, *, on_text=None, token_budget=None):
     provider = (registry or ProviderRegistry()).create({
         **settings, "temperature": 0.1, "spoken_answers": False, "openwebui_chat_id": "",
-        "max_tokens": max(3200, int(settings.get("max_tokens") or 0))})
+        "max_tokens": token_budget or max(3200, int(settings.get("max_tokens") or 0))})
     output = []
     for event in provider.generate("", messages=messages, token=token):
         token.check()
         if event.kind == "text":
+            if not output and on_text:
+                on_text()
             output.append(event.text)
     result = "".join(output).strip()
     if not result:

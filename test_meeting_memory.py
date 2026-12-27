@@ -1,9 +1,12 @@
 import tempfile
 import unittest
+from datetime import date, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
-from pysufler.meeting_memory import MeetingMemory, answer, prepare
+from pysufler.meeting_memory import MeetingMemory, answer, prepare, overview_counts
+from pysufler.memory_reports import export_report
+from pysufler.memory_embeddings import hybrid_rank
 from pysufler.meeting_store import Library
 from pysufler.streaming import CancellationToken
 
@@ -101,3 +104,84 @@ class MeetingMemoryTests(unittest.TestCase):
         self.memory.refresh(self.token)
         row, = self.memory.search({"kind":"task"}, confirmed=True)["items"]
         self.assertEqual((row["owner"], row["status"], row["revision"]), ("Вера", "progress", 2))
+
+    def test_dictionary_russian_inflection_and_exact_issue(self):
+        fixture(self.lib, 0, "Анна обновит поисковый каталог DEMO-12, версия v2.1.0.")
+        fixture(self.lib, 1, "Анна обновит поисковый каталог DEMO-120, версия v2.1.3.")
+        self.memory.refresh(self.token)
+        dictionary = [{"term":"поисковый каталог","variants":["ПКТ"],"kind":"system"}]
+        result = self.memory.search({"kind":"task", "query":"ПКТ DEMO–12 v2.1.0", "owner":"анна"},
+                                    vocabulary=dictionary)["items"]
+        self.assertEqual([r["task"] for r in result], ["DEMO-12"])
+        self.assertEqual(len(self.memory.search({"kind":"task","query":"Анной каталога"})["items"]), 2)
+
+    def test_lexical_and_model_failures_are_distinguished(self):
+        fixture(self.lib, 1, "Решили сохранить стенд DEMO-3.")
+        self.memory.refresh(self.token)
+        row, = self.memory.search({"kind":"decision"})["items"]
+        self.assertEqual(self.memory.candidates({}, "Какой стенд для DEMO-3?"), [])
+        self.assertTrue(self.memory.candidates({}, "Какой стенд для DEMO-3?", confirmed=False))
+        self.memory.update(row["id"], {"confirmed":True, "revision":1})
+        actual = self.memory.candidates({"kind":"decision"}, "Какой стенд для DEMO-3?")
+        with patch("pysufler.meeting_memory._generate", return_value='{"ids":[]}'):
+            result = answer({}, "Какой стенд для DEMO-3?", actual, self.token)
+        self.assertEqual(result["status"], "empty_selection")
+        self.assertEqual([r["id"] for r in result["items"]], [row["id"]])
+        with patch("pysufler.meeting_memory._generate", return_value="Другой формат"):
+            self.assertEqual(answer({}, "Какой стенд?", actual, self.token)["status"], "invalid_response")
+        self.assertFalse(self.memory.candidates({}, "Какой радиус Плутона?"))
+
+    def test_weekly_completion_needs_a_confirmed_transition_and_report_revision(self):
+        fixture(self.lib, 1)
+        fixture(self.lib, 2)
+        self.memory.refresh(self.token)
+        task, promise = self.memory.search({"kind":"task"})["items"]
+        self.memory.update(task["id"], {"confirmed":True,"revision":1,"status":"done"})
+        self.memory.update(promise["id"], {"confirmed":True,"revision":1,"status":"open"})
+        today = date.today().isoformat()
+        criteria = {"since":today,"until":today}
+        report = prepare(self.memory, criteria, report=True)
+        done, = report["completed"]
+        self.assertEqual(done["id"], task["id"])
+        self.assertEqual([r["id"] for r in report["open"]], [promise["id"]])
+        output = self.path / "period.md"
+        export_report(output, "md", report, criteria, period=True,
+                      reviewed={"completed:"+task["id"]:done["revision"]}, comment="Уточнить на встрече.")
+        self.assertIn("реплика 1 · 00:00:00", output.read_text("utf-8"))
+        with self.assertRaises(RuntimeError):
+            export_report(self.path/"stale.md", "md", report, criteria, period=True,
+                          reviewed={"completed:"+task["id"]:1})
+
+    def test_deadlines_and_reversible_review(self):
+        for i in range(3):
+            fixture(self.lib, i)
+        self.memory.refresh(self.token)
+        past = (date.today()-timedelta(days=2)).isoformat()
+        future = (date.today()+timedelta(days=2)).isoformat()
+        rows = self.memory.search({"kind":"task"})["items"]
+        for row, due in zip(rows, (past, future, past+" или "+future)):
+            self.memory.update(row["id"], {"confirmed":True,"revision":1,"due":due})
+        counts = overview_counts(self.memory,{})
+        self.assertEqual((counts["overdue"],counts["deadlines"]), (1,1))
+        self.memory.update(rows[0]["id"], {"confirmed":False,"withdraw":True,"revision":2,"status":"pending"})
+        self.assertEqual(overview_counts(self.memory,{})["overdue"], 0)
+        revised = self.memory.related(rows[0]["id"])["history"]
+        self.assertEqual([r["snapshot"]["status"] for r in revised], ["pending","open","pending"])
+
+    def test_embeddings_rank_without_exposing_other_profiles(self):
+        settings = {"url":"http://127.0.0.1:11434","model":"test-embedding"}
+        self.memory.save_embeddings(**settings)
+        self.assertTrue(self.memory.embeddings()["url"].endswith("/api/embed"))
+        with self.assertRaises(RuntimeError):
+            self.memory.save_embeddings("http://example.test", "model")
+        work = MeetingMemory(Library(self.path, {"connection_scope":"work","active_profile_id":"demo"}))
+        self.assertEqual(work.embeddings()["model"], "")
+        with self.assertRaises(RuntimeError):
+            work.save_embeddings(**settings)
+        lexical = [{"id":"literal","text":"точное совпадение"}]
+        pool = [{"id":"semantic","text":"близкий смысл"},{"id":"other","text":"другая запись"}]
+        with patch("pysufler.memory_embeddings.http_events", side_effect=[
+            [{"embeddings":[[1, 0]]}], [{"embeddings":[[1, 0],[-1, 0]]}],
+        ]):
+            result = hybrid_rank(self.memory.embeddings(), "запрос", lexical, pool, self.token)
+        self.assertEqual([row["id"] for row in result], ["literal","semantic"])
