@@ -113,6 +113,35 @@ class DiarizationTests(unittest.TestCase):
                 self.assertIn("Спикер 2",content)
 
 class DictionaryTests(unittest.TestCase):
+    def test_configured_identifiers_are_suggestions_only(self):
+        source = utterance("Демо сорок два и DEMO – 42. Версия 2 . 1.0, адрес 240.2.1.0, встреча 2.1.0.")
+        vocabulary = entries([
+            {"term": "DEMO-42", "kind": "task", "variants": ["Демо сорок два"]},
+            {"term": "2.1.0", "kind": "version"},
+        ])
+        edit, = suggest([source], vocabulary, CancellationToken())
+        self.assertEqual(edit["before"], source["text"])
+        self.assertEqual(edit["after"], "DEMO-42 и DEMO-42. Версия 2.1.0, адрес 240.2.1.0, встреча 2.1.0.")
+        self.assertFalse(suggest([utterance("Сборка v2.1.0.5 и OTHER – 42.")], vocabulary, CancellationToken()))
+
+    def test_sherpa_range_and_folder_validation(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            settings = MeetingProcessing(root, "qa", "personal")
+            self.assertEqual(settings.public()["threshold"], .5)
+            with self.assertRaisesRegex(ValueError, "граница"):
+                settings.save({"min_speakers": 5, "max_speakers": 2})
+            with self.assertRaisesRegex(ValueError, "порог"):
+                settings.save({"threshold": float("nan")})
+            with self.assertRaisesRegex(ValueError, "однозначно"):
+                diarization.models_in_folder(root)
+            (root / "segmentation.onnx").write_bytes(b"fixture")
+            (root / "embedding.onnx").write_bytes(b"fixture")
+            settings.save({**diarization.models_in_folder(root), "min_speakers": 2, "max_speakers": 4})
+            self.assertEqual(settings.public()["modelStatus"]["embedding"], "selected")
+            (root / "embedding.onnx").write_bytes(b"")
+            self.assertEqual(settings.public()["modelStatus"]["embedding"], "missing")
+
     vocabulary=[{"term":"PySufler","kind":"system","variants":["Пай Суфлёр","Пай Суфлер"]}]
 
     def test_per_scope_and_per_stt_partition(self):

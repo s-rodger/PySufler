@@ -56,8 +56,10 @@ export interface MeetingFile extends MeetingEntry {
 }
 export interface MeetingProcessing {
   engine:''|'off'|'stt'|'sherpa'|'endpoint'; speakers:number; threads:number; timeout:number
+  min_speakers?:number; max_speakers?:number; threshold?:number
   url:string; model:string; segmentation:string; embedding:string
   stt:string; llm:string; tts:string; hasKey:boolean; runtime:boolean
+  modelStatus?:Partial<Record<'embedding'|'segmentation','unset'|'invalid'|'missing'|'selected'>>
 }
 export interface DictionaryEntry {term:string; kind:string; variants:string[]}
 export interface Library {

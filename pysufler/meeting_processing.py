@@ -10,15 +10,18 @@ from urllib.parse import urlsplit
 
 import config_manager as config
 
-from .diarization import external_url, sherpa_available
+from .diarization import MODEL_FIELDS, external_url, model_status, sherpa_available
 from .meeting_store import atomic_json, read_json
 
 MAX_ENTRIES = 1000
 MAX_FILE = 512 * 1024
 FIELDS = ("term", "kind", "variants")
-KINDS = {"term", "abbr", "system", "name"}
+KINDS = {"term", "abbr", "system", "name", "task", "version"}
+TASK_ID = re.compile(r"[A-Z][A-Z0-9_]{1,14}-[1-9]\d*")
+VERSION_ID = re.compile(r"v?\d+(?:\.\d+){1,3}", re.I)
 DEFAULTS = dict(engine="", speakers=0, threads=4, timeout=600, url="", model="",
-                segmentation="", embedding="", stt="", llm="", tts="")
+                segmentation="", embedding="", stt="", llm="", tts="",
+                min_speakers=0, max_speakers=0, threshold=.5)
 
 
 def entries(raw):
@@ -35,6 +38,10 @@ def entries(raw):
             variants = variants.split("|") if variants else []
         if not isinstance(variants, list) or len(variants) > 12 or kind not in KINDS:
             raise ValueError("Проверьте категории и варианты написания.")
+        if kind == "task" and not TASK_ID.fullmatch(term):
+            raise ValueError("Укажите номер задачи в формате DEMO-42.")
+        if kind == "version" and not VERSION_ID.fullmatch(term):
+            raise ValueError("Укажите версию в формате 2.1.0 или v2.1.0.")
         variants = list(dict.fromkeys(_term(v) for v in variants if v != ""))
         if term.casefold() in seen:
             raise ValueError("Термин указан несколько раз.")
@@ -89,17 +96,31 @@ def suggest(rows, vocabulary, token, limit=200):
         for alt in item["variants"]:
             if alt.casefold() not in canonical:
                 replacements[alt.casefold()] = item["term"]
-    if not replacements:
+    patterns = [(re.escape(alt), term) for alt, term in sorted(
+        replacements.items(), key=lambda item: len(item[0]), reverse=True)]
+    for item in vocabulary:
+        term, kind = item["term"], item["kind"]
+        if kind == "task":
+            prefix, number = term.split("-")
+            patterns.append((re.escape(prefix) + r"(?:[ \t]*[-‐‑–—−][ \t]*|[ \t]+)" + number, term))
+        elif kind == "version":
+            # Require a version cue so dotted dates and addresses remain intact.
+            parts = re.escape(term.lstrip("vV")).replace(r"\.", r"[ \t]*\.[ \t]*")
+            cue = r"(?:v[ \t]*|(?<=версия )|(?<=версии )|(?<=версию )|(?<=версией ))"
+            patterns.append((cue + parts + r"(?![ \t]*\.[ \t]*\d)", term))
+    if not patterns:
         return []
-    pattern = re.compile(r"(?<!\w)(?:" + "|".join(
-        re.escape(s) for s in sorted(replacements, key=len, reverse=True)
-    ) + r")(?!\w)", re.I)
+    pattern = re.compile(r"(?<!\w)(?:" + "|".join(f"({source})" for source, _ in patterns) + r")(?!\w)", re.I)
+    def replacement(match):
+        if match[0].casefold() in canonical:
+            return match[0]
+        return patterns[match.lastindex - 1][1]
     suggestions = []
     for i, row in enumerate(rows):
         if i % 64 == 0:
             token.check()
         original = row["text"]
-        text = pattern.sub(lambda match: replacements.get(match[0].casefold(), match[0]), original)
+        text = pattern.sub(replacement, original)
         if original != text:
             suggestions.append(dict(index=i, before=original, after=text))
             if len(suggestions) >= limit:
@@ -129,7 +150,8 @@ class MeetingProcessing:
     def public(self):
         value = {k: self.options[k] for k in DEFAULTS}
         return {**value, "hasKey": bool(self.options.get("credential")),
-                "runtime": sherpa_available()}
+                "runtime": sherpa_available(),
+                "modelStatus": {key: model_status(value[key]) for key in MODEL_FIELDS}}
 
     def _checked_id(self, value):
         if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{0,80}", value):
@@ -140,9 +162,14 @@ class MeetingProcessing:
         values = {**self.options, **{k: data[k] for k in DEFAULTS if k in data}}
         if values["engine"] not in ("", "off", "stt", "sherpa", "endpoint"):
             raise ValueError("Выберите движок диаризации.")
-        for k, lower, upper in (("speakers", 0, 40), ("threads", 1, 16), ("timeout", 10, 3600)):
+        for k, lower, upper in (("speakers", 0, 40), ("min_speakers", 0, 40), ("max_speakers", 0, 40),
+                                ("threads", 1, 16), ("timeout", 10, 3600)):
             if type(values[k]) is not int or not lower <= values[k] <= upper:
                 raise ValueError("Проверьте число спикеров, потоки и таймаут диаризации.")
+        if values["max_speakers"] and values["min_speakers"] > values["max_speakers"]:
+            raise ValueError("Нижняя граница числа спикеров превышает верхнюю.")
+        if type(values["threshold"]) not in (int, float) or not .1 <= values["threshold"] <= 1:
+            raise ValueError("Укажите порог кластеризации от 0,1 до 1.")
         for k in ("stt", "llm", "tts"):
             self._checked_id(values[k])
         for k in ("segmentation", "embedding", "url", "model"):

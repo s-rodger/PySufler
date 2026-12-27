@@ -11,6 +11,7 @@ const engines=[
 const kinds=[
   {id:'term',label:'Термин'}, {id:'abbr',label:'Аббревиатура'},
   {id:'system',label:'Название системы'}, {id:'name',label:'Имя'},
+  {id:'task',label:'Номер задачи'}, {id:'version',label:'Версия'},
 ]
 type Props={state:State; lib:Library; action:(what:string,data?:object)=>ReturnType<Send>}
 
@@ -39,9 +40,12 @@ function ProcessingEditor({state,lib,action,settings}:Props&{settings:MeetingPro
       return await action('processing',{...values,...(values.engine==='endpoint'&&key!==null?{key}:{})})
     } finally {setPending(false)}
   }
-  const choose=async(field:'embedding'|'segmentation')=>{
-    if(dirty&&!(await save()))return
-    await action('chooseModel',{field})
+  const choose=async(field?:'embedding'|'segmentation')=>{
+    setPending(true)
+    try {
+      if(dirty&&!(await save()))return
+      await (field ? action('chooseModel',{field}) : action('chooseModelFolder'))
+    } finally {setPending(false)}
   }
   return <details className="processing-card">
     <summary><Cog size={16}/> Движки встречи</summary>
@@ -63,14 +67,21 @@ function ProcessingEditor({state,lib,action,settings}:Props&{settings:MeetingPro
         </div>
         {(values.engine==='sherpa'||values.engine==='endpoint')&&<div className="form-grid">
           <Field label="Число спикеров" hint="0 — авто"><input aria-label="Число спикеров" type="number" min={0} max={40} required value={values.speakers} onChange={e=>assign({speakers:e.target.valueAsNumber})}/></Field>
-          {values.engine==='sherpa'?<Field label="Потоки CPU"><input aria-label="Потоки CPU" type="number" min={1} max={16} required value={values.threads} onChange={e=>assign({threads:e.target.valueAsNumber})}/></Field>:
+          {values.engine==='sherpa'?<Field label="Потоки CPU" hint="Снизьте до 1–2, если одновременно работают другие приложения."><input aria-label="Потоки CPU" type="number" min={1} max={16} required value={values.threads} onChange={e=>assign({threads:e.target.valueAsNumber})}/></Field>:
           <Field label="Таймаут обработки, с"><input aria-label="Таймаут диаризации" type="number" min={10} max={3600} required value={values.timeout} onChange={e=>assign({timeout:e.target.valueAsNumber})}/></Field>}
         </div>}
         {values.engine==='sherpa'&&<>
           {!settings.runtime&&<p role="status">Библиотека Sherpa-ONNX недоступна. См. инструкцию рядом с приложением.</p>}
+          {values.speakers===0&&<div className="form-grid">
+            <Field label="Минимум спикеров" hint="0 — без ограничения"><input aria-label="Минимум спикеров" type="number" min={0} max={40} required value={values.min_speakers??0} onChange={e=>assign({min_speakers:e.target.valueAsNumber})}/></Field>
+            <Field label="Максимум спикеров" hint="Выход за диапазон запускает повторный проход."><input aria-label="Максимум спикеров" type="number" min={values.min_speakers??0} max={40} value={(values.max_speakers??0)||''} placeholder="Без ограничения" onChange={e=>assign({max_speakers:e.target.value===''?0:e.target.valueAsNumber})}/></Field>
+            <Field label="Порог объединения" hint="Выше — меньше отдельных групп. При смешении голосов снизьте порог."><input aria-label="Порог объединения" type="number" min={0.1} max={1} step={0.01} required value={values.threshold??0.5} onChange={e=>assign({threshold:e.target.valueAsNumber})}/></Field>
+          </div>}
+          <div className="rec-buttons"><Button type="button" onClick={()=>void choose()}><FolderOpen size={15}/>Выбрать папку моделей</Button></div>
           <div className="form-grid">
             {(['segmentation','embedding'] as const).map(field=><Field key={field}
-              label={field==='segmentation'?'Модель сегментации ONNX':'Модель эмбеддингов ONNX'}>
+              label={field==='segmentation'?'Модель сегментации ONNX':'Модель эмбеддингов ONNX'}
+              hint={settings.modelStatus?.[field]==='missing'?'Файл отсутствует или пуст.':settings.modelStatus?.[field]==='invalid'?'Выберите файл .onnx.':settings.modelStatus?.[field]==='selected'?'Совместимость проверяется при обработке.':undefined}>
               <Button type="button" className="processing-file" title={values[field]} onClick={()=>void choose(field)}>
                 <FolderOpen size={15}/><span>{values[field].split(/[\\/]/).at(-1)||'Выбрать файл'}</span>
               </Button>
@@ -109,7 +120,7 @@ export function MeetingDictionary({lib,action}:Pick<Props,'lib'|'action'>){
   }
   return <details className="processing-card dictionary-card">
     <summary><BookOpen size={16}/> Словарь встречи <span>{original.length}</span></summary>
-    <p>Список относится к выбранному STT и текущей библиотеке. Локальные варианты можно принять по одной реплике.</p>
+    <p>Словарь выбранного STT. Для номеров задач и версий укажите эталонное написание и добавьте произносимые варианты. Правки принимаются по одной реплике.</p>
     <div className="rec-buttons">
       <Button disabled={busy||rows.length>=1000} onClick={()=>{setQuery('');setPage(Math.floor(rows.length/10));setRows([...rows,{term:'',kind:'term',variants:[]}])}}><Plus size={15}/>Добавить термин</Button>
       <Button disabled={busy} onClick={()=>setImporting(true)}><FolderOpen size={15}/>Импорт</Button>

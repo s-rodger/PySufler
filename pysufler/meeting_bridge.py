@@ -211,6 +211,10 @@ class MeetingBridge(QObject):
                 raise RuntimeError("Голосовой профиль недоступен.")
             self.options.save(data)
             self.suggestions = []
+        elif action == "chooseModelFolder":
+            path = QFileDialog.getExistingDirectory(self.backend.parent(), "Папка с моделями Sherpa")
+            if path:
+                self.options.save(diarization.models_in_folder(path))
         elif action == "chooseModel":
             key = data.get("field")
             if key not in ("embedding", "segmentation"):
@@ -482,7 +486,7 @@ class MeetingBridge(QObject):
             label = self.message
             self._run("search", "Ищу встречи", lambda token, _: {"items": lib.search(query), "message": label})
             return
-        if action in ("processing", "chooseModel", "dictionarySave", "dictionaryImport", "dictionaryExport"):
+        if action in ("processing", "chooseModel", "chooseModelFolder", "dictionarySave", "dictionaryImport", "dictionaryExport"):
             self._preferences(action, data)
             return
         if action == "import":

@@ -11,15 +11,18 @@ def main(args=None):
     import numpy as np
     import sherpa_onnx
 
-    audio, segmentation, embedding, speakers, threads, out = sys.argv[1:] if args is None else args
+    audio, segmentation, embedding, speakers, threads, out, *options = sys.argv[1:] if args is None else args
+    threshold, minimum, maximum = options or (".5", "0", "0")
     target = Path(out)
+    (target / "progress").write_text("models", encoding="ascii")
     n = int(speakers) or -1
+    minimum, maximum = int(minimum), int(maximum)
     threads = int(threads)
     model = sherpa_onnx.OfflineSpeakerSegmentationPyannoteModelConfig(model=segmentation)
     settings = sherpa_onnx.OfflineSpeakerDiarizationConfig(
         segmentation=sherpa_onnx.OfflineSpeakerSegmentationModelConfig(pyannote=model, num_threads=threads),
         embedding=sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=embedding, num_threads=threads),
-        clustering=sherpa_onnx.FastClusteringConfig(num_clusters=n, threshold=.5),
+        clustering=sherpa_onnx.FastClusteringConfig(num_clusters=n, threshold=float(threshold)),
         min_duration_on=.25, min_duration_off=.4,
     )
     if not settings.validate():
@@ -30,8 +33,10 @@ def main(args=None):
         samples = np.frombuffer(stream.readframes(stream.getnframes()), dtype="<i2").astype(np.float32)
     samples *= 1 / 32768
     worker = sherpa_onnx.OfflineSpeakerDiarization(settings)
+    (target / "progress").write_text("0", encoding="ascii")
     last = -1
     updated = 0
+    stage = "auto" if n < 0 and (minimum or maximum) else ""
 
     def callback(done, total):
         nonlocal last, updated
@@ -39,18 +44,27 @@ def main(args=None):
         now = time.monotonic()
         if value != last and now - updated > .12:
             try:
-                (target / "progress").write_text(str(value), encoding="ascii")
+                (target / "progress").write_text(f"{stage}:{value}" if stage else str(value), encoding="ascii")
             except PermissionError:
                 return 0
             last, updated = value, now
         return 0
 
-    (target / "progress").write_text("0", encoding="ascii")
-    output = worker.process(samples, callback).sort_by_start_time()
-    (target / "result.json").write_text(json.dumps([
-        {"start": float(row.start), "end": float(row.end), "speaker": int(row.speaker)}
-        for row in output
-    ], allow_nan=False), encoding="utf-8")
+    def process():
+        return [
+            {"start": float(row.start), "end": float(row.end), "speaker": int(row.speaker)}
+            for row in worker.process(samples, callback).sort_by_start_time()
+        ]
+
+    output = process()
+    count = len({row["speaker"] for row in output})
+    bound = minimum if count < minimum else maximum if maximum and count > maximum else 0
+    if stage and count and bound:
+        stage, last, updated = "bound", -1, 0
+        settings.clustering = sherpa_onnx.FastClusteringConfig(num_clusters=bound)
+        worker.set_config(settings)
+        output = process()
+    (target / "result.json").write_text(json.dumps(output, allow_nan=False), encoding="utf-8")
     return 0
 
 

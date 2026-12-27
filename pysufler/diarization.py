@@ -203,18 +203,56 @@ def sherpa_available():
     return importlib.util.find_spec("sherpa_onnx") is not None
 
 
+MODEL_FIELDS = ("segmentation", "embedding")
+
+
+def model_status(path):
+    if not path:
+        return "unset"
+    model = Path(path)
+    if model.suffix.casefold() != ".onnx":
+        return "invalid"
+    try:
+        return "selected" if model.is_file() and model.stat().st_size else "missing"
+    except OSError:
+        return "missing"
+
+
+def models_in_folder(folder):
+    root = Path(folder)
+    candidates = {
+        "segmentation": [root / "segmentation.onnx", root / "sherpa-onnx-pyannote-segmentation-3-0" / "model.onnx"],
+        "embedding": [root / "embedding.onnx", *root.glob("*eres2net*.onnx")],
+    }
+    found = {key: [path for path in paths if model_status(str(path)) == "selected"]
+             for key, paths in candidates.items()}
+    if any(len(paths) != 1 for paths in found.values()):
+        raise ValueError("Не удалось однозначно определить две модели. Выберите каждый файл отдельно.")
+    if len({paths[0].resolve() for paths in found.values()}) != len(MODEL_FIELDS):
+        raise ValueError("Для сегментации и эмбеддингов нужны разные файлы.")
+    return {key: str(paths[0]) for key, paths in found.items()}
+
+
+def _read_progress(target):
+    try:
+        return (target / "progress").read_text(encoding="ascii")
+    except OSError:
+        return ""
+
+
 def sherpa(path, options, token, progress):
     if not sherpa_available():
         raise RuntimeError("Установите локальный движок Sherpa-ONNX по инструкции.")
-    for key in ("segmentation", "embedding"):
-        file = Path(options.get(key) or ".")
-        if not file.is_file() or file.suffix.lower() != ".onnx":
-            raise RuntimeError("Выберите два файла моделей ONNX для Sherpa.")
+    for key, label in (("segmentation", "сегментации"), ("embedding", "эмбеддингов")):
+        if model_status(options.get(key)) != "selected":
+            raise RuntimeError(f"Модель {label} отсутствует или пуста. Выберите файл ONNX.")
     token.check()
     with tempfile.TemporaryDirectory() as output:
         target = Path(output)
         argv = _worker_command() + [str(path), options["segmentation"], options["embedding"],
-                                    str(options["speakers"]), str(options["threads"]), output]
+                                    str(options["speakers"]), str(options["threads"]), output,
+                                    str(options.get("threshold", .5)),
+                                    str(options.get("min_speakers", 0)), str(options.get("max_speakers", 0))]
         proc = subprocess.Popen(argv, env=_worker_env(), stdin=subprocess.DEVNULL,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -222,16 +260,18 @@ def sherpa(path, options, token, progress):
         try:
             while proc.poll() is None:
                 token.check()
-                try:
-                    value = (target / "progress").read_text(encoding="ascii")
-                except OSError:
-                    value = ""
-                if value.isascii() and value.isdecimal() and len(value) <= 3 and value != last:
+                value = _read_progress(target)
+                stage, sep, percent = value.partition(":")
+                percent = percent if sep else stage
+                if percent.isascii() and percent.isdecimal() and len(percent) <= 3 and value != last:
                     last = value
-                    progress(f"Спикеры · {value}%")
+                    label = {"auto": "Автопоиск спикеров", "bound": "Уточняю число спикеров"}.get(stage, "Спикеры")
+                    progress(f"{label} · {percent}%")
                 token.event.wait(.10)
             token.check()
             if proc.returncode:
+                if _read_progress(target) == "models":
+                    raise RuntimeError("Sherpa не загрузил модели ONNX. Проверьте целостность файлов и назначение каждой модели.")
                 raise RuntimeError("Локальная диаризация завершилась ошибкой. Проверьте модели ONNX и память.")
             return json.loads((target / "result.json").read_text(encoding="utf-8"))
         finally:

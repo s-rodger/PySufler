@@ -25,6 +25,22 @@ def minutes(sentences, answers, detail="standard"):
 
 
 class EvidenceTests(TestCase):
+    def test_unresolved_question_and_explicit_calendar_deadline(self):
+        result = notes(["Уже выяснили, кто проверит стенд.",
+                        "Вопрос о нагрузке пока открыт.",
+                        "Анна подготовит отчёт до 17-го марта.",
+                        "Павел передаст файл к концу мая."],
+                       actions=[1, 2, 3, 4], questions=[1, 2])
+        self.assertEqual([row["ref"] for row in result["questions"]], [2])
+        self.assertEqual([(row["owner"], row["due"]) for row in result["actions"]],
+                         [("Анна", "до 17-го марта"), ("Павел", "к концу мая")])
+
+    def test_generic_confirmation_retains_the_actual_open_question(self):
+        sentences = ["Сколько участников придёт на испытания?", "Вопрос пока открыт."]
+        for selected in ([1, 2], [2]):
+            result = notes(sentences, questions=selected)
+            self.assertEqual(result["questions"], [{"ref": 1, "text": sentences[0]}])
+
     def test_literal_mentions_are_not_assignments(self):
         for phrase in ("Нужно переслать письмо для Анны до пятницы.",
                        "Нужно проверить отчёт, его прислал Павел вчера.",
