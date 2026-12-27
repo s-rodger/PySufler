@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from pysufler import diarization
+from pysufler import diarization_worker
 from pysufler.meeting_export import export
 from pysufler.meeting_processing import MeetingProcessing, entries, export_dictionary, hints, load_dictionary, suggest
 from pysufler.meeting_stt import extract
@@ -81,6 +82,11 @@ class DiarizationTests(unittest.TestCase):
         with patch.dict(diarization.ADAPTERS,{"endpoint":lambda *x:self.fail("Called adapter")}):
             with self.assertRaises(GenerationCancelled):
                 diarization.run("endpoint",Path("demo.wav"),{},token,lambda _:None)
+
+    def test_worker_returns_error_without_unhandled_exception(self):
+        with patch.object(diarization_worker,"main",side_effect=RuntimeError("invalid input")), \
+                patch.object(diarization_worker.sys,"platform","test"):
+            self.assertEqual(diarization_worker.run_cli([]),2)
 
     def test_word_timing_extracted_only_on_real_intervals(self):
         raw={"segments":[{"text":"слово", "start":.1,"end":1.1}],

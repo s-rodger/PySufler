@@ -4,7 +4,7 @@ import sys
 
 def main():
     if len(sys.argv) > 1 and sys.argv[1] == "--diarization-worker":
-        from pysufler.diarization_worker import main as diarize
+        from pysufler.diarization_worker import run_cli as diarize
         raise SystemExit(diarize(sys.argv[2:]))
     if "--classic" in sys.argv:
         sys.argv.remove("--classic")

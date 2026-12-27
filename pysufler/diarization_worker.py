@@ -54,5 +54,17 @@ def main(args=None):
     return 0
 
 
+def run_cli(args=None):
+    # A worker has no UI. In a frozen Windows executable unhandled exceptions
+    # otherwise produce a modal bootloader error, leaving its parent waiting.
+    if sys.platform == "win32":
+        from ctypes import windll
+        windll.kernel32.SetErrorMode(0x0001 | 0x0002 | 0x8000)
+    try:
+        return main(args)
+    except Exception:
+        return 2
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(run_cli())
