@@ -184,3 +184,10 @@
   gap: .25rem .45rem;
   max-width: 100%;
 }
+.speaker-split, .speaker-voices, .speaker-profile-list li > div { min-width: 0; overflow-wrap: anywhere; }
+.speaker-split { display: grid; gap: .75rem; }
+.speaker-pick { display: flex; align-items: center; gap: .5rem; margin-block: .35rem; }
+.speaker-pick input { width: auto; accent-color: var(--accent); }
+.speaker-profile-list { list-style: none; padding: 0; display: grid; gap: .5rem; }
+.speaker-profile-list li { display: flex; align-items: center; gap: .6rem; justify-content: space-between; }
+.speaker-profile-list small { display: block; color: var(--muted); }

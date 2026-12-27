@@ -24,6 +24,17 @@ def signature(track, detail, with_terms, stt, llm, options):
         [llm.get(k) for k in ("active_profile_id", "connection_scope", "llm_api_type", "llm_url", "llm_model")],
         [options.get(k) for k in fields],
     ]
+    extra = {}
+    if options.get("overlap_policy", "dominant") != "dominant":
+        extra["overlap_policy"] = options["overlap_policy"]
+    if options.get("engine") == "sherpa" and options.get("min_reaction", .25) != .25:
+        extra["min_reaction"] = options["min_reaction"]
+    if options.get("engine") in ("nemo", "pyannote"):
+        engine = options["engine"]
+        keys = ("nemo_cli", "nemo_model", "nemo_onset") if engine == "nemo" else ("pyannote_python", "pyannote_model")
+        extra.update((key, options.get(key)) for key in (*keys, "device"))
+    if extra:
+        values.append(extra)
     return sha256(json.dumps(values, ensure_ascii=False).encode()).hexdigest()
 
 

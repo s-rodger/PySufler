@@ -10,6 +10,7 @@ stt_profiles.json
 tts_profiles.json
 work_tts_profiles.json
 voice_samples/
+speaker-voices/
 mcp_connections.json
 agent_settings.json
 *.key

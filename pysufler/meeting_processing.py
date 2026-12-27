@@ -21,7 +21,9 @@ TASK_ID = re.compile(r"[A-Z][A-Z0-9_]{1,14}-[1-9]\d*")
 VERSION_ID = re.compile(r"v?\d+(?:\.\d+){1,3}", re.I)
 DEFAULTS = dict(engine="", speakers=0, threads=4, timeout=600, url="", model="",
                 segmentation="", embedding="", stt="", llm="", tts="",
-                min_speakers=0, max_speakers=0, threshold=.5)
+                min_speakers=0, max_speakers=0, threshold=.5, min_reaction=.25,
+                pyannote_python="", pyannote_model="", nemo_cli="", nemo_model="", nemo_onset=0,
+                device="cpu", overlap_policy="dominant")
 
 
 def entries(raw):
@@ -160,7 +162,7 @@ class MeetingProcessing:
 
     def save(self, data):
         values = {**self.options, **{k: data[k] for k in DEFAULTS if k in data}}
-        if values["engine"] not in ("", "off", "stt", "sherpa", "endpoint"):
+        if values["engine"] not in ("", "off", "stt", "sherpa", "endpoint", "pyannote", "nemo"):
             raise ValueError("Выберите движок диаризации.")
         for k, lower, upper in (("speakers", 0, 40), ("min_speakers", 0, 40), ("max_speakers", 0, 40),
                                 ("threads", 1, 16), ("timeout", 10, 3600)):
@@ -170,9 +172,15 @@ class MeetingProcessing:
             raise ValueError("Нижняя граница числа спикеров превышает верхнюю.")
         if type(values["threshold"]) not in (int, float) or not .1 <= values["threshold"] <= 1:
             raise ValueError("Укажите порог кластеризации от 0,1 до 1.")
+        if type(values["min_reaction"]) not in (int, float) or not .1 <= values["min_reaction"] <= 1:
+            raise ValueError("Укажите порог длительности речи от 0,1 до 1 секунды.")
+        if type(values["nemo_onset"]) not in (int, float) or not 0 <= values["nemo_onset"] <= 1:
+            raise ValueError("Укажите порог активации NeMo от 0 до 1.")
+        if values["device"] not in ("cpu", "cuda") or values["overlap_policy"] not in ("dominant", "unknown"):
+            raise ValueError("Проверьте устройство и обработку перекрытий.")
         for k in ("stt", "llm", "tts"):
             self._checked_id(values[k])
-        for k in ("segmentation", "embedding", "url", "model"):
+        for k in ("segmentation", "embedding", "url", "model", "pyannote_python", "pyannote_model", "nemo_cli", "nemo_model"):
             if not isinstance(values[k], str) or len(values[k]) > 2000:
                 raise ValueError("Проверьте путь к модели и параметры диаризации.")
         if values["url"]:

@@ -99,7 +99,7 @@ def _word_parts(row, a, b):
     return parts if not row["text"][cursor:].strip() else []
 
 
-def align(rows, turns, duration, *, split=False):
+def align(rows, turns, duration, *, split=False, overlap_policy="dominant"):
     """Keep row order and literal text. Never invent word boundaries."""
     result = deepcopy(rows)
     output = []
@@ -110,7 +110,7 @@ def align(rows, turns, duration, *, split=False):
             candidates = [t for t in turns if t["end"] > a and t["start"] < b]
             speaker, overlap = _active(candidates, a, b)
             row["overlap"] = overlap
-            row["speaker"] = speaker
+            row["speaker"] = "" if overlap and overlap_policy == "unknown" else speaker
             for word in row.get("words", ()):
                 span = _bounds(word, duration)
                 if span:
@@ -176,7 +176,7 @@ def _carried_labels(meta, turns):
     return names
 
 
-def apply_turns(meta, raw, *, duration, engine):
+def apply_turns(meta, raw, *, duration, engine, overlap_policy="dominant"):
     original = meta.get("source_segments", meta["segments"])
     edited = meta["segments"]
     previous = meta.get("aligned_segments") or original
@@ -192,13 +192,14 @@ def apply_turns(meta, raw, *, duration, engine):
         manual = bool(row.get("speaker_manual")) or row["speaker"] != old["speaker"]
         saved[source].append((row, manual, row["text"] != baseline, baseline))
     resolved = defaultdict(list)
-    for row in align(original, turns, duration, split=True):
+    for row in align(original, turns, duration, split=True, overlap_policy=overlap_policy):
         resolved[row["source_index"]].append(row)
     output, reference = [], []
     for i in range(len(original)):
         edits = saved[i]
         changed = any(manual or text for _, manual, text, _ in edits)
-        rows = (align([row for row, _, _, _ in edits], turns, duration) if changed else resolved[i])
+        rows = (align([row for row, _, _, _ in edits], turns, duration, overlap_policy=overlap_policy)
+                if changed else resolved[i])
         for j, row in enumerate(rows):
             row["source_index"] = i
             for part in (row, *row.get("words", ())):
@@ -213,7 +214,7 @@ def apply_turns(meta, raw, *, duration, engine):
             output.append(row)
     meta.update(source_segments=original, aligned_segments=reference, segments=output,
                 speaker_turns=turns, diarized=bool(turns), diarization_engine=engine,
-                speaker_aliases=labels, minutes=None)
+                speaker_aliases=labels, speaker_undo=None, minutes=None)
 
 
 def display_speaker(name, aliases):
@@ -228,7 +229,7 @@ def rename_speakers(meta, source, target):
     if not isinstance(source, str) or not isinstance(target, str):
         raise ValueError()
     target = target.strip()
-    if not source or not target or len(target) > 120 or source == target:
+    if not source or not target or len(target) > 120 or source == target or any(ord(char) < 32 for char in target):
         raise ValueError()
     aliases = meta.get("speaker_aliases") or {}
     known = {row["speaker"] for row in meta["segments"]}
@@ -283,6 +284,7 @@ def sherpa_available():
 
 
 MODEL_FIELDS = ("segmentation", "embedding")
+WORKER_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
 
 
 def model_status(path):
@@ -325,16 +327,90 @@ def sherpa(path, options, token, progress):
     for key, label in (("segmentation", "сегментации"), ("embedding", "эмбеддингов")):
         if model_status(options.get(key)) != "selected":
             raise RuntimeError(f"Модель {label} отсутствует или пуста. Выберите файл ONNX.")
+    args = [str(path), options["segmentation"], options["embedding"], str(options["speakers"]), str(options["threads"])]
+    tuning = [str(options.get(key, fallback)) for key, fallback in
+              (("threshold", .5), ("min_speakers", 0), ("max_speakers", 0), ("min_reaction", .25))]
+    return local_worker(_worker_command() + args, _worker_env(), token, progress,
+                        "Sherpa не загрузил модели ONNX. Проверьте целостность файлов и назначение каждой модели.",
+                        suffix=tuning)
+
+
+def pyannote(path, options, token, progress):
+    python, model = (Path(options.get(key, "")) for key in ("pyannote_python", "pyannote_model"))
+    if not (python.is_absolute() and python.is_file() and python.suffix.casefold() == ".exe"):
+        raise RuntimeError("Выберите python.exe из отдельного окружения Pyannote.")
+    if not (model.is_absolute() and model.is_dir() and (model / "config.yaml").is_file()):
+        raise RuntimeError("Выберите папку с локальной моделью Community-1 и файлом config.yaml.")
+    if any(str(p).startswith(("\\\\", "//")) for p in (python, model)):
+        raise RuntimeError("Для Pyannote нужны локальные пути.")
+    argv = [str(python), "-I", "-B", str(Path(__file__).with_name("pyannote_worker.py")), str(path), str(model),
+            options["device"], *(str(options[k]) for k in ("speakers", "min_speakers", "max_speakers", "threads"))]
+    env = _isolated_env()
+    env.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", PYANNOTE_METRICS_ENABLED="0", TORCH_FORCE_WEIGHTS_ONLY_LOAD="1")
+    return local_worker(argv, env, token, progress,
+                        "Pyannote не запустился. Проверьте отдельное окружение, локальные веса и выбранное устройство.")
+
+
+def _isolated_env():
+    return {k: v for k, v in os.environ.items() if k.upper() in
+            {"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "SYSTEMDRIVE", "USERPROFILE", "APPDATA", "LOCALAPPDATA"}}
+
+
+def _rttm(file):
+    rows = []
+    with file.open(encoding="utf-8") as lines:
+        for line in lines:
+            parts = line.split()
+            if not parts or parts[0] != "SPEAKER":
+                continue
+            if len(parts) != 10 or len(rows) >= 300000:
+                raise RuntimeError("Некорректный результат RTTM от NeMo.")
+            start, duration = map(float, parts[3:5])
+            rows.append({"start": start, "end": start + duration, "speaker": parts[7]})
+    return rows
+
+
+def nemo(path, options, token, progress):
+    binary = Path(options.get("nemo_cli", ""))
+    model = Path(options.get("nemo_model", ""))
+    if not (binary.is_absolute() and binary.is_file() and binary.name.casefold() == "nemo-speech.exe"):
+        raise RuntimeError("Выберите локальный nemo-speech.exe из Windows-архива NVIDIA.")
+    if not (model.is_absolute() and model.is_file() and model.suffix.casefold() == ".gguf"):
+        raise RuntimeError("Выберите локальный файл модели Nemotron GGUF.")
+    if any(str(p).startswith(("\\\\", "//")) for p in (binary, model)):
+        raise RuntimeError("Для NeMo нужны локальные пути.")
+    token.check()
+    progress("NeMo определяет спикеров")
+    with tempfile.TemporaryDirectory() as output:
+        target = Path(output) / "speakers.rttm"
+        command = [str(binary), "diarize", str(path), "--model", str(model), "--device",
+                   options["device"], "--preset", "v3-streaming", "--format", "rttm",
+                   "--output", str(target)]
+        if options.get("nemo_onset"):
+            command.extend(("--onset", str(options["nemo_onset"])))
+        proc = subprocess.Popen(command, cwd=binary.parent, env=_isolated_env(), stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=WORKER_FLAGS)
+        try:
+            while proc.poll() is None:
+                token.check()
+                token.event.wait(.10)
+            token.check()
+            if proc.returncode or not target.is_file():
+                raise RuntimeError("NeMo не завершил диаризацию. Проверьте GGUF, сборку NeMo и выбранное устройство.")
+            return _rttm(target)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+
+def local_worker(argv, env, token, progress, model_error, *, suffix=()):
     token.check()
     with tempfile.TemporaryDirectory() as output:
         target = Path(output)
-        argv = _worker_command() + [str(path), options["segmentation"], options["embedding"],
-                                    str(options["speakers"]), str(options["threads"]), output,
-                                    str(options.get("threshold", .5)),
-                                    str(options.get("min_speakers", 0)), str(options.get("max_speakers", 0))]
-        proc = subprocess.Popen(argv, env=_worker_env(), stdin=subprocess.DEVNULL,
+        proc = subprocess.Popen([*argv, output, *suffix], env=env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                                creationflags=WORKER_FLAGS)
         last = ""
         try:
             while proc.poll() is None:
@@ -349,9 +425,9 @@ def sherpa(path, options, token, progress):
                 token.event.wait(.10)
             token.check()
             if proc.returncode:
-                if _read_progress(target) == "models":
-                    raise RuntimeError("Sherpa не загрузил модели ONNX. Проверьте целостность файлов и назначение каждой модели.")
-                raise RuntimeError("Локальная диаризация завершилась ошибкой. Проверьте модели ONNX и память.")
+                if _read_progress(target) in ("", "models"):
+                    raise RuntimeError(model_error)
+                raise RuntimeError("Обработка аудио завершилась ошибкой. Проверьте модель, аудиофайл и доступную память.")
             return json.loads((target / "result.json").read_text(encoding="utf-8"))
         finally:
             if proc.poll() is None:
@@ -403,7 +479,7 @@ def endpoint(path, options, token, progress):
     return asyncio.run(request())
 
 
-ADAPTERS = {"sherpa": sherpa, "endpoint": endpoint}
+ADAPTERS = {"sherpa": sherpa, "endpoint": endpoint, "pyannote": pyannote, "nemo": nemo}
 
 
 def run(engine, path, options, token, progress):

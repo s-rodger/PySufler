@@ -46,6 +46,11 @@ def respond(store, settings, scope, mode, question, dictionary, token, progress,
         label = "По памяти совещаний" if verified else "Найденные записи для проверки"
         def display(row):
             fact = row["text"] if details else sentences(row["text"])[0]
+            if row["kind"] == "fragment":
+                ref = next((ref for ref in row.get("refs", ()) if ref.get("speaker")), None)
+                if ref:
+                    name = re.sub(r"[<>*_~`\[\]\\]", "", ref["speaker"])
+                    fact = f"{name}: {fact}"
             return "- " + fact + (" · " + row["due"] if row["due"] and row["due"] not in fact else "")
         parts.append(f"**{label}**\n\n" + "\n".join(map(display,rows)))
     if not rows and mode == "mixed" and llm_allowed:

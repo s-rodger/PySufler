@@ -8,12 +8,13 @@ export function SpeakerBadge({name}:{name:string}){
   return <span className="speaker-badge" data-color={hash%8}>{name}</span>
 }
 
-type Item={speaker:string; first:number; intervals:number}
+type Item={speaker:string; first:number; intervals:number; seconds?:number|null}
 type Props={
   speakers:Item[]; filter:string; setFilter:(value:string)=>void; canPlay:boolean; disabled:boolean
   play:(at:number)=>void; rename:(source:string,target:string)=>Promise<boolean>; stamp:(n:number)=>string
+  split:(source:string)=>void; undo?:()=>void
 }
-export function MeetingSpeakers({speakers,filter,setFilter,canPlay,disabled,play,rename,stamp}:Props){
+export function MeetingSpeakers({speakers,filter,setFilter,canPlay,disabled,play,rename,stamp,split,undo}:Props){
   const [from,setFrom]=useState(''),[name,setName]=useState(''),[group,setGroup]=useState('')
   const [approve,setApprove]=useState('')
   const options=speakers.map(s=>({id:s.speaker,label:s.speaker}))
@@ -24,6 +25,7 @@ export function MeetingSpeakers({speakers,filter,setFilter,canPlay,disabled,play
     <div className="speaker-items">
       {speakers.map(item=><div key={item.speaker} className="speaker-item">
         <SpeakerBadge name={item.speaker}/>
+        <small title="Сумма интервалов подписанных реплик, без двойного подсчёта">{item.seconds==null?'Без точных меток':stamp(item.seconds)}</small>
         <Button type="button" className="time-link" disabled={!canPlay} title={'К первому интервалу '+item.speaker}
           onClick={()=>play(item.first)}><Play size={12}/>{stamp(item.first)}</Button>
       </div>)}
@@ -40,9 +42,13 @@ export function MeetingSpeakers({speakers,filter,setFilter,canPlay,disabled,play
           options={[{id:'',label:'Выберите получателя'},...options.filter(n=>n.id!==selected)]} onChange={setGroup}/></Field>
       </>}
     </div>
-    {selected&&<div className="rec-buttons">
-      <Button disabled={disabled||!name.trim()||name.trim()===selected} onClick={()=>setApprove(name.trim())}>Переименовать</Button>
-      <Button disabled={disabled||!group} onClick={()=>setApprove(group)}>Объединить</Button>
+    {(selected||undo)&&<div className="rec-buttons">
+      {selected&&<>
+        <Button disabled={disabled||!name.trim()||name.trim()===selected} onClick={()=>setApprove(name.trim())}>Переименовать</Button>
+        <Button disabled={disabled||!group} onClick={()=>setApprove(group)}>Объединить</Button>
+        <Button disabled={disabled} onClick={()=>split(selected)}>Разделить</Button>
+      </>}
+      {undo&&<Button disabled={disabled} onClick={undo}>Отменить правку спикеров</Button>}
     </div>}
     {approve&&<Confirm title={options.some(o=>o.id===approve)?'Объединить спикеров?':'Изменить имя спикера?'}
       onCancel={()=>setApprove('')} confirm="Применить" variant="primary"

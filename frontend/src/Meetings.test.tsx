@@ -61,6 +61,36 @@ it('показывает обзор сразу и открывает допол�
 })
 
 describe('Локальные совещания',()=>{
+  it('splits selected turns without renaming all turns and plays one excerpt',()=>{
+    const current=entry()
+    current.diarized=true
+    current.segments=[{...current.segments[0],speaker:'Общая подпись'},
+      {speaker:'Общая подпись',text:'Вторая реплика.',at:10,start:10,end:13}]
+    const send=setup(current)
+    fireEvent.click(screen.getAllByTitle('Воспроизвести с этой реплики')[0])
+    expect(send).toHaveBeenLastCalledWith('library:play',{id:'a',at:6,track:'file',excerpt:0})
+    press('Исходный спикер')
+    fireEvent.click(screen.getByRole('option',{name:'Общая подпись'}))
+    press('Разделить')
+    fireEvent.change(screen.getByLabelText('Имя нового спикера'),{target:{value:'Сергей'}})
+    fireEvent.click(screen.getByRole('checkbox',{name:'Выбрать реплику 2'}))
+    press('Переназначить выбранные')
+    expect(send).toHaveBeenLastCalledWith('library:splitSpeaker',{id:'a',source:'Общая подпись',target:'Сергей',indices:[1]})
+  })
+
+  it('requires explicit consent before opening an enrollment file',()=>{
+    const state=fixture(),send=vi.fn().mockResolvedValue(true)
+    state.library={items:[entry()],current:entry(),error:'',message:'',busy:'',query:'',folder:'qa',
+      codecs:{flac:true,mp4:false},processing:{engine:'sherpa',speakers:0,threads:4,timeout:600,url:'',model:'',
+        segmentation:'first.onnx',embedding:'second.onnx',stt:'',llm:'',tts:'',hasKey:false,runtime:true,modelStatus:{embedding:'selected'}}}
+    render(<Meetings visible state={state} send={send}/>)
+    fireEvent.change(screen.getByLabelText('Имя для голосового профиля'),{target:{value:'Сергей'}})
+    press('Добавить WAV')
+    expect(send).toHaveBeenLastCalledWith('library:refresh')
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button',{name:'Согласие получено · выбрать WAV'}))
+    expect(send).toHaveBeenLastCalledWith('library:voiceEnroll',{id:'a',name:'Сергей',confirmed:true})
+  })
+
   it('confirms the saved routes before starting the unified workflow',()=>{
     const state=fixture(),send=vi.fn().mockResolvedValue(true)
     state.sttProfiles={activeId:'speech',profiles:[{id:'speech',name:'Учебный STT',scope:'personal',settings:{

@@ -57,12 +57,15 @@ export interface Minutes {
 }
 export interface MeetingFile extends MeetingEntry {
   participants:string[]; segments:Segment[]; minutes?:Minutes|null; warnings:string[]; diarized:boolean; selection:string
-  hasOriginal?:boolean; speakerCounts?:{speaker:string; first:number; intervals:number}[]; diarization_engine?:string
+  hasOriginal?:boolean; speakerCounts?:{speaker:string; first:number; intervals:number; seconds?:number|null}[]
+  diarization_engine?:string; canUndoSpeaker?:boolean
   workflow?:MeetingWorkflow|null
 }
 export interface MeetingProcessing {
-  engine:''|'off'|'stt'|'sherpa'|'endpoint'; speakers:number; threads:number; timeout:number
-  min_speakers?:number; max_speakers?:number; threshold?:number
+  engine:''|'off'|'stt'|'sherpa'|'endpoint'|'pyannote'|'nemo'; speakers:number; threads:number; timeout:number
+  min_speakers?:number; max_speakers?:number; threshold?:number; min_reaction?:number
+  pyannote_python?:string; pyannote_model?:string; device?:'cpu'|'cuda'; overlap_policy?:'dominant'|'unknown'
+  nemo_cli?:string; nemo_model?:string; nemo_onset?:number
   url:string; model:string; segmentation:string; embedding:string
   stt:string; llm:string; tts:string; hasKey:boolean; runtime:boolean
   modelStatus?:Partial<Record<'embedding'|'segmentation','unset'|'invalid'|'missing'|'selected'>>
@@ -71,7 +74,7 @@ export interface DictionaryEntry {term:string; kind:string; variants:string[]}
 export interface MemoryFact {
   id:string; meeting:string; kind:string; title:string; day:string; text:string; owner:string; due:string
   due_date:string; task:string; project:string; status:string; confirmed:number; active:number; revision:number
-  refs:{ref:number;at:number|null;quote:string}[]; superseded_by?:string|null; proposed?:string
+  refs:{ref:number;at:number|null;quote:string;speaker?:string}[]; superseded_by?:string|null; proposed?:string
 }
 export interface MemoryView {
   items:MemoryFact[]; more:boolean; owner:string; fts:boolean; meetings:{id:string;title:string}[]
@@ -91,6 +94,8 @@ export interface Library {
   processing?:MeetingProcessing|null
   dictionary?:DictionaryEntry[]
   suggestions?:{index:number; before:string; after:string}[]
+  speakerVoices?:{id:string; name:string; samples:number}[]
+  voiceSuggestion?:{id:string; name:string; source:string; similarity:number}|null
   memory?:MemoryView|null
   memorySeek?:{index:number;at:number|null;nonce:number}|null
   answer?:{text:string;partial:boolean;sources:{id:string;title:string;at:number;ref:string;time:string;text:string}[];titles:{title:string;number:number;date:string}[]}|null

@@ -7,6 +7,7 @@ import type { Evidence, Library, MeetingFile, MeetingStage, Recording, Segment, 
 import { SafeMarkdown } from './Markdown'
 import { MeetingDictionary, ProcessingOptions } from './MeetingProcessing'
 import { MeetingSpeakers, SpeakerBadge } from './MeetingSpeakers'
+import { MeetingVoices } from './MeetingVoices'
 
 type Props = {state:State; send:Send}
 type Tab = 'record'|'library'|'ask'
@@ -207,13 +208,14 @@ function MeetingDetail({visible,item,lib,state,send,confirm,back,setDirty,initia
   const [ext,setExt]=useState(kind==='audio'?'wav':'docx')
   const [highlight,setHighlight]=useState(initialSeek?.index??-1)
   const [speakerFilter,setSpeakerFilter]=useState('')
+  const [split,setSplit]=useState<{source:string; target:string; indices:number[]}|null>(null)
   const [sendTerms,setSendTerms]=useState(false)
   const active=state.profiles.find(p=>p.id===state.activeProfile)!
   const config=lib.processing
   const stt=state.sttProfiles?.profiles.find(x=>x.id===(config?.stt||state.sttProfiles?.activeId)&&x.scope===active.scope)
   const llm=state.profiles.find(p=>p.id===config?.llm&&p.scope===active.scope)||active
   const tts=state.speech?.profiles.find(p=>p.id===(config?.tts||state.speech?.active))
-  const separate=config?.engine==='sherpa'||config?.engine==='endpoint'
+  const separate=config?.engine==='sherpa'||config?.engine==='endpoint'||config?.engine==='pyannote'||config?.engine==='nemo'
   const busy=!!lib.busy, playing=!!state.capture?.playing, current=playing?state.capture!.position:position
   const canPlay=!busy&&!state.audio.recording
   const count=item.segments.length, dirty=title!==item.title||people!==item.participants.join(', ')||!!Object.keys(changes).length
@@ -264,9 +266,9 @@ function MeetingDetail({visible,item,lib,state,send,confirm,back,setDirty,initia
     }
     setPage(next)
   }
-  const jump=(t:number)=>{
+  const jump=(t:number,excerpt?:number)=>{
     setPosition(t)
-    if(canPlay)void action('play',{track,at:t})
+    if(canPlay)void action('play',{track,at:t,...(excerpt===undefined?{}:{excerpt})})
   }
   const reference=(row:Evidence)=>{
     const index=row.ref-1
@@ -434,21 +436,32 @@ function MeetingDetail({visible,item,lib,state,send,confirm,back,setDirty,initia
           })}})}>
           <AudioLines size={17}/>{count?'Распознать заново':'Распознать'}</Button>
         {separate&&<Button disabled={busy||!count} onClick={()=>confirm({
-          title:config.engine==='sherpa'?'Разметить спикеров локально?':'Передать аудио для диаризации?',
-          body:(config.engine==='sherpa'?'Sherpa выполняет обработку на этом компьютере. ':config.url+' · '+config.model+'. ')+
+          title:config.engine==='endpoint'?'Передать аудио для диаризации?':'Разметить спикеров локально?',
+          body:(config.engine==='endpoint'?config.url+' · '+config.model+'. ':'Обработка выполняется на этом компьютере. ')+
             'Будет использована дорожка распознавания. Текст и ручные подписи сохранятся. Протокол можно сформировать заново.',
           action:'Определить спикеров',run:()=>{setSpeakerFilter('');setChunk(0);void action('diarize',{track:item.selection,confirmed:true})}
-        })}><Users size={15}/>{item.diarization_engine==='sherpa'||item.diarization_engine==='endpoint'?'Повторить диаризацию':'Определить спикеров'}</Button>}
+        })}><Users size={15}/>{item.diarized?'Повторить диаризацию':'Определить спикеров'}</Button>}
       </div>}
       {!edit&&!!stt?.settings.stt_hint&&!!lib.dictionary?.length&&<div className="setting-row"><div><strong>Подсказки словаря для STT</strong><p>Только для следующего подтверждённого запроса распознавания.</p></div>
         <Toggle label="Отправить подсказки словаря" checked={sendTerms} onChange={setSendTerms}/></div>}
       </details>}
       <p className="archive-info"><Users size={15}/><span>{item.diarized?'Интервалы спикеров готовы. Проверьте подписи и перекрытия.':groups.length?'Спикеры подписаны вручную.':count?'Сервис не вернул метки спикеров. Можно добавить подписи к отдельным репликам.':'Спикеры появятся после диаризации. MIC и SYS обозначают источники звука.'}
         {!!count&&!timed&&' Точных временных меток нет. Доступен переход к началу аудиофрагмента.'}</span></p>
+      {!edit&&<MeetingVoices library={lib} names={groups.map(([name])=>name)} action={action}/>}
       {!!count&&<>
-        {!edit&&<MeetingSpeakers speakers={speakerItems} filter={speakerFilter} setFilter={value=>{setSpeakerFilter(value);setChunk(0);setHighlight(-1)}}
+        {!edit&&<MeetingSpeakers speakers={speakerItems} filter={speakerFilter} setFilter={value=>{setSplit(null);setSpeakerFilter(value);setChunk(0);setHighlight(-1)}}
           play={at=>jump(at)} stamp={time} canPlay={canPlay} disabled={busy}
-          rename={(source,target)=>action('renameSpeaker',{source,target})}/>}
+          rename={(source,target)=>action('renameSpeaker',{source,target})}
+          split={source=>{setSplit({source,target:'',indices:[]});setSpeakerFilter(source);setFind('');setChunk(0)}}
+          undo={item.canUndoSpeaker?()=>{setSplit(null);void action('undoSpeaker').then(ok=>{if(ok){setSpeakerFilter('');setChunk(0)}})}:undefined}/>}
+        {!edit&&split&&<div className="processing-card speaker-split">
+          <strong>Разделить спикера {split.source}</strong>
+          <Field label="Имя нового спикера"><input maxLength={120} value={split.target} onChange={e=>setSplit({...split,target:e.target.value})}/></Field>
+          <div className="rec-buttons"><span>Выбрано реплик: {split.indices.length}</span>
+            <Button disabled={busy||!split.target.trim()||!split.indices.length} onClick={()=>void action('splitSpeaker',split).then(ok=>{if(ok){setSplit(null);setSpeakerFilter('');setChunk(0)}})}>Переназначить выбранные</Button>
+            <Button onClick={()=>setSplit(null)}>Отмена</Button>
+          </div>
+        </div>}
         {!edit&&!!lib.dictionary?.length&&<Button disabled={busy} onClick={()=>void action('suggest')}>Найти термины для правки</Button>}
         {!edit&&!!lib.suggestions?.length&&<details className="processing-card workflow-proposals" open>
           <summary>Предлагаемые правки · {lib.suggestions.length}</summary>
@@ -465,7 +478,7 @@ function MeetingDetail({visible,item,lib,state,send,confirm,back,setDirty,initia
         <div className="segment-list">
           {visibleRows.map(({seg,i})=><div key={i} tabIndex={-1} data-index={i} className={'segment-row'+(highlight===i?' highlighted':'')}>
             <button type="button" className="time-link" disabled={!canPlay} title={seg.start===null?'Начало аудиофрагмента':'Воспроизвести с этой реплики'}
-              onClick={()=>{setHighlight(i);jump(seg.at)}}><Play size={12}/>{seg.start===null?'≈ ':''}{time(seg.at)}</button>
+              onClick={()=>{setHighlight(i);jump(seg.at,seg.start===null?undefined:i)}}><Play size={12}/>{seg.start===null?'≈ ':''}{time(seg.at)}</button>
             {edit?<div className="segment-editor">
               <input aria-label={'Спикер '+(i+1)} maxLength={120} placeholder="Спикер" value={seg.speaker} onChange={e=>update(i,{...seg,speaker:e.target.value})}/>
               {!!speakerItems.length&&<Combo label={'Выбрать спикера для реплики '+(i+1)} value={seg.speaker}
@@ -473,6 +486,7 @@ function MeetingDetail({visible,item,lib,state,send,confirm,back,setDirty,initia
                 onChange={speaker=>update(i,{...seg,speaker})}/>}
               <textarea aria-label={'Реплика '+(i+1)} rows={Math.min(10,Math.max(2,Math.ceil(seg.text.length/55)))} value={seg.text} onChange={e=>update(i,{...seg,text:e.target.value})}/>
             </div>:<div>{seg.speaker&&<SpeakerBadge name={seg.speaker}/>}
+              {split?.source===seg.speaker&&<label className="speaker-pick"><input type="checkbox" checked={split.indices.includes(i)} onChange={e=>setSplit({...split,indices:e.target.checked?[...split.indices,i]:split.indices.filter(index=>index!==i)})}/>Выбрать реплику {i+1}</label>}
               {!!seg.overlap?.length&&<small className="speaker-overlap">Перекрытие · {seg.overlap.join(', ')}</small>}
               {seg.speaker_change&&!seg.speaker&&<small className="speaker-overlap">Смена спикера внутри реплики</small>}<p>{seg.text}</p></div>}
           </div>)}

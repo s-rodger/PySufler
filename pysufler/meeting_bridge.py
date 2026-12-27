@@ -16,6 +16,8 @@ from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
 
 from . import meeting_media as media
 from . import diarization
+from . import meeting_speakers as speakers
+from . import speaker_voices as voices
 from . import meeting_workflow as workflow
 from . import meeting_memory as memory
 from .meeting_export import export
@@ -86,6 +88,7 @@ def _edit(meta, data):
     changes = data.get("changes", {})
     if not isinstance(changes, dict):
         raise ValueError()
+    changed_speakers = []
     for key, update in changes.items():
         i = int(key)
         if not 0 <= i < len(meta["segments"]) or not isinstance(update, dict):
@@ -97,8 +100,12 @@ def _edit(meta, data):
         if "source_segments" not in meta:
             meta["source_segments"] = deepcopy(meta["segments"])
         if speaker.strip() != row["speaker"]:
-            row["speaker_manual"] = True
-        row.update(text=text.strip(), speaker=speaker.strip())
+            changed_speakers.append((i, speaker.strip()))
+        row["text"] = text.strip()
+    if changed_speakers:
+        meta["speaker_undo"] = speakers.snapshot(meta, (i for i, _ in changed_speakers))
+        for i, name in changed_speakers:
+            speakers.rename_row(meta["segments"][i], name)
     if changes:
         meta["minutes"] = None
         if meta.get("workflow"):
@@ -109,14 +116,14 @@ def _edit(meta, data):
 
 def _transcription_changes(meta, track, rows, engine):
     original = deepcopy(rows)
-    if engine in ("off", "sherpa", "endpoint"):
+    if engine in ("off", *diarization.ADAPTERS):
         for row in rows:
             row["speaker"] = ""
     marked = any(row["speaker"] for row in rows)
     result = dict(segments=rows, minutes=None, diarized=marked, selection=track,
                   source_segments=original, speaker_turns=[], workflow_turns=[],
                   aligned_segments=[{"speaker": row["speaker"]} for row in rows],
-                  speaker_aliases={}, diarization_engine="stt" if marked else "")
+                  speaker_aliases={}, speaker_undo=None, diarization_engine="stt" if marked else "")
     if meta["segments"] and "initial_segments" not in meta:
         result["initial_segments"] = meta.get("source_segments", meta["segments"])
     return result
@@ -150,6 +157,7 @@ class MeetingBridge(QObject):
         self.writer = None
         self.player = self.output = None
         self._played = ""
+        self._preview_cache = None
         self._pending_start = None
         self._tick_at = 0
         self._ticket = 0
@@ -165,6 +173,8 @@ class MeetingBridge(QObject):
         self.stop_preview()
         self.rows, self.current, self.answer = [], None, None
         self.suggestions = []
+        self.voice_suggestion = None
+        self.voices = None
         self.memory_view = None
         self.memory_seek = None
         self.workflow_state = None
@@ -174,6 +184,7 @@ class MeetingBridge(QObject):
             self.lib = Library(self.backend.profiles.path.parent, self.backend.settings)
             self.options = MeetingProcessing(self.backend.profiles.path.parent, self.lib.key,
                                              self.backend.settings.get("connection_scope", "personal"))
+            self.voices = voices.SpeakerVoices(self.lib.base, self.lib.key)
         except (ValueError, RuntimeError, OSError, TypeError, AttributeError):
             self.lib = None
             self.error = "Не удалось открыть библиотеку выбранного профиля."
@@ -194,25 +205,91 @@ class MeetingBridge(QObject):
                 "duration", "tracks", "segments", "diarized", "minutes", "warnings")}
             current.update(selection=self.current.get("selection", "mix"),
                            hasOriginal="source_segments" in self.current,
-                           speakerCounts=self._speaker_intervals(),
+                           speakerCounts=speakers.statistics(self.current["segments"]),
+                           canUndoSpeaker=bool(self.current.get("speaker_undo")),
                            workflow=view_workflow,
                            diarization_engine=self.current.get("diarization_engine", ""))
         return dict(items=self.rows, current=current, answer=self.answer, busy=self.job,
                     message=self.message, error=self.error, query=self.query, codecs=self.codecs,
                     processing=self.options.public() if self.options else None,
                     suggestions=self.suggestions,
+                    voiceSuggestion=({k: self.voice_suggestion[k] for k in ("id", "name", "source", "similarity")}
+                                     if current and self.voice_suggestion
+                                     and self.voice_suggestion["meeting"] == current["id"] else None),
+                    speakerVoices=self._speaker_voices(),
                     memory=self.memory_view, memorySeek=self.memory_seek,
                     dictionary=self._dictionary(),
                     folder=str(self.lib.root) if self.lib else "")
 
-    def _speaker_intervals(self):
-        labels = {}
-        aliases = self.current.get("speaker_aliases") or {}
-        for row in self.current.get("speaker_turns", ()):
-            name = diarization.display_speaker(row["speaker"], aliases)
-            item = labels.setdefault(name, {"speaker": name, "first": row["start"], "intervals": 0})
-            item["intervals"] += 1
-        return list(labels.values())
+    def _speaker_voices(self):
+        try:
+            return self.voices.public() if self.voices else []
+        except (OSError, ValueError, TypeError, KeyError):
+            return []
+
+    def _voice_action(self, action, data, lib, meta):
+        store = self.voices
+        if action == "voiceDismiss":
+            self.voice_suggestion = None
+            return
+        if data.get("confirmed") is not True:
+            raise RuntimeError("Подтвердите действие с голосовыми данными.")
+        if action == "voiceRemove":
+            store.remove(data.get("voiceId"))
+            self.voice_suggestion = None
+            self.message = "Шаблоны голоса удалены из этой библиотеки."
+            return
+        if action == "voiceApply":
+            candidate = self.voice_suggestion
+            if (not candidate or candidate["meeting"] != meta["id"] or candidate["id"] != data.get("voiceId")
+                    or not any(row["id"] == candidate["id"] for row in store.public())
+                    or (lib.path(meta["id"]) / "meeting.json").stat().st_mtime_ns != candidate["stamp"]):
+                raise RuntimeError("Расшифровка или голосовой профиль изменились. Выполните сравнение заново.")
+            if any(row["speaker"] == candidate["name"] for row in meta["segments"]):
+                raise RuntimeError("Такое имя уже есть в расшифровке. Используйте ручное объединение после проверки.")
+            self.dispatch("renameSpeaker", {"id": meta["id"], "source": candidate["source"], "target": candidate["name"]})
+            return
+        model = self.options.options["embedding"]
+        if not diarization.sherpa_available() or diarization.model_status(model) != "selected":
+            raise RuntimeError("Сначала выберите локальную модель эмбеддингов Sherpa-ONNX.")
+        self.voice_suggestion = None
+        if action == "voiceEnroll":
+            name = data.get("name")
+            source, _ = QFileDialog.getOpenFileName(self.backend.parent(), "Добровольно предоставленный образец", "", "WAV (*.wav)")
+            if not source:
+                return
+            file = Path(source)
+            if file.suffix.casefold() != ".wav" or file.stat().st_size > 12 * 1024 * 1024:
+                raise RuntimeError("Выберите локальный образец WAV до 12 МиБ, длительностью 3–30 секунд.")
+
+            def enroll(token, progress):
+                with tempfile.TemporaryDirectory() as output:
+                    wav = Path(output) / "sample.wav"
+                    duration = media.decode(file, wav, token)
+                    if not 3 <= duration <= 30:
+                        raise RuntimeError("Нужен образец продолжительностью 3–30 секунд.")
+                    model_id, vector = voices.extract(wav, model, token, progress)
+                    store.add(name, model_id, vector, token)
+                return {"message": "Образец обработан. Сохранён защищённый шаблон, исходный WAV не скопирован."}
+
+            self._run("voiceEnroll", "Проверяю образец голоса локально", enroll)
+            return
+        source = data.get("source")
+        span = voices.clean_span(meta["segments"], source)
+        stamp = (lib.path(meta["id"]) / "meeting.json").stat().st_mtime_ns
+        if not store.public():
+            raise RuntimeError("Сначала добавьте добровольно предоставленные образцы.")
+
+        def match(token, progress):
+            with media.playable(lib, meta, meta.get("selection", "mix"), token) as audio:
+                model_id, vector = voices.extract(audio, model, token, progress, span)
+            result = store.match(model_id, vector)
+            if result:
+                result.update(meeting=meta["id"], source=source, stamp=stamp)
+            return {"voiceSuggestion": result, "message": ("Проверьте предложенное совпадение."
+                    if result else "Неизвестный спикер. Достаточно уверенного совпадения нет.")}
+
+        self._run("voiceMatch", "Сравниваю голос локально", match)
 
     def _stt_record(self):
         key = self.options.options["stt"] or self.backend.settings.get("active_stt_profile_id")
@@ -276,6 +353,20 @@ class MeetingBridge(QObject):
             if key not in ("embedding", "segmentation"):
                 raise ValueError()
             path, _ = QFileDialog.getOpenFileName(self.backend.parent(), "Файл модели Sherpa", "", "ONNX (*.onnx)")
+            if path:
+                self.options.save({key: path})
+        elif action == "chooseDiarizationFiles":
+            key = data.get("field")
+            if key == "pyannote_python":
+                path, _ = QFileDialog.getOpenFileName(self.backend.parent(), "Python среды Pyannote", "", "Python (python.exe)")
+            elif key == "pyannote_model":
+                path = QFileDialog.getExistingDirectory(self.backend.parent(), "Локальная папка Community-1")
+            elif key == "nemo_cli":
+                path, _ = QFileDialog.getOpenFileName(self.backend.parent(), "NeMo-Speech.cpp", "", "NeMo (nemo-speech.exe)")
+            elif key == "nemo_model":
+                path, _ = QFileDialog.getOpenFileName(self.backend.parent(), "Модель Nemotron", "", "GGUF (*.gguf)")
+            else:
+                raise ValueError()
             if path:
                 self.options.save({key: path})
         else:
@@ -399,8 +490,18 @@ class MeetingBridge(QObject):
             self.current = result["current"]
             self.answer = None
             self.suggestions = []
+            self.voice_suggestion = None
         if "suggestions" in result:
             self.suggestions = result["suggestions"]
+        if "voiceSuggestion" in result:
+            self.voice_suggestion = result["voiceSuggestion"]
+        if "previewMix" in result:
+            cache, start, end = result["previewMix"]
+            if self.backend.session.audio.running:
+                cache.cleanup()
+                self.error = "Остановите захват суфлёра перед прослушиванием."
+            else:
+                self._play_path(Path(cache.name) / "mix.wav", "mix", start, end, cache)
         if "component" in result:
             try:
                 self.options.save({"segmentation":result["component"]})
@@ -444,9 +545,13 @@ class MeetingBridge(QObject):
     def stop_preview(self):
         self._played = ""
         self._pending_start = None
+        self._preview_end = None
         if self.player:
             self.player.stop()
             self.player.setSource(QUrl())
+        if self._preview_cache:
+            self._preview_cache.cleanup()
+            self._preview_cache = None
 
     def _media_status(self, status):
         if status == QMediaPlayer.MediaStatus.LoadedMedia and self._pending_start is not None:
@@ -464,24 +569,54 @@ class MeetingBridge(QObject):
         self.error = "Не удалось воспроизвести дорожку. Проверьте аудиофайл и устройство вывода."
         self._emit()
 
-    def preview(self, lib, meta, track, seconds):
+    def _preview_position(self, position):
+        if self._preview_end is not None and position >= self._preview_end:
+            self.stop_preview()
+            self.backend._emit({"capture": self.meters()})
+
+    def preview(self, lib, meta, track, seconds, end=None):
         if self.backend.session.audio.running:
             raise RuntimeError("Остановите захват суфлёра перед прослушиванием.")
+        start = round(max(0, min(seconds, meta["duration"])) * 1000)
+        stop = round(min(end, meta["duration"]) * 1000) if end is not None else None
+        if stop is not None and stop <= start:
+            stop = None
+        if track != "mix" or len(meta["tracks"]) == 1:
+            source = next(iter(meta["tracks"])) if track == "mix" else track
+            self._play_path(lib.track(meta, source), source, start, stop)
+            return
+        if self._preview_cache and self._played == "mix":
+            self._play_path(Path(self._preview_cache.name) / "mix.wav", "mix", start, stop)
+            return
+
+        def mix(token, _):
+            cache = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+            with media.playable(lib, meta, "mix", token) as audio:
+                shutil.move(audio, Path(cache.name) / "mix.wav")
+                token.check()
+            return {"previewMix": (cache, start, stop)}
+
+        self._run("previewMix", "Готовлю общую дорожку", mix)
+
+    def _play_path(self, path, track, start, stop, cache=None):
         if self.player is None:
             self.player = QMediaPlayer(self)
             self.output = QAudioOutput(self)
             self.player.setAudioOutput(self.output)
             self.player.mediaStatusChanged.connect(self._media_status)
             self.player.errorOccurred.connect(self._play_error)
-        path = lib.track(meta, track)
-        start = round(max(0, min(seconds, meta["duration"])) * 1000)
+            self.player.positionChanged.connect(self._preview_position)
         if self._played != track:
             self.stop_preview()
             self._played, self._pending_start = track, start
+            self._preview_cache = cache
+            self._preview_end = stop
             self.player.setSource(QUrl.fromLocalFile(str(path)))
         elif self._pending_start is not None:
             self._pending_start = start
+            self._preview_end = stop
         else:
+            self._preview_end = stop
             self.player.setPosition(start)
             self.player.play()
 
@@ -574,7 +709,8 @@ class MeetingBridge(QObject):
                     return {}, [], ("Спикеры уже размечены сервисом STT." if meta["diarized"]
                                     else "Отдельная разметка спикеров не выбрана.")
                 updated = deepcopy(meta)
-                diarization.apply_turns(updated, turns, duration=meta["duration"], engine=engine)
+                diarization.apply_turns(updated, turns, duration=meta["duration"], engine=engine,
+                                        overlap_policy=available.get("overlap_policy", "dominant"))
                 reason = (False if any(row["speaker"] for row in updated["segments"])
                           else "Уверенно связать реплики со спикерами не удалось.")
                 return {k: v for k, v in updated.items() if k != "workflow"}, [], reason
@@ -846,7 +982,8 @@ class MeetingBridge(QObject):
             label = self.message
             self._run("search", "Ищу встречи", lambda token, _: {"items": lib.search(query), "message": label})
             return
-        if action in ("processing", "chooseModel", "chooseModelFolder", "dictionarySave", "dictionaryImport", "dictionaryExport"):
+        if action in ("processing", "chooseModel", "chooseModelFolder", "chooseDiarizationFiles",
+                      "dictionarySave", "dictionaryImport", "dictionaryExport"):
             self._preferences(action, data)
             return
         if action == "import":
@@ -882,6 +1019,7 @@ class MeetingBridge(QObject):
             self.stop_preview()
             self.current = self.answer = None
             self.suggestions = []
+            self.voice_suggestion = None
             return
         key = data.get("id")
         # The open item was already validated for this profile. preview() still
@@ -931,7 +1069,18 @@ class MeetingBridge(QObject):
         if track != "mix" and track not in meta["tracks"]:
             raise ValueError()
         if action == "play":
-            self.preview(lib, meta, track, float(data.get("at", 0)))
+            index = data.get("excerpt")
+            if index is None:
+                self.preview(lib, meta, track, float(data.get("at", 0)))
+            else:
+                if type(index) is not int or not 0 <= index < len(meta["segments"]):
+                    raise ValueError()
+                row = meta["segments"][index]
+                self.preview(lib, meta, track, row.get("start") if row.get("start") is not None else row["at"],
+                             row.get("end"))
+            return
+        if action in ("voiceEnroll", "voiceRemove", "voiceMatch", "voiceDismiss", "voiceApply"):
+            self._voice_action(action, data, lib, meta)
             return
         if action in ("processMeeting", "continueProcessing", "retryProcessing"):
             self._workflow(action, data, lib, meta, config, track)
@@ -942,17 +1091,32 @@ class MeetingBridge(QObject):
                 lib.save(meta)
             self.current, self.answer = meta, None
             self.suggestions = []
+            self.voice_suggestion = None
             self.message = "Изменения сохранены"
             self.rows = lib.search(query)
             return
-        if action == "renameSpeaker":
+        if action in ("renameSpeaker", "splitSpeaker", "undoSpeaker"):
             with lock_record(lib.path(key)):
-                diarization.rename_speakers(meta, data.get("source"), data.get("target"))
+                if action == "splitSpeaker":
+                    speakers.split(meta, data.get("source"), data.get("target"), data.get("indices"))
+                elif action == "undoSpeaker":
+                    speakers.undo(meta)
+                else:
+                    source = data.get("source")
+                    indices = [i for i, row in enumerate(meta["segments"])
+                               if row["speaker"] == source or source in row.get("overlap", ())
+                               or any(word.get("speaker") == source or source in word.get("overlap", ())
+                                      for word in row.get("words", ()))]
+                    meta["speaker_undo"] = speakers.snapshot(meta, indices)
+                    diarization.rename_speakers(meta, source, data.get("target"))
+                meta["minutes"] = None
                 if meta.get("workflow"):
                     meta["workflow"]["steps"]["analyze"] = {"status": "pending"}
                 lib.save(meta)
             self.current = meta
+            self.answer = None
             self.suggestions = []
+            self.voice_suggestion = None
             self.rows = lib.search(query)
             self.message = "Спикеры обновлены"
             return
@@ -1030,7 +1194,8 @@ class MeetingBridge(QObject):
                 elif action == "diarize":
                     with media.playable(lib, meta, track, token) as audio:
                         turns = diarization.run(engine, audio, opts, token, progress)
-                    diarization.apply_turns(meta, turns, duration=meta["duration"], engine=engine)
+                    diarization.apply_turns(meta, turns, duration=meta["duration"], engine=engine,
+                                            overlap_policy=opts["overlap_policy"])
                     label = ("Спикеры размечены" if any(r["start"] is not None for r in meta["source_segments"])
                              else "Интервалы спикеров готовы. Для привязки текста нужны временные метки STT.")
                 else:

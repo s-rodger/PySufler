@@ -6,6 +6,8 @@ import type { DictionaryEntry, Library, MeetingProcessing, Send, State } from '.
 const engines=[
   {id:'',label:'По профилю STT'}, {id:'off',label:'Выключена'},
   {id:'stt',label:'Встроенная в STT'}, {id:'sherpa',label:'Sherpa-ONNX · CPU'},
+  {id:'pyannote',label:'Pyannote Community-1 · локально (экспериментально)'},
+  {id:'nemo',label:'NVIDIA Nemotron · локально'},
   {id:'endpoint',label:'Отдельный API · Pyannote / совместимый'},
 ]
 const kinds=[
@@ -33,6 +35,7 @@ function ProcessingEditor({state,lib,action,settings}:Props&{settings:MeetingPro
   const llm=state.profiles.filter(p=>p.scope===scope)
   const tts=state.speech?.profiles||[]
   const dirty=JSON.stringify(values)!==JSON.stringify(settings)||key!==null
+  const local=values.engine==='sherpa'||values.engine==='pyannote'
   const assign=(updates:Partial<MeetingProcessing>)=>setValues(prev=>({...prev,...updates}))
   const save=async()=>{
     setPending(true)
@@ -40,11 +43,11 @@ function ProcessingEditor({state,lib,action,settings}:Props&{settings:MeetingPro
       return await action('processing',{...values,...(values.engine==='endpoint'&&key!==null?{key}:{})})
     } finally {setPending(false)}
   }
-  const choose=async(field?:'embedding'|'segmentation')=>{
+  const choose=async(field?:'embedding'|'segmentation'|'pyannote_python'|'pyannote_model'|'nemo_cli'|'nemo_model')=>{
     setPending(true)
     try {
       if(dirty&&!(await save()))return
-      await (field ? action('chooseModel',{field}) : action('chooseModelFolder'))
+      await (field ? action(field==='embedding'||field==='segmentation'?'chooseModel':'chooseDiarizationFiles',{field}) : action('chooseModelFolder'))
     } finally {setPending(false)}
   }
   return <details className="processing-card">
@@ -65,18 +68,24 @@ function ProcessingEditor({state,lib,action,settings}:Props&{settings:MeetingPro
           <Field label="Диаризация"><Combo label="Движок диаризации" value={values.engine} options={engines}
             onChange={engine=>assign({engine:engine as MeetingProcessing['engine']})}/></Field>
         </div>
-        {(values.engine==='sherpa'||values.engine==='endpoint')&&<div className="form-grid">
+        {(local||values.engine==='endpoint')&&<div className="form-grid">
           <Field label="Число спикеров" hint="0 — авто"><input aria-label="Число спикеров" type="number" min={0} max={40} required value={values.speakers} onChange={e=>assign({speakers:e.target.valueAsNumber})}/></Field>
-          {values.engine==='sherpa'?<Field label="Потоки CPU" hint="Снизьте до 1–2, если одновременно работают другие приложения."><input aria-label="Потоки CPU" type="number" min={1} max={16} required value={values.threads} onChange={e=>assign({threads:e.target.valueAsNumber})}/></Field>:
+          {local?<Field label="Потоки CPU" hint="Снизьте до 1–2, если одновременно работают другие приложения."><input aria-label="Потоки CPU" type="number" min={1} max={16} required value={values.threads} onChange={e=>assign({threads:e.target.valueAsNumber})}/></Field>:
           <Field label="Таймаут обработки, с"><input aria-label="Таймаут диаризации" type="number" min={10} max={3600} required value={values.timeout} onChange={e=>assign({timeout:e.target.valueAsNumber})}/></Field>}
+        </div>}
+        {(local||values.engine==='endpoint'||values.engine==='nemo')&&<Field label="Перекрывающаяся речь"><Combo label="Перекрывающаяся речь" value={values.overlap_policy||'dominant'}
+            options={[{id:'dominant',label:'Показывать основной голос при уверенном совпадении'},{id:'unknown',label:'Оставлять авторство открытым'}]}
+            onChange={value=>assign({overlap_policy:value as MeetingProcessing['overlap_policy']})}/></Field>}
+        {local&&values.speakers===0&&<div className="form-grid">
+          <Field label="Минимум спикеров" hint="0 — без ограничения"><input aria-label="Минимум спикеров" type="number" min={0} max={40} required value={values.min_speakers??0} onChange={e=>assign({min_speakers:e.target.valueAsNumber})}/></Field>
+          <Field label="Максимум спикеров" hint={values.engine==='sherpa'?'При выходе за диапазон будет повторный проход.':undefined}><input aria-label="Максимум спикеров" type="number" min={values.min_speakers??0} max={40} value={(values.max_speakers??0)||''} placeholder="Без ограничения" onChange={e=>assign({max_speakers:e.target.value===''?0:e.target.valueAsNumber})}/></Field>
         </div>}
         {values.engine==='sherpa'&&<>
           {!settings.runtime&&<p role="status">Библиотека Sherpa-ONNX недоступна. См. инструкцию рядом с приложением.</p>}
-          {values.speakers===0&&<div className="form-grid">
-            <Field label="Минимум спикеров" hint="0 — без ограничения"><input aria-label="Минимум спикеров" type="number" min={0} max={40} required value={values.min_speakers??0} onChange={e=>assign({min_speakers:e.target.valueAsNumber})}/></Field>
-            <Field label="Максимум спикеров" hint="Выход за диапазон запускает повторный проход."><input aria-label="Максимум спикеров" type="number" min={values.min_speakers??0} max={40} value={(values.max_speakers??0)||''} placeholder="Без ограничения" onChange={e=>assign({max_speakers:e.target.value===''?0:e.target.valueAsNumber})}/></Field>
-            <Field label="Порог объединения" hint="Выше — меньше отдельных групп. При смешении голосов снизьте порог."><input aria-label="Порог объединения" type="number" min={0.1} max={1} step={0.01} required value={values.threshold??0.5} onChange={e=>assign({threshold:e.target.valueAsNumber})}/></Field>
-          </div>}
+          <div className="form-grid">
+            {values.speakers===0&&<Field label="Порог объединения" hint="Выше — меньше отдельных групп."><input aria-label="Порог объединения" type="number" min={0.1} max={1} step={0.01} required value={values.threshold??0.5} onChange={e=>assign({threshold:e.target.valueAsNumber})}/></Field>}
+            <Field label="Минимальный фрагмент речи, с" hint="Меньшее значение учитывает более короткие реплики."><input aria-label="Минимальный фрагмент речи" type="number" min={0.1} max={1} step={0.01} required value={values.min_reaction??0.25} onChange={e=>assign({min_reaction:e.target.valueAsNumber})}/></Field>
+          </div>
           <div className="rec-buttons"><Button type="button" onClick={()=>void choose()}><FolderOpen size={15}/>Выбрать папку моделей</Button></div>
           <div className="form-grid">
             {(['segmentation','embedding'] as const).map(field=><Field key={field}
@@ -84,6 +93,33 @@ function ProcessingEditor({state,lib,action,settings}:Props&{settings:MeetingPro
               hint={settings.modelStatus?.[field]==='missing'?'Файл отсутствует или пуст.':settings.modelStatus?.[field]==='invalid'?'Выберите файл .onnx.':settings.modelStatus?.[field]==='selected'?'Совместимость проверяется при обработке.':undefined}>
               <Button type="button" className="processing-file" title={values[field]} onClick={()=>void choose(field)}>
                 <FolderOpen size={15}/><span>{values[field].split(/[\\/]/).at(-1)||'Выбрать файл'}</span>
+              </Button>
+            </Field>)}
+          </div>
+        </>}
+        {values.engine==='pyannote'&&<div className="form-grid">
+          <Field label="Устройство Pyannote"><Combo label="Устройство Pyannote" value={values.device||'cpu'}
+            options={[{id:'cpu',label:'CPU'},{id:'cuda',label:'NVIDIA CUDA'}]} onChange={device=>assign({device:device as MeetingProcessing['device']})}/></Field>
+          {(['pyannote_python','pyannote_model'] as const).map(field=><Field key={field}
+            label={field==='pyannote_python'?'Python окружения Pyannote':'Папка локальной Community-1'}
+            hint="Указывайте доверенные локальные файлы. Подключение проверяется при обработке.">
+            <Button type="button" className="processing-file" title={values[field]} onClick={()=>void choose(field)}>
+              <FolderOpen size={15}/><span>{values[field]?.split(/[\\/]/).at(-1)||'Выбрать'}</span>
+            </Button>
+          </Field>)}
+        </div>}
+        {values.engine==='nemo'&&<>
+          <p>Nemotron 3 автоматически различает до восьми спикеров. Точное число и диапазон для этого движка недоступны.</p>
+          <div className="form-grid">
+            <Field label="Устройство NeMo"><Combo label="Устройство NeMo" value={values.device||'cpu'}
+              options={[{id:'cpu',label:'CPU'},{id:'cuda',label:'NVIDIA CUDA'}]} onChange={device=>assign({device:device as MeetingProcessing['device']})}/></Field>
+            <Field label="Порог активации NeMo" hint="0 — настройка модели. Более высокий порог требует более уверенного сигнала.">
+              <input aria-label="Порог активации NeMo" type="number" step={0.01} min={0} max={1} required value={values.nemo_onset??0} onChange={e=>assign({nemo_onset:e.target.valueAsNumber})}/>
+            </Field>
+            {(['nemo_cli','nemo_model'] as const).map(field=><Field key={field}
+              label={field==='nemo_cli'?'Windows CLI NVIDIA':'Модель Nemotron 3 GGUF'}>
+              <Button type="button" className="processing-file" title={values[field]} onClick={()=>void choose(field)}>
+                <FolderOpen size={15}/><span>{values[field]?.split(/[\\/]/).at(-1)||'Выбрать'}</span>
               </Button>
             </Field>)}
           </div>

@@ -7,12 +7,49 @@ import time
 import wave
 
 
+def embedding(args):
+    import numpy as np
+    import sherpa_onnx
+    from .voice_samples import assess_voice
+
+    audio, model, span, out = args
+    target = Path(out)
+    (target / "progress").write_text("models", encoding="ascii")
+    bounds = json.loads(span)
+    with wave.open(audio, "rb") as stream:
+        rate = stream.getframerate()
+        if (rate, stream.getnchannels(), stream.getsampwidth()) != (16000, 1, 2):
+            return 2
+        if bounds:
+            start, end = (round(value * rate) for value in bounds)
+            stream.setpos(start)
+            count = end - start
+        else:
+            count = stream.getnframes()
+        signal = np.frombuffer(stream.readframes(min(count, 30 * rate + 1)), dtype="<i2")
+    try:
+        assess_voice(rate, signal)
+    except ValueError as exc:
+        (target / "result.json").write_text(json.dumps({"quality": str(exc)}), encoding="utf-8")
+        return 0
+    cfg = sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=model, num_threads=2)
+    extractor = sherpa_onnx.SpeakerEmbeddingExtractor(cfg)
+    stream = extractor.create_stream()
+    stream.accept_waveform(rate, signal.astype(np.float32) / 32768)
+    stream.input_finished()
+    if not extractor.is_ready(stream):
+        return 2
+    (target / "result.json").write_text(json.dumps(list(map(float, extractor.compute(stream))), allow_nan=False),
+                                         encoding="utf-8")
+    return 0
+
+
 def main(args=None):
     import numpy as np
     import sherpa_onnx
 
     audio, segmentation, embedding, speakers, threads, out, *options = sys.argv[1:] if args is None else args
-    threshold, minimum, maximum = options or (".5", "0", "0")
+    threshold, minimum, maximum, reaction = (options + [".5", "0", "0", ".25"][len(options):])
     target = Path(out)
     (target / "progress").write_text("models", encoding="ascii")
     n = int(speakers) or -1
@@ -23,7 +60,7 @@ def main(args=None):
         segmentation=sherpa_onnx.OfflineSpeakerSegmentationModelConfig(pyannote=model, num_threads=threads),
         embedding=sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=embedding, num_threads=threads),
         clustering=sherpa_onnx.FastClusteringConfig(num_clusters=n, threshold=float(threshold)),
-        min_duration_on=.25, min_duration_off=.4,
+        min_duration_on=float(reaction), min_duration_off=.4,
     )
     if not settings.validate():
         return 2
@@ -75,7 +112,8 @@ def run_cli(args=None):
         from ctypes import windll
         windll.kernel32.SetErrorMode(0x0001 | 0x0002 | 0x8000)
     try:
-        return main(args)
+        argv = sys.argv[1:] if args is None else args
+        return embedding(argv[1:]) if argv and argv[0] == "embed" else main(argv)
     except Exception:
         return 2
 

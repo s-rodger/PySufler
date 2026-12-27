@@ -306,7 +306,7 @@ export function MeetingMemory({state,send,visit}:{state:State;send:Send;visit:()
       variant="primary" onCancel={()=>{setEdit(null);setAdvance(null)}}
       onConfirm={()=>save(edit)}><div className="memory-editor">
       <div className="memory-citations"><strong>Цитаты из встречи</strong>{edit.refs.map(ref=><blockquote key={ref.ref}>
-        {ref.quote}<small>{edit.title} · {ref.at===null?'Реплика '+ref.ref:time(ref.at)}</small>
+        {ref.quote}<small>{edit.title} · {ref.at===null?'Реплика '+ref.ref:time(ref.at)}{ref.speaker?' · '+ref.speaker:''}</small>
         <Button type="button" variant="ghost" disabled={busy} onClick={()=>{setEdit(null);jump(edit,ref.ref)}}>Открыть реплику</Button>
       </blockquote>)}</div>
       {tab==='review'&&<Button type="button" onClick={()=>{

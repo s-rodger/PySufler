@@ -92,7 +92,10 @@ def _sources(meta, item):
         if (type(at) not in (int, float) or not math.isfinite(at) or not 0 <= at < meta["duration"]
                 or row.get("start") is None or row.get("end") is None or not row["start"] <= at < row["end"]):
             at = None
-        result.append({"ref": ref, "at": at, "quote": row["text"][:1500]})
+        source = {"ref": ref, "at": at, "quote": row["text"][:1500]}
+        if row.get("speaker_manual") is True and row.get("speaker"):
+            source["speaker"] = row["speaker"]
+        result.append(source)
     return result
 
 
@@ -172,7 +175,9 @@ class MeetingMemory:
             return
         db.execute("DELETE FROM search WHERE rowid=(SELECT rowid FROM facts WHERE id=?)", (record["id"],))
         if record["active"]:
-            text = " ".join(str(record[key]) for key in ("title", "text", "owner", "due", "task", "project"))
+            speakers = [ref.get("speaker", "") for ref in json.loads(record["refs"])]
+            text = " ".join([*(str(record[key]) for key in ("title", "text", "owner", "due", "task", "project")),
+                             *speakers])
             db.execute("INSERT INTO search(rowid,id,content) SELECT rowid,id,? FROM facts WHERE id=?",
                        (memory_query.fold(text),record["id"]))
 
@@ -183,7 +188,7 @@ class MeetingMemory:
 
     def refresh(self, token, systems=()):
         systems = tuple(sorted(set(systems)))
-        version = "2-" + sha256(_json(systems).encode()).hexdigest()[:16]
+        version = "3-" + sha256(_json(systems).encode()).hexdigest()[:16]
         count = 0
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -337,7 +342,14 @@ class MeetingMemory:
                     AND COALESCE(json_extract(p.snapshot,'$.status'),'')<>'done'
                     ORDER BY h.revision DESC LIMIT 1) BETWEEN ? AND ?""")
                 values.extend((begin, end))
-            if confirmed:
+            if filters.get("attributed"):
+                where.append("""f.kind='fragment' AND EXISTS (
+                    SELECT 1 FROM json_each(f.refs) r WHERE json_extract(r.value,'$.speaker')<>'')""")
+                if filters.get("speaker"):
+                    where.append("""EXISTS (SELECT 1 FROM json_each(f.refs) r
+                        WHERE fold(COALESCE(json_extract(r.value,'$.speaker'),''))=?)""")
+                    values.append(memory_query.fold(filters["speaker"]))
+            elif confirmed:
                 where.append("f.confirmed=1 AND f.status<>'cancelled'")
                 if not historical:
                     where.append("""NOT EXISTS (SELECT 1 FROM supersedes s JOIN facts next ON next.id=s.later
@@ -350,7 +362,8 @@ class MeetingMemory:
                 where.append("search MATCH ?")
                 values.append(memory_query.fts_query(term_groups, relaxed))
             elif term_groups:
-                term = "instr(fold(f.title || ' ' || f.text || ' ' || f.task || ' ' || f.project || ' ' || f.owner), ?) > 0"
+                term = """instr(fold(f.title || ' ' || f.text || ' ' || f.task || ' ' || f.project || ' ' || f.owner ||
+                    ' ' || COALESCE((SELECT group_concat(json_extract(r.value,'$.speaker'),' ') FROM json_each(f.refs) r),'')), ?) > 0"""
                 groups = []
                 for options in term_groups:
                     groups.append("(" + " OR ".join("(" + " AND ".join([term] * len(option)) + ")" for option in options) + ")")
@@ -406,6 +419,7 @@ class MeetingMemory:
     def candidates(self, filters, question, vocabulary=(), *, confirmed=True):
         """Find a bounded, profile-local set of evidence for the selected question."""
         query = question.casefold()
+        speaking = re.search(r"\b(?:предложил|сообщил|сказал|упомянул|рассказал)\w*\b", query)
         comparing = bool(re.search(r"изменил\w*|изменени\w*|сравнени\w*|уточнил\w*", query))
         conflicting = bool(re.search(r"противореч\w*|расхожд\w*|разн(?:ые|ых) решени", query))
         scopes = ("поруч", "ответствен", "отвеч", "вопрос", "решил", "решени", "предыдущ",
@@ -413,9 +427,10 @@ class MeetingMemory:
                   "открыт", "требу", "выполн", "противореч", "расхожд")
         stop = {"что", "кто", "когда", "как", "какие", "какая", "какой", "какое", "какую", "были",
                 "нужно", "следующем", "остались", "эта", "эту", "задача", "задачу", "дейлике",
-                "поднять", "можно", "это", "про", "для", "нам", "уже", "там", "где"}
+                "поднять", "можно", "это", "про", "для", "нам", "уже", "там", "где",
+                "назначены", "назначено", "назначили"}
         terms = [t for t in re.findall(r"\w+", query) if len(t) >= 3 and t not in stop
-                 and not t.startswith(scopes)]
+                 and not t.startswith(scopes) and (not speaking or t != speaking[0])]
         local = {**filters, "query": " ".join(terms), "offset": 0}
         if not local.get("kind"):
             if re.search(r"поруч|ответствен|отвеча", query):
@@ -429,6 +444,11 @@ class MeetingMemory:
             if filters.get("task") and memory_query.fold(filters["task"]) != memory_query.fold(issue[0]):
                 return []
             local.update(task=issue[0], query="")
+        if speaking and terms and not local.get("kind") and not issue:
+            local.update(kind="fragment", attributed=True)
+            before = re.search(r"\b([А-ЯЁ][а-яё]{2,})\s*$", question[:speaking.start()])
+            if before and before[1].casefold() not in stop:
+                local.update(speaker=before[1], query=" ".join(t for t in terms if t != before[1].casefold()))
         if local.get("kind") == "task" and re.search(r"открыт|незаверш|остал", query):
             if not local.get("status"):
                 local["unfinished"] = True
@@ -614,6 +634,7 @@ def answer(config, question, candidates, token, registry=None):
         return {"text": "Подтверждённых сведений по этому вопросу нет.", "items": [], "status": "no_candidates"}
     payload = [{"id": pos, "kind": row["kind"], "text": row["text"][:750],
                 "owner": row["owner"], "due": row["due"], "status": row["status"],
+                "speakers": list(dict.fromkeys(ref["speaker"] for ref in row["refs"] if ref.get("speaker"))),
                 "task": row.get("task", ""), "day": row["day"][:10]} for pos, row in enumerate(candidates[:8], 1)]
     request = _json({"question": question, "records": payload})
     started, first = time.perf_counter(), None
