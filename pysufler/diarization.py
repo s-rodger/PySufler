@@ -384,7 +384,7 @@ def nemo(path, options, token, progress):
     with tempfile.TemporaryDirectory() as output:
         target = Path(output) / "speakers.rttm"
         command = [str(binary), "diarize", str(path), "--model", str(model), "--device",
-                   options["device"], "--preset", "v3-streaming", "--format", "rttm",
+                   options["device"], "--preset", "v3-offline", "--format", "rttm",
                    "--output", str(target)]
         if options.get("nemo_onset"):
             command.extend(("--onset", str(options["nemo_onset"])))
