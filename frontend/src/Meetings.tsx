@@ -8,9 +8,10 @@ import { SafeMarkdown } from './Markdown'
 import { MeetingDictionary, ProcessingOptions } from './MeetingProcessing'
 import { MeetingSpeakers, SpeakerBadge } from './MeetingSpeakers'
 import { MeetingVoices } from './MeetingVoices'
+import { MeetingQueue } from './MeetingQueue'
 
 type Props = {state:State; send:Send}
-type Tab = 'record'|'library'|'ask'
+type Tab = 'record'|'library'|'ask'|'queue'
 type Seek = {at:number; index:number}
 type Dialog = {title:string; body:string; action:string; run:()=>void; destructive?:boolean}
 const time = (value:number) => {
@@ -83,6 +84,7 @@ function RecorderView({state,send,lib}:{state:State;send:Send;lib:Library}){
 export function Meetings({state,send,visible}:{visible:boolean}&Props){
   const lib=state.library
   const [tab,setTab]=useState<Tab>('record'),[query,setQuery]=useState(''),[question,setQuestion]=useState('')
+  const [listPage,setListPage]=useState(0)
   const [chosen,setChosen]=useState<Map<string,string>>(new Map()), [prompt,setPrompt]=useState<Dialog|null>(null)
   const [pendingSeek,setPendingSeek]=useState<Seek|null>(null)
   const [unsaved,setUnsaved]=useState(false)
@@ -115,11 +117,12 @@ export function Meetings({state,send,visible}:{visible:boolean}&Props){
   },[memorySeek?.nonce])
   if(!lib)return null
   const current=lib.current, busy=!!lib.busy
+  const pageSize=40, page=Math.min(listPage,Math.max(0,Math.ceil(lib.items.length/pageSize)-1))
   const cancelled=!busy&&lib.message==='Действие отменено'
   const change=(next:Tab)=>{
     const run=()=>{
       if(current)void send('library:clear')
-      setPendingSeek(null);setTab(next);setUnsaved(false)
+      setPendingSeek(null);setTab(next);setUnsaved(false);setListPage(0)
     }
     if(unsaved)setPrompt({title:'Оставить правки без сохранения?',destructive:true,body:'Версия на диске сохранится без последних исправлений.',action:'Выйти',run})
     else run()
@@ -134,7 +137,7 @@ export function Meetings({state,send,visible}:{visible:boolean}&Props){
   return <div className="archive-page" hidden={!visible}>
     <div className="archive-head">
       <div className="archive-tabs" aria-label="Работа со встречами">
-        {([['record','Запись',AudioLines],['library','Библиотека',BookOpen],['ask','Вопрос по встречам',MessageSquare]] as const).map(([id,title,Icon])=>
+        {([['record','Запись',AudioLines],['library','Библиотека',BookOpen],['ask','Вопрос по встречам',MessageSquare],['queue','Очередь',ListChecks]] as const).map(([id,title,Icon])=>
           <button key={id} disabled={busy||recording} aria-pressed={tab===id} onClick={()=>change(id)}><Icon size={16}/>{title}</button>)}
       </div>
       <span className="archive-scope" title={active.name}><LockKeyhole size={14}/><span>{active.name}</span></span>
@@ -144,7 +147,7 @@ export function Meetings({state,send,visible}:{visible:boolean}&Props){
       <span>{lib.error||lib.message}</span>{busy&&<Button onClick={()=>void send('library:cancel')}>Отменить</Button>}
     </div>}
     {tab==='record'&&<RecorderView state={state} send={send} lib={lib}/>}
-    {tab==='library'&&current&&!recording?<MeetingDetail key={current.id} visible={visible} state={state} send={send} item={current} lib={lib}
+    {tab==='queue'&&lib.queue&&!recording?<MeetingQueue queue={lib.queue} send={send} visit={go} disabled={busy}/>:tab==='library'&&current&&!recording?<MeetingDetail key={current.id} visible={visible} state={state} send={send} item={current} lib={lib}
       confirm={setPrompt} back={()=>change('library')} setDirty={setUnsaved} initialSeek={pendingSeek}/>:!recording&&<>
       {tab==='ask'&&<section className="ask-box">
         <h2>Вопрос по расшифровкам</h2>
@@ -165,13 +168,13 @@ export function Meetings({state,send,visible}:{visible:boolean}&Props){
       </section>}
       <div className="archive-list-head"><h2>{tab==='record'?'Недавние встречи':'Встречи профиля'}</h2>
         {tab==='record'?<Button variant="ghost" disabled={busy} onClick={()=>change('library')}>Все встречи<ChevronRight size={14}/></Button>:
-        <form className="library-search" onSubmit={e=>{e.preventDefault();if(!busy)void send('library:search',{query})}}>
+        <form className="library-search" onSubmit={e=>{e.preventDefault();if(!busy){setListPage(0);void send('library:search',{query})}}}>
           <input aria-label="Поиск по встречам" placeholder="Дата, участники, текст, поручения или Jira" value={query} onChange={e=>setQuery(e.target.value)}/>
-          {query&&<IconButton label="Сбросить поиск" disabled={busy} onClick={()=>{setQuery('');void send('library:search',{query:''})}} type="button"><X size={16}/></IconButton>}
+          {query&&<IconButton label="Сбросить поиск" disabled={busy} onClick={()=>{setQuery('');setListPage(0);void send('library:search',{query:''})}} type="button"><X size={16}/></IconButton>}
           <IconButton label="Найти встречи" type="submit" disabled={busy}><Search size={16}/></IconButton>
         </form>}
       </div>
-      <div className="meeting-list">{lib.items.slice(0,tab==='record'?3:undefined).map(item=>{
+      <div className="meeting-list">{(tab==='record'?lib.items.slice(0,3):lib.items.slice(page*pageSize,(page+1)*pageSize)).map(item=>{
         const ready=['ready','recovered'].includes(item.status), checked=chosen.has(item.id)
         return <div className="meeting-row" key={item.id}>
           {tab==='ask'&&<button className="choose-meeting" role="checkbox" aria-label={'Выбрать '+item.title} disabled={!item.transcribed||busy||(!checked&&chosen.size>=20)}
@@ -185,6 +188,11 @@ export function Meetings({state,send,visible}:{visible:boolean}&Props){
         </div>})}
         {!busy&&!lib.items.length&&<p className="archive-empty">{lib.query?'Ничего не найдено. Измените запрос.':'Здесь появятся записи и импортированные встречи.'}</p>}
       </div>
+      {tab!=='record'&&lib.items.length>pageSize&&<div className="rec-buttons">
+        <Button disabled={!page||busy} onClick={()=>setListPage(page-1)}>Предыдущие встречи</Button>
+        <span>Страница {page+1} из {Math.ceil(lib.items.length/pageSize)}</span>
+        <Button disabled={(page+1)*pageSize>=lib.items.length||busy} onClick={()=>setListPage(page+1)}>Следующие встречи</Button>
+      </div>}
     </>}
     {visible&&prompt&&<Confirm title={prompt.title} variant={prompt.destructive?'danger':'primary'} onCancel={()=>setPrompt(null)} confirm={prompt.action} onConfirm={()=>{setPrompt(null);prompt.run()}}>{prompt.body}</Confirm>}
   </div>
@@ -198,7 +206,7 @@ function MeetingDetail({visible,item,lib,state,send,confirm,back,setDirty,initia
   const [page,setPage]=useState<DetailTab>('transcript'),[edit,setEdit]=useState(false)
   const [title,setTitle]=useState(item.title),[people,setPeople]=useState(item.participants.join(', '))
   const [changes,setChanges]=useState<Record<number,Segment>>({})
-  const [track,setTrack]=useState(item.selection in item.tracks?item.selection:trackOptions(item,false)[0].id)
+  const [track,setTrack]=useState(trackOptions(item).some(option=>option.id===item.selection)?item.selection:trackOptions(item)[0].id)
   const [position,setPosition]=useState(initialSeek?.at||0)
   const [selection,setSelection]=useState(item.selection in item.tracks?item.selection:trackOptions(item)[0].id)
   const [detail,setDetail]=useState(item.minutes?.detail||'standard')
@@ -216,7 +224,8 @@ function MeetingDetail({visible,item,lib,state,send,confirm,back,setDirty,initia
   const llm=state.profiles.find(p=>p.id===config?.llm&&p.scope===active.scope)||active
   const tts=state.speech?.profiles.find(p=>p.id===(config?.tts||state.speech?.active))
   const separate=config?.engine==='sherpa'||config?.engine==='endpoint'||config?.engine==='pyannote'||config?.engine==='nemo'
-  const busy=!!lib.busy, playing=!!state.capture?.playing, current=playing?state.capture!.position:position
+  const onQueue=lib.queue?.active?.meeting===item.id
+  const busy=!!lib.busy||onQueue, playing=!!state.capture?.playing, current=playing?state.capture!.position:position
   const canPlay=!busy&&!state.audio.recording
   const count=item.segments.length, dirty=title!==item.title||people!==item.participants.join(', ')||!!Object.keys(changes).length
   const viewRef=useRef<HTMLDivElement>(null)
@@ -342,16 +351,17 @@ function MeetingDetail({visible,item,lib,state,send,confirm,back,setDirty,initia
     ['docx','md','txt','json',...((kind==='transcript'||kind==='original')&&timed?['srt','vtt']:[])]
   const dialect=stt?.settings.stt_api_type==='idp'?'IDP':'STT'
   const setup=item.workflow
-  const confirmProcessing=(name:'processMeeting'|'continueProcessing'|'retryProcessing',stage?:MeetingStage)=>{
+  const confirmProcessing=(name:'processMeeting'|'continueProcessing'|'retryProcessing',stage?:MeetingStage,queue=false)=>{
     const start=name==='processMeeting'
-    const label=start?'Обработать совещание':stage?'Повторить этап':'Продолжить обработку'
+    const label=queue?'Добавить в очередь':start?'Обработать совещание':stage?'Повторить этап':'Продолжить обработку'
     const route=[
       'Аудио → '+(stt?.name||dialect)+' · '+(stt?.settings.whisper_url||''),
       config?.engine==='endpoint'?'Аудио для диаризации → '+config.url:'',
       'Текст → '+llm.name+' · '+llm.settings.llm_model+' · '+llm.settings.llm_url,
     ].filter(Boolean).join('\n')
-    confirm({title:label+'?',body:route+(start&&count?'\nПосле успешного STT текущая расшифровка обновится.':''),action:label,
-      run:()=>{setFind('');setSpeakerFilter('');setChunk(0);void action(name,{track:start?selection:setup?.track,detail,withTerms:sendTerms,stage,confirmed:true})}})
+    confirm({title:label+'?',body:route+(queue?'\nВыполняется в очереди после её запуска.':start&&count?'\nЗавершённые этапы для тех же настроек используются повторно.':''),action:label,
+      run:()=>{setFind('');setSpeakerFilter('');setChunk(0);const data={track:start?selection:setup?.track,detail,withTerms:sendTerms,stage,confirmed:true}
+        void (queue?action('queueAdd',{...data,kind:name}):action(name,data))}})
   }
   const noteGroups:[string,Evidence[]][]=item.minutes?[
     ['Ход обсуждения',item.minutes.details],['Принятые решения',item.minutes.decisions],
@@ -360,14 +370,18 @@ function MeetingDetail({visible,item,lib,state,send,confirm,back,setDirty,initia
   const hasOutcomes=noteGroups.slice(1,4).some(([,group])=>group.length>0)
   return <section className="meeting-detail" ref={viewRef}>
     <div className="detail-caption">
-      <IconButton label="К списку встреч" disabled={busy} onClick={back}><ArrowLeft size={18}/></IconButton>
-      <div><h2>{item.title}</h2><p>{date(item.date)} · {time(item.duration)}{item.participants.length?' · Участники: '+item.participants.join(', '):''}</p></div>
+      <IconButton label="К списку встреч" disabled={!!lib.busy} onClick={back}><ArrowLeft size={18}/></IconButton>
+      <div><h2>{item.title}</h2><p>{date(item.date)} · {time(item.duration)}</p></div>
       {!edit&&<Button disabled={busy} variant="ghost" onClick={()=>{setPage('transcript');setEdit(true)}}><Pencil size={15}/>Изменить</Button>}
       {!edit&&<IconButton label="Удалить встречу из библиотеки" disabled={busy} onClick={()=>confirm({
         title:'Удалить встречу из библиотеки?',body:'Связанные сведения исчезнут из памяти. Исходные файлы сохранятся на диске.',
         action:'Удалить',destructive:true,run:()=>void action('delete',{confirmed:true}),
       })}><X size={15}/></IconButton>}
     </div>
+    {!edit&&!!item.participants.length&&<details className="meeting-participants">
+      <summary>Участники · {item.participants.length}</summary>
+      <ul>{[...new Set(item.participants)].map(name=><li key={name}><SpeakerBadge name={name}/></li>)}</ul>
+    </details>}
     {!!item.warnings.length&&<p>{item.warnings.join(' ')}</p>}
     {edit&&<div className="detail-edit">
       <div className="form-grid"><Field label="Название"><input maxLength={180} value={title} onChange={e=>setTitle(e.target.value)}/></Field>
@@ -388,12 +402,12 @@ function MeetingDetail({visible,item,lib,state,send,confirm,back,setDirty,initia
       <input type="range" min={0} step={0.1} style={{'--range-progress':Math.min(100,current*100/(item.duration||1))+'%'} as React.CSSProperties} max={item.duration||1} value={Math.min(current,item.duration)} aria-label="Позиция в записи"
         onChange={e=>{const t=Number(e.target.value);if(playing)jump(t);else setPosition(t)}}/>
       <span>{time(item.duration)}</span>
-      <Combo label="Прослушиваемая дорожка" value={track} options={trackOptions(item,false)} onChange={s=>{setTrack(s);setPosition(current);if(playing)void action('stopPreview')}}/>
+      <Combo label="Прослушиваемая дорожка" value={track} options={trackOptions(item)} onChange={s=>{setTrack(s);setPosition(current);if(playing)void action('stopPreview')}}/>
     </div>
     {state.audio.recording&&<p>Для прослушивания остановите захват суфлёра.</p>}
     <div className="detail-nav" role="group" aria-label="Материалы встречи">
       {([['transcript','Расшифровка',FileText],['minutes','Протокол',ListChecks],['export','Экспорт',Download]] as const).map(([id,label,Icon])=>
-        <button key={id} disabled={edit||busy} aria-pressed={page===id} onClick={()=>changeTab(id)}><Icon size={16}/>{label}</button>)}
+        <button key={id} disabled={edit||!!lib.busy} aria-pressed={page===id} onClick={()=>changeTab(id)}><Icon size={16}/>{label}</button>)}
     </div>
     {page==='transcript'&&<>
       {!edit&&config&&<section className="processing-card meeting-workflow" aria-label="Обработка совещания">
@@ -401,6 +415,7 @@ function MeetingDetail({visible,item,lib,state,send,confirm,back,setDirty,initia
           <Button variant="primary" disabled={busy||!stt} onClick={()=>confirmProcessing('processMeeting')}>
             <Sparkles size={16}/>Обработать совещание
           </Button>
+          {!!lib.queue&&<Button disabled={busy||!stt} onClick={()=>confirmProcessing('processMeeting',undefined,true)}>Добавить в очередь</Button>}
           {!!setup&&Object.values(setup.steps).some(s=>s.status!=='done'&&s.status!=='skipped')&&
             <Button disabled={busy||!stt} onClick={()=>confirmProcessing('continueProcessing')}>
               {setup.steps.dictionary.status==='review'?'Продолжить с текущим текстом':'Продолжить обработку'}

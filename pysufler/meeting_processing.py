@@ -12,6 +12,7 @@ import config_manager as config
 
 from .diarization import MODEL_FIELDS, external_url, model_status, sherpa_available
 from .meeting_store import atomic_json, read_json
+from .meeting_resources import MODES
 
 MAX_ENTRIES = 1000
 MAX_FILE = 512 * 1024
@@ -23,7 +24,8 @@ DEFAULTS = dict(engine="", speakers=0, threads=4, timeout=600, url="", model="",
                 segmentation="", embedding="", stt="", llm="", tts="",
                 min_speakers=0, max_speakers=0, threshold=.5, min_reaction=.25,
                 pyannote_python="", pyannote_model="", nemo_cli="", nemo_model="", nemo_onset=0,
-                device="cpu", overlap_policy="dominant")
+                device="cpu", overlap_policy="dominant", resource_mode="manual",
+                gpu_reserve_mib=2048, allow_cpu_fallback=False)
 
 
 def entries(raw):
@@ -178,6 +180,9 @@ class MeetingProcessing:
             raise ValueError("Укажите порог активации NeMo от 0 до 1.")
         if values["device"] not in ("cpu", "cuda") or values["overlap_policy"] not in ("dominant", "unknown"):
             raise ValueError("Проверьте устройство и обработку перекрытий.")
+        if (values["resource_mode"] not in MODES or type(values["allow_cpu_fallback"]) is not bool
+                or type(values["gpu_reserve_mib"]) is not int or not 256 <= values["gpu_reserve_mib"] <= 49152):
+            raise ValueError("Проверьте режим ресурсов и необходимый запас видеопамяти.")
         for k in ("stt", "llm", "tts"):
             self._checked_id(values[k])
         for k in ("segmentation", "embedding", "url", "model", "pyannote_python", "pyannote_model", "nemo_cli", "nemo_model"):

@@ -129,11 +129,11 @@ class Library:
                 raise RuntimeError("Каталог встречи не должен быть ссылкой.")
         return directory
 
-    def create(self, title, sources, fmt="wav", importing=False):
+    def create(self, title, sources, fmt="wav", importing=False, *, key=None):
         if not sources or not set(sources) <= set(SOURCES) or fmt not in ("wav", "flac"):
             raise ValueError("Invalid sources")
         now = datetime.now().astimezone()
-        meta = dict(id=uuid.uuid4().hex, owner=self.key, date=now.isoformat(timespec="seconds"),
+        meta = dict(id=key or uuid.uuid4().hex, owner=self.key, date=now.isoformat(timespec="seconds"),
                     title=str(title).strip()[:180] or now.strftime("Встреча %d.%m.%Y %H:%M"),
                     status="importing" if importing else "recording",
                     duration=0, format=fmt, tracks={s: s + ".wav" for s in sorted(sources)},

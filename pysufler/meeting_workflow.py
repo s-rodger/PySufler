@@ -38,12 +38,18 @@ def signature(track, detail, with_terms, stt, llm, options):
     return sha256(json.dumps(values, ensure_ascii=False).encode()).hexdigest()
 
 
+def content_signature(track, detail, with_terms, stt, llm, options):
+    """Admission and hardware limits do not invalidate completed text stages."""
+    neutral = {**options, "device": "", "threads": 0}
+    return signature(track, detail, with_terms, stt, llm, neutral)
+
+
 def plan(track, detail, with_terms, binding):
     return {"track": track, "detail": detail, "withTerms": with_terms,
             "binding": binding, "steps": {stage: {"status": "pending"} for stage in STAGES}}
 
 
-def run(meta, pipeline, operations, *, token, save, publish, error_text, retry="", resume=False):
+def run(meta, pipeline, operations, *, token, save, publish, error_text, retry="", resume=False, before=None):
     """Commit each result independently, and yield to the user on dictionary review."""
     meta["workflow"] = pipeline
     states = pipeline["steps"]
@@ -76,6 +82,8 @@ def run(meta, pipeline, operations, *, token, save, publish, error_text, retry="
         since = time.monotonic()
         try:
             token.check()
+            if before is not None:
+                before(stage)
             update(stage, "running")
             # Stage mutations become visible only after a successful operation.
             changes, proposals, skipped = operations[stage]()

@@ -19,6 +19,8 @@ from . import diarization
 from . import meeting_speakers as speakers
 from . import speaker_voices as voices
 from . import meeting_workflow as workflow
+from . import meeting_resources as resources
+from .meeting_queue import MeetingQueue, WORKFLOWS
 from . import meeting_memory as memory
 from .meeting_export import export
 from .memory_reports import export_report, report_period
@@ -43,15 +45,30 @@ def _safe_error(exc):
     return "Проверьте выбранную встречу, файл и параметры операции."
 
 
-def _import(lib, title, source, fmt, token):
+def _import(lib, title, source, fmt, token, *, key=None):
     # Fail before creating any history item if a file is corrupt or cancelled.
     root = lib.path("0" * 32).parent
     root.mkdir(exist_ok=True, parents=True)
+    if key and (lib.path(key) / "meeting.json").is_file():
+        existing = lib.read(key)
+        if existing["status"] == "ready":
+            lib.track(existing, "file")
+            return media.compress(lib, existing, token) if fmt == "flac" and existing["format"] != "flac" else existing
+        if existing["status"] != "importing":
+            raise RuntimeError("Встреча уже создана. Проверьте её в библиотеке.")
     with tempfile.TemporaryDirectory(dir=root) as folder:
         wav = Path(folder) / "file.wav"
         duration = media.decode(source, wav, token)
         token.check()
-        meta = lib.create(title, ["file"], importing=True)
+        if key and lib.path(key).is_dir():
+            path = lib.path(key)
+            meta = lib.read(key) if (path / "meeting.json").is_file() else None
+            if meta is None:
+                # The process may stop after creating the empty directory.
+                path.rmdir()
+                meta = lib.create(title, ["file"], importing=True, key=key)
+        else:
+            meta = lib.create(title, ["file"], importing=True, key=key)
         os.replace(wav, lib.path(meta["id"]) / "file.wav")
         meta.update(duration=duration, status="ready")
         lib.save(meta)
@@ -119,7 +136,20 @@ def _transcription_changes(meta, track, rows, engine):
     if engine in ("off", *diarization.ADAPTERS):
         for row in rows:
             row["speaker"] = ""
-    marked = any(row["speaker"] for row in rows)
+    if track == meta.get("selection", track):
+        manual = {}
+        for row in meta["segments"]:
+            if row.get("speaker_manual") and row.get("start") is not None and row.get("end") is not None:
+                key = (row["text"], round(row["start"], 2), round(row["end"], 2))
+                manual.setdefault(key, set()).add(row["speaker"])
+        for row in rows:
+            if row.get("start") is None or row.get("end") is None:
+                continue
+            labels = manual.get((row["text"], round(row["start"], 2), round(row["end"], 2)), ())
+            if len(labels) == 1:
+                speakers.rename_row(row, next(iter(labels)))
+                row["speaker_manual"] = True
+    marked = any(row["speaker"] for row in original) and engine not in ("off", *diarization.ADAPTERS)
     result = dict(segments=rows, minutes=None, diarized=marked, selection=track,
                   source_segments=original, speaker_turns=[], workflow_turns=[],
                   aligned_segments=[{"speaker": row["speaker"]} for row in rows],
@@ -147,6 +177,7 @@ class MeetingBridge(QObject):
     finished = Signal(int, object)
     progress = Signal(int, str)
     checkpoint = Signal(int, object)
+    batch_event = Signal(object, object)
 
     def __init__(self, backend):
         super().__init__(backend)
@@ -154,6 +185,7 @@ class MeetingBridge(QObject):
         self.finished.connect(self._receive)
         self.progress.connect(self._progress)
         self.checkpoint.connect(self._checkpoint)
+        self.batch_event.connect(self._batch_event)
         self.writer = None
         self.player = self.output = None
         self._played = ""
@@ -162,6 +194,8 @@ class MeetingBridge(QObject):
         self._tick_at = 0
         self._ticket = 0
         self.token = None
+        self.batch_token = None
+        self._batch_idle = threading.Event()
         self.codecs = {"mp4": media.encodable("mp4"), "flac": media.encodable("flac")}
         self.reset()
 
@@ -170,6 +204,15 @@ class MeetingBridge(QObject):
         if self.token:
             self.token.cancel()
         self.token = None
+        if self.batch_token:
+            self.batch_token.cancel()
+        self.batch_token = None
+        self.batch = None
+        self.batch_running = False
+        self.batch_active = None
+        self.batch_rows = []
+        self.batch_checked = 0
+        self.gpu_telemetry = None
         self.stop_preview()
         self.rows, self.current, self.answer = [], None, None
         self.suggestions = []
@@ -185,6 +228,9 @@ class MeetingBridge(QObject):
             self.options = MeetingProcessing(self.backend.profiles.path.parent, self.lib.key,
                                              self.backend.settings.get("connection_scope", "personal"))
             self.voices = voices.SpeakerVoices(self.lib.base, self.lib.key)
+            self.batch = MeetingQueue(self.lib)
+            self.batch.recover()
+            self.batch_rows = self.batch.public()
         except (ValueError, RuntimeError, OSError, TypeError, AttributeError):
             self.lib = None
             self.error = "Не удалось открыть библиотеку выбранного профиля."
@@ -194,6 +240,8 @@ class MeetingBridge(QObject):
         if self.current:
             saved_workflow = self.current.get("workflow")
             view_workflow = self.workflow_state
+            if self.batch_active and self.batch_active["meeting"] == self.current["id"]:
+                view_workflow = self.batch_active.get("workflow") or view_workflow
             if not view_workflow and saved_workflow:
                 view_workflow = {key: saved_workflow[key] for key in ("steps", "track", "detail")}
                 if not self.token:
@@ -217,7 +265,7 @@ class MeetingBridge(QObject):
                                      if current and self.voice_suggestion
                                      and self.voice_suggestion["meeting"] == current["id"] else None),
                     speakerVoices=self._speaker_voices(),
-                    memory=self.memory_view, memorySeek=self.memory_seek,
+                    memory=self.memory_view, memorySeek=self.memory_seek, queue=self._batch_state(),
                     dictionary=self._dictionary(),
                     folder=str(self.lib.root) if self.lib else "")
 
@@ -412,6 +460,7 @@ class MeetingBridge(QObject):
                                         "busy": self.job}, "capture": self.meters()})
 
     def tick(self, now):
+        self._tick_batch(now)
         if self.writer and self.writer.problem:
             self._finish()
             self._emit()
@@ -446,6 +495,227 @@ class MeetingBridge(QObject):
     def _recording_title(self):
         state = ("recording" if self.writer.started is not None else "paused") if self.writer else ""
         self.backend.window_action.emit("archive", state)
+
+    def _batch_state(self):
+        active = self.batch_active
+        return {"running": self.batch_running, "items": self.batch_rows, "gpu": self.gpu_telemetry,
+                "active": ({k: active[k] for k in ("id", "meeting", "stage", "message", "seconds")}
+                           if active else None)}
+
+    def _batch_emit(self):
+        self.backend._emit({"library": {"queue": self._batch_state()}})
+
+    def _idle_for_batch(self):
+        session = self.backend.session
+        return not (self.writer or self.token or session.audio.running or session.is_generating
+                    or self.backend._speech_state["state"] in ("synthesizing", "playing"))
+
+    def _tick_batch(self, now):
+        if not self.batch:
+            return
+        idle = self._idle_for_batch()
+        if idle:
+            self._batch_idle.set()
+        else:
+            self._batch_idle.clear()
+        if now < self.batch_checked:
+            return
+        self.batch_checked = now + .8
+        if self.batch_active:
+            self.batch_active["seconds"] = round(now - self.batch_active["since"], 1)
+            self._batch_emit()
+        if self.batch_active or not self.batch_running or not idle:
+            return
+        try:
+            task = self.batch.claim()
+            if task:
+                self.batch_rows = self.batch.public()
+                self._start_batch(task)
+        except (RuntimeError, ValueError, OSError) as exc:
+            self.batch_running = False
+            self.error = _safe_error(exc)
+            self._emit()
+
+    def _queue_binding(self, config, engine, with_terms, track, detail, settings):
+        stt = self._prepare_stt(config, engine, with_terms=with_terms)
+        llm = self._llm_config(config)
+        # Persist only a digest of routing and model settings, never endpoints or keys.
+        return workflow.content_signature(track, detail, with_terms, stt, llm, settings)
+
+    def _queue_workflow_request(self, action, data, lib, config):
+        if data.get("confirmed") is not True:
+            raise RuntimeError("Подтвердите выбранные сервисы обработки.")
+        key = data.get("id")
+        meta = lib.read(key)
+        if meta["status"] not in ("ready", "recovered"):
+            raise RuntimeError("Сначала завершите запись или восстановите встречу.")
+        if action == "processMeeting":
+            track, detail = data.get("track", "mix"), data.get("detail", "standard")
+            with_terms = data.get("withTerms") is True
+        else:
+            stored = meta.get("workflow")
+            if not stored:
+                raise RuntimeError("У встречи ещё нет сохранённых этапов.")
+            track, detail, with_terms = (stored[key] for key in ("track", "detail", "withTerms"))
+        stage = data.get("stage", "")
+        if (track != "mix" and track not in meta["tracks"] or detail not in ("brief", "standard", "detailed")
+                or action == "retryProcessing" and stage not in workflow.STAGES):
+            raise ValueError()
+        settings = self.options.public()
+        binding = self._queue_binding(config, settings["engine"], with_terms, track, detail, settings)
+        # A request queued against an old review must not approve a later review.
+        stamp = (lib.path(key) / "meeting.json").stat().st_mtime_ns if action != "processMeeting" else None
+        payload = dict(track=track, detail=detail, withTerms=with_terms, stage=stage, confirmed=True, stamp=stamp)
+        self.batch.enqueue(action, meta["title"], payload, binding, key)
+
+    def _queue_action(self, action, data, lib, config):
+        if action == "queueRun":
+            self.batch_running = data.get("enabled") is True
+        elif action == "queueAdd":
+            kind = data.get("kind")
+            if kind in WORKFLOWS:
+                self._queue_workflow_request(kind, data, lib, config)
+            elif kind == "memory":
+                if not lib.root.is_dir() or not any(lib.root.iterdir()):
+                    raise RuntimeError("В библиотеке ещё нет совещаний.")
+                self.batch.enqueue("memory", "Индекс памяти", {}, "")
+            elif kind == "import":
+                fmt = data.get("format", "wav")
+                if fmt not in ("wav", "flac") or (fmt == "flac" and not self.codecs["flac"]):
+                    raise RuntimeError("Формат записи недоступен.")
+                name, _ = QFileDialog.getOpenFileName(self.backend.parent(), "Импорт в очередь", "",
+                                                      "Медиа (*.wav *.mp3 *.m4a *.flac *.mp4)")
+                if name:
+                    source = Path(name)
+                    media.check_local_audio(source)
+                    stat = source.stat()
+                    title = str(data.get("title") or source.stem).strip()[:180]
+                    self.batch.enqueue("import", title, {"file": str(source), "format": fmt,
+                                                          "stamp": [stat.st_size, stat.st_mtime_ns]}, "")
+            else:
+                raise ValueError()
+        elif action == "queueCancel" and self.batch_active and self.batch_active["id"] == data.get("jobId"):
+            self.batch_token.cancel()
+        elif action in ("queueRemove", "queueResume", "queueCancel"):
+            self.batch.change(data.get("jobId"), action[5:].lower())
+        else:
+            raise ValueError()
+        self.batch_rows = self.batch.public()
+
+    def _start_batch(self, task):
+        queue = self.batch
+        active = self.batch_active = {"id": task["id"], "meeting": task["meeting"],
+                                      "since": time.monotonic(), "seconds": 0, "stage": "", "message": "Готовлю задачу"}
+        lib, config, kind, query = self.lib, dict(self.backend.settings), task["kind"], self.query
+        data = task["payload"]
+        token = self.batch_token = CancellationToken()
+        ready = self._batch_idle
+        owner = weakref.ref(self)
+        self._batch_emit()
+
+        def send(**event):
+            bridge = owner()
+            if bridge:
+                try:
+                    bridge.batch_event.emit(active, event)
+                except RuntimeError:
+                    pass
+
+        def before(stage):
+            send(stage=stage, message=workflow.LABELS[stage])
+            if available.get("resource_mode") == "performance":
+                return
+            while not ready.wait(.15):
+                token.check()
+                send(stage=stage, message="Жду, пока освободится голосовой помощник")
+                ready.wait(.65)
+            token.check()
+
+        try:
+            available = self.options.public()
+            if kind in WORKFLOWS:
+                meta = lib.read(task["meeting"])
+                stamp = (lib.path(meta["id"]) / "meeting.json").stat().st_mtime_ns
+                if data.get("stamp") is not None and data["stamp"] != stamp and task["seconds"] == 0:
+                    raise RuntimeError("Состояние встречи изменилось. Проверьте её и добавьте задачу заново.")
+                current = self._queue_binding(config, available["engine"], data["withTerms"], data["track"],
+                                              data["detail"], available)
+                if current != task["binding"]:
+                    raise RuntimeError("Профили обработки изменились. Подтвердите новый запуск.")
+                prepare = self._workflow(kind, data, lib, meta, config, data["track"], queued=True)
+            else:
+                prepare = None
+            vocabulary = [row["term"] for row in self._dictionary() if row["kind"] == "system"]
+        except (ValueError, KeyError, OSError, RuntimeError) as exc:
+            queue.finish("error", _safe_error(exc))
+            self._batch_event(active, {"done": True})
+            return
+
+        def work():
+            result = {}
+            try:
+                token.check()
+                if prepare:
+                    result = prepare(token, lambda text: send(message=text), lambda state: send(workflow=state), before)
+                elif kind == "import":
+                    send(stage="import", message="Извлекаю аудио и сохраняю копию")
+                    source = Path(data["file"])
+                    # Completion is idempotent. An already committed copy needs no source.
+                    if not (lib.path(task["id"]) / "meeting.json").is_file() or lib.read(task["id"])["status"] != "ready":
+                        stat = source.stat()
+                        if [stat.st_size, stat.st_mtime_ns] != data["stamp"]:
+                            raise RuntimeError("Исходный файл изменился. Выберите его для импорта заново.")
+                    saved = _import(lib, task["title"], source, data["format"], token, key=task["id"])
+                    result = {"current": saved, "items": lib.search(query), "message": "Аудио импортировано локально"}
+                else:
+                    send(stage="memory", message="Обновляю индекс памяти")
+                    count = memory.MeetingMemory(lib).refresh(token, vocabulary)
+                    result = {"message": f"Индекс обновлён. Встреч обработано: {count}"}
+                if result.get("error"):
+                    status = "error"
+                elif token.event.is_set():
+                    status = "cancelled"
+                elif result.get("suggestions") or kind in WORKFLOWS and result.get("message", "").startswith("Проверьте"):
+                    status = "review"
+                else:
+                    status = "done"
+            except GenerationCancelled:
+                status, result = "cancelled", {"message": "Действие отменено"}
+            except Exception as exc:
+                status, result = "error", {"error": _safe_error(exc)}
+            steps = (result.get("current", {}).get("workflow") or {}).get("steps", {})
+            stage = next((name for name, item in steps.items()
+                          if item["status"] in ("error", "cancelled", "review")), "")
+            try:
+                queue.finish(status, result.get("error", result.get("message", "")),
+                             stage, meeting=result.get("current", {}).get("id", ""))
+            except (OSError, RuntimeError) as exc:
+                result["error"] = _safe_error(exc)
+            send(done=True, result=result, query=query)
+
+        threading.Thread(target=work, daemon=True, name="MeetingBatch").start()
+
+    def _batch_event(self, active, event):
+        if active is not self.batch_active or self.backend._closed:
+            return
+        if not event.get("done"):
+            active.update(event)
+            update = {"queue": self._batch_state()}
+            if "workflow" in event and self.current and active["meeting"] == self.current["id"]:
+                update["current"] = self.state()["current"]
+            self.backend._emit({"library": update})
+            return
+        self.batch_token = self.batch_active = None
+        self.batch_rows = self.batch.public()
+        result = event.get("result") or {}
+        meta = result.get("current")
+        if meta and self.current and self.current["id"] == meta["id"]:
+            self.current = meta
+            self.suggestions = result.get("suggestions", [])
+            self.voice_suggestion = None
+        if self.query == event.get("query") and "items" in result:
+            self.rows = result["items"]
+        self._emit()
 
     def _run(self, kind, label, work):
         if self.token:
@@ -495,6 +765,8 @@ class MeetingBridge(QObject):
             self.suggestions = result["suggestions"]
         if "voiceSuggestion" in result:
             self.voice_suggestion = result["voiceSuggestion"]
+        if "gpuTelemetry" in result:
+            self.gpu_telemetry = result["gpuTelemetry"] or {"unavailable": True}
         if "previewMix" in result:
             cache, start, end = result["previewMix"]
             if self.backend.session.audio.running:
@@ -650,11 +922,13 @@ class MeetingBridge(QObject):
         self._ticket += 1
         if self.token:
             self.token.cancel()
+        if self.batch_token:
+            self.batch_token.cancel()
         self.stop_preview()
         if self.writer:
             self._finish(closing=True)
 
-    def _workflow(self, action, data, lib, meta, config, track):
+    def _workflow(self, action, data, lib, meta, config, track, *, queued=False):
         if data.get("confirmed") is not True:
             raise RuntimeError("Подтвердите выбранные сервисы обработки.")
         stored = meta.get("workflow")
@@ -675,15 +949,19 @@ class MeetingBridge(QObject):
         stt = self._prepare_stt(config, engine, with_terms=with_terms)
         llm = self._llm_config(config)
         binding = workflow.signature(track, detail, with_terms, stt, llm, available)
-        if (resume or retry) and stored["binding"] != binding:
+        content = workflow.content_signature(track, detail, with_terms, stt, llm, available)
+        reuse = bool(stored and (stored["binding"] == binding or stored.get("content_binding") == content))
+        if (resume or retry) and not reuse:
             raise RuntimeError("Профили обработки изменились. Подтвердите новый запуск.")
-        plan = stored if (resume or retry) else workflow.plan(track, detail, with_terms, binding)
-        if not (resume or retry):
+        plan = stored if (resume or retry or reuse) else workflow.plan(track, detail, with_terms, binding)
+        plan.setdefault("content_binding", content)
+        if not (resume or retry or reuse):
             plan["stt_id"] = stt.get("active_stt_profile_id", "")
+        runtime = processor.runtime() if engine == "endpoint" else available
         vocabulary = self._dictionary()
         query = self.query
 
-        def process(token, progress, checkpoint):
+        def process(token, progress, checkpoint, before=None):
             def announce(stage, run):
                 def operation():
                     progress(workflow.LABELS[stage])
@@ -698,7 +976,7 @@ class MeetingBridge(QObject):
             def speakers():
                 if engine not in diarization.ADAPTERS:
                     return {}, [], not meta["diarized"]
-                settings = processor.runtime() if engine == "endpoint" else available
+                settings = resources.admitted(runtime, token, progress)
                 with media.playable(lib, meta, track, token) as audio:
                     turns = diarization.run(engine, audio, settings, token, progress)
                 return {"workflow_turns": turns}, [], False
@@ -720,7 +998,7 @@ class MeetingBridge(QObject):
                 return {}, proposals, not proposals
 
             def minutes():
-                notes = _analyze_saved(lib, meta, llm, detail, token, progress, binding)
+                notes = _analyze_saved(lib, meta, llm, detail, token, progress, plan["binding"])
                 return {"minutes": notes, "analysis_progress": None}, [], False
 
             handlers = (recognize, speakers, align, dictionary, minutes)
@@ -728,9 +1006,11 @@ class MeetingBridge(QObject):
             with lock_record(lib.path(meta["id"])):
                 result = workflow.run(meta, plan, operations, token=token, save=lib.save,
                                       publish=lambda steps: checkpoint({"steps": steps, "track": track, "detail": detail}),
-                                      error_text=_safe_error, retry=retry, resume=resume)
+                                      error_text=_safe_error, retry=retry, resume=resume, before=before)
             return {**result, "current": meta, "items": lib.search(query)}
 
+        if queued:
+            return process
         self._run("workflow", "Готовлю обработку встречи", process)
 
     def _memory(self, action, data, lib, config):
@@ -910,6 +1190,15 @@ class MeetingBridge(QObject):
         lib = self.lib
         config = dict(self.backend.settings)
         capture = self.backend.session.audio
+        if action.startswith("queue"):
+            self._queue_action(action, data, lib, config)
+            return
+        if action == "resourceProbe":
+            if self.token:
+                raise RuntimeError("Дождитесь завершения текущего действия.")
+            self._run("resourceProbe", "Проверяю локальную видеокарту",
+                      lambda token, _: {"gpuTelemetry": resources.local_gpu(), "message": "Проверка видеокарты завершена"})
+            return
         if action == "cancel":
             if self.token:
                 self.token.cancel()
@@ -1193,7 +1482,7 @@ class MeetingBridge(QObject):
                     label = "Расшифровка готова"
                 elif action == "diarize":
                     with media.playable(lib, meta, track, token) as audio:
-                        turns = diarization.run(engine, audio, opts, token, progress)
+                        turns = diarization.run(engine, audio, resources.admitted(opts, token, progress), token, progress)
                     diarization.apply_turns(meta, turns, duration=meta["duration"], engine=engine,
                                             overlap_policy=opts["overlap_policy"])
                     label = ("Спикеры размечены" if any(r["start"] is not None for r in meta["source_segments"])

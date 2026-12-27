@@ -1,9 +1,10 @@
 """Independent speaker diarization adapters and timeline reconciliation."""
 
 import asyncio
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from copy import deepcopy
-from itertools import groupby
+from itertools import accumulate, groupby
 import importlib.util
 import json
 import math
@@ -103,11 +104,16 @@ def align(rows, turns, duration, *, split=False, overlap_policy="dominant"):
     """Keep row order and literal text. Never invent word boundaries."""
     result = deepcopy(rows)
     output = []
+    ordered = sorted(turns, key=lambda turn: turn["start"])
+    starts = [turn["start"] for turn in ordered]
+    latest_ends = list(accumulate((turn["end"] for turn in ordered), max))
     for index, row in enumerate(result):
         time = _bounds(row, duration)
         if time:
             a, b = time
-            candidates = [t for t in turns if t["end"] > a and t["start"] < b]
+            first = bisect_right(latest_ends, a)
+            last = bisect_left(starts, b, lo=first)
+            candidates = [t for t in ordered[first:last] if t["end"] > a]
             speaker, overlap = _active(candidates, a, b)
             row["overlap"] = overlap
             row["speaker"] = "" if overlap and overlap_policy == "unknown" else speaker

@@ -66,6 +66,8 @@ export interface MeetingProcessing {
   min_speakers?:number; max_speakers?:number; threshold?:number; min_reaction?:number
   pyannote_python?:string; pyannote_model?:string; device?:'cpu'|'cuda'; overlap_policy?:'dominant'|'unknown'
   nemo_cli?:string; nemo_model?:string; nemo_onset?:number
+  resource_mode?:'auto'|'quality'|'performance'|'economy'|'manual'
+  gpu_reserve_mib?:number; allow_cpu_fallback?:boolean
   url:string; model:string; segmentation:string; embedding:string
   stt:string; llm:string; tts:string; hasKey:boolean; runtime:boolean
   modelStatus?:Partial<Record<'embedding'|'segmentation','unset'|'invalid'|'missing'|'selected'>>
@@ -88,10 +90,19 @@ export interface MemoryView {
   detail?:{id:string;history:{revision:number;changed:string;snapshot:MemoryFact}[];
     related:MemoryFact[];linked:MemoryFact[];statusProposals:MemoryFact[]}
 }
+export interface BatchJob {
+  id:string; kind:string; title:string; meeting:string; status:string; message:string; seconds:number; stage?:string
+}
+export interface MeetingQueueState {
+  running:boolean; items:BatchJob[]
+  active:{id:string;meeting:string;stage:string;message:string;seconds:number}|null
+  gpu:{freeMiB:number;totalMiB:number;loadPercent:number}|{unavailable:true}|null
+}
 export interface Library {
   items:MeetingEntry[]; current:MeetingFile|null; message:string; error:string; busy:string; folder:string
   codecs:{mp4:boolean;flac:boolean}; query:string
   processing?:MeetingProcessing|null
+  queue?:MeetingQueueState
   dictionary?:DictionaryEntry[]
   suggestions?:{index:number; before:string; after:string}[]
   speakerVoices?:{id:string; name:string; samples:number}[]

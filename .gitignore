@@ -11,6 +11,7 @@ tts_profiles.json
 work_tts_profiles.json
 voice_samples/
 speaker-voices/
+meeting-queues/
 mcp_connections.json
 agent_settings.json
 *.key

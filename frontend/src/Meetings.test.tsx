@@ -61,6 +61,38 @@ it('показывает обзор сразу и открывает допол�
 })
 
 describe('Локальные совещания',()=>{
+  it('shows queued progress and keeps queue controls separate from foreground actions',()=>{
+    const state=fixture(),send=vi.fn().mockResolvedValue(true)
+    state.library={items:[entry()],current:null,error:'',message:'',busy:'',query:'',folder:'qa',
+      codecs:{flac:true,mp4:false},queue:{running:true,gpu:null,
+        items:[{id:'job',kind:'processMeeting',title:'Учебный вопрос',meeting:'a',status:'running',message:'',seconds:0}],
+        active:{id:'job',meeting:'a',stage:'diarize',message:'Жду свободную VRAM',seconds:12}}}
+    render(<Meetings visible state={state} send={send}/>)
+    press('Очередь')
+    expect(screen.getByText('Жду свободную VRAM')).toBeTruthy()
+    expect(screen.getByText(/Диаризация.*12 с/)).toBeTruthy()
+    expect(screen.queryByText(/0 МиБ/)).toBeNull()
+    press('Отменить Учебный вопрос')
+    expect(send).toHaveBeenLastCalledWith('library:queueCancel',{jobId:'job'})
+    press('Приостановить запуск')
+    expect(send).toHaveBeenLastCalledWith('library:queueRun',{enabled:false})
+    press('Поставить импорт в очередь')
+    expect(send).toHaveBeenLastCalledWith('library:queueAdd',{kind:'import',format:'wav'})
+  })
+
+  it('paginates a long library without losing access to its last meeting',()=>{
+    const state=fixture(),send=vi.fn().mockResolvedValue(true)
+    state.library={items:Array.from({length:92},(_,i)=>({...entry(),id:String(i),title:'Запись '+i})),current:null,
+      error:'',message:'',busy:'',query:'',folder:'qa',codecs:{flac:true,mp4:false}}
+    render(<Meetings visible state={state} send={send}/>)
+    press('Библиотека')
+    expect(screen.queryByText('Запись 91')).toBeNull()
+    press('Следующие встречи')
+    press('Следующие встречи')
+    expect(screen.getByText('Запись 91')).toBeTruthy()
+    expect(screen.getByText('Страница 3 из 3')).toBeTruthy()
+  })
+
   it('splits selected turns without renaming all turns and plays one excerpt',()=>{
     const current=entry()
     current.diarized=true

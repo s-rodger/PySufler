@@ -1,19 +1,26 @@
 import { useEffect, useMemo, useState } from 'react'
 import { BookOpen, Cog, Download, FolderOpen, Plus, Save, Trash2 } from 'lucide-react'
-import { Button, Combo, Confirm, Field, IconButton } from './components'
+import { Button, Combo, Confirm, Field, IconButton, Toggle } from './components'
 import type { DictionaryEntry, Library, MeetingProcessing, Send, State } from './types'
 
 const engines=[
   {id:'',label:'По профилю STT'}, {id:'off',label:'Выключена'},
   {id:'stt',label:'Встроенная в STT'}, {id:'sherpa',label:'Sherpa-ONNX · CPU'},
   {id:'pyannote',label:'Pyannote Community-1 · локально (экспериментально)'},
-  {id:'nemo',label:'NVIDIA Nemotron · локально'},
+  {id:'nemo',label:'NVIDIA Nemotron · рекомендуется для CUDA'},
   {id:'endpoint',label:'Отдельный API · Pyannote / совместимый'},
 ]
 const kinds=[
   {id:'term',label:'Термин'}, {id:'abbr',label:'Аббревиатура'},
   {id:'system',label:'Название системы'}, {id:'name',label:'Имя'},
   {id:'task',label:'Номер задачи'}, {id:'version',label:'Версия'},
+]
+const modes=[
+  {id:'auto',label:'Автоматический',description:'Очередь уступает голосовому помощнику. Проверяется свободная VRAM.'},
+  {id:'quality',label:'Максимальное качество',description:'Сохраняет выбранный CUDA-режим и ждёт свободную VRAM.'},
+  {id:'performance',label:'Максимальная производительность',description:'После старта следующие этапы не ждут окончания голосового сценария.'},
+  {id:'economy',label:'Экономия ресурсов',description:'Локальная диаризация на CPU, до двух потоков там, где это поддерживается.'},
+  {id:'manual',label:'Ручная настройка',description:'Устройство и число потоков определяет пользователь.'},
 ]
 type Props={state:State; lib:Library; action:(what:string,data?:object)=>ReturnType<Send>}
 
@@ -36,6 +43,8 @@ function ProcessingEditor({state,lib,action,settings}:Props&{settings:MeetingPro
   const tts=state.speech?.profiles||[]
   const dirty=JSON.stringify(values)!==JSON.stringify(settings)||key!==null
   const local=values.engine==='sherpa'||values.engine==='pyannote'
+  const mode=values.resource_mode||'manual'
+  const gpuCheck=(values.engine==='nemo'||values.engine==='pyannote')&&values.device==='cuda'&&mode!=='manual'&&mode!=='economy'
   const assign=(updates:Partial<MeetingProcessing>)=>setValues(prev=>({...prev,...updates}))
   const save=async()=>{
     setPending(true)
@@ -67,7 +76,18 @@ function ProcessingEditor({state,lib,action,settings}:Props&{settings:MeetingPro
           ]} onChange={tts=>assign({tts})}/></Field>
           <Field label="Диаризация"><Combo label="Движок диаризации" value={values.engine} options={engines}
             onChange={engine=>assign({engine:engine as MeetingProcessing['engine']})}/></Field>
+          <Field label="Режим ресурсов" hint={modes.find(item=>item.id===mode)?.description}>
+            <Combo label="Режим ресурсов" value={mode} options={modes}
+              onChange={resource_mode=>assign({resource_mode:resource_mode as MeetingProcessing['resource_mode']})}/>
+          </Field>
         </div>
+        {gpuCheck&&<div className="form-grid">
+          <Field label="Запас свободной VRAM, МиБ"><input aria-label="Запас свободной VRAM" type="number" min={256} max={49152}
+            step={1} required value={values.gpu_reserve_mib??2048} onChange={e=>assign({gpu_reserve_mib:e.target.valueAsNumber})}/></Field>
+          {mode!=='quality'&&<div className="setting-row"><span>Разрешить тот же движок на CPU</span>
+            <Toggle label="Разрешить перенос диаризации на CPU" checked={!!values.allow_cpu_fallback}
+              onChange={allow_cpu_fallback=>assign({allow_cpu_fallback})}/></div>}
+        </div>}
         {(local||values.engine==='endpoint')&&<div className="form-grid">
           <Field label="Число спикеров" hint="0 — авто"><input aria-label="Число спикеров" type="number" min={0} max={40} required value={values.speakers} onChange={e=>assign({speakers:e.target.valueAsNumber})}/></Field>
           {local?<Field label="Потоки CPU" hint="Снизьте до 1–2, если одновременно работают другие приложения."><input aria-label="Потоки CPU" type="number" min={1} max={16} required value={values.threads} onChange={e=>assign({threads:e.target.valueAsNumber})}/></Field>:
