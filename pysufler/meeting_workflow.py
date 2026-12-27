@@ -37,10 +37,12 @@ def run(meta, pipeline, operations, *, token, save, publish, error_text, retry="
     meta["workflow"] = pipeline
     states = pipeline["steps"]
 
-    def update(stage, status, elapsed=None):
+    def update(stage, status, elapsed=None, reason=""):
         state = states[stage] = {"status": status}
         if elapsed is not None:
             state["seconds"] = round(elapsed, 2)
+        if reason:
+            state["reason"] = reason
         save(meta)
         publish(deepcopy(states))
 
@@ -78,7 +80,7 @@ def run(meta, pipeline, operations, *, token, save, publish, error_text, retry="
                 states[later] = {"status": "pending"}
         meta.update(changes)
         status = "review" if proposals else "skipped" if skipped else "done"
-        update(stage, status, time.monotonic()-since)
+        update(stage, status, time.monotonic()-since, skipped if isinstance(skipped, str) else "")
         if proposals:
             return {"suggestions": proposals, "message": "Проверьте словарные правки и продолжите обработку."}
     complete = all(states[key]["status"] in COMPLETED for key in STAGES)

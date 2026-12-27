@@ -584,7 +584,7 @@ class BridgeTests(LibraryCase):
         params = dict(id=meta["id"], confirmed=True)
         self.bridge.dispatch("open", params)
         entered = threading.Event()
-        def delayed(settings, rows, detail, token, progress):
+        def delayed(settings, rows, detail, token, progress, **options):
             entered.set()
             token.event.wait(timeout=2)
             return {"summary": "Поздний результат"}

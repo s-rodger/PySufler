@@ -1,6 +1,7 @@
 """Portable text and OOXML export. No Word installation or online conversion."""
 from datetime import datetime
 import json
+import math
 import re
 from xml.sax.saxutils import escape
 from zipfile import ZipFile, ZIP_DEFLATED
@@ -22,16 +23,24 @@ def _label(segment):
     return who + " — " if who else ""
 
 
+def _references(meta, item):
+    refs = dict.fromkeys((item["ref"], *item.get("refs", ())))
+    for ref in refs:
+        if type(ref) is int and 1 <= ref <= len(meta["segments"]):
+            yield ref, meta["segments"][ref-1]
+
+
 def _reference(meta, item):
-    ref = item["ref"]
-    seg = meta["segments"][ref-1]
-    at = item.get("at", seg.get("start"))
-    cite = f"реплика {ref}"
-    if at is not None:
-        cite += " · " + clock_text(at)
-    if seg.get("speaker"):
-        cite += " · " + seg["speaker"]
-    return cite
+    labels = []
+    for ref, seg in _references(meta, item):
+        at = item.get("at", seg.get("start")) if ref == item["ref"] else seg.get("start")
+        cite = f"реплика {ref}"
+        if type(at) in (int, float) and math.isfinite(at) and 0 <= at <= meta["duration"]:
+            cite += " · " + clock_text(at)
+        if seg.get("speaker"):
+            cite += " · " + seg["speaker"]
+        labels.append(cite)
+    return ", ".join(labels)
 
 
 def _lines(meta, kind):
@@ -46,37 +55,36 @@ def _lines(meta, kind):
             yield "Normal", label + _label(segment) + segment["text"]
         return
     notes = meta["minutes"]
-    if notes.get("detail") == "brief" and notes.get("highlights"):
-        yield "Heading1", "Главные итоги"
-        for item in notes["highlights"]:
-            yield "Normal", item["text"] + " (" + _reference(meta, item) + ")"
-        used = {item["text"] for item in notes["highlights"]}
-        technical = [item for item in notes["details"]
-                     if item["text"] not in used and (has_reference(item["text"]) or dated(item["text"]))]
-        if technical:
-            yield "Heading1", "Даты и обозначения"
-            for item in technical:
-                yield "Normal", item["text"] + " (" + _reference(meta, item) + ")"
-        yield "Meta", "Протокол подготовлен с помощью ИИ. Сверьте выводы с расшифровкой."
-        return
+    short = notes.get("detail") == "brief"
     intro = notes.get("intro", notes["summary"])
+    if short and any(notes[key] for key in ("decisions", "actions", "questions")):
+        intro = ""
     if intro:
         yield "Heading1", "Краткое содержание"
         yield "Normal", intro
     for key, title in SECTIONS:
-        if key == "details" and not notes[key]:
+        items = notes[key]
+        if short and key == "details":
+            printed = {item["text"] for item in notes.get("highlights", [])} if intro else set()
+            items = [item for item in items if item["text"] not in printed
+                     and (has_reference(item["text"]) or dated(item["text"]))]
+            title = "Даты и обозначения"
+        if not items and (short or key == "details"):
             continue
         yield "Heading1", title
-        if not notes[key]:
+        if not items:
             yield "Normal", "AI не выделил сведений для этого раздела."
-        for item in notes[key]:
+        for item in items:
             cite = _reference(meta, item)
             suffix = ""
             if key == "actions":
                 owner = "Ответственный — " + item["owner"] if item.get("owner") else "Ответственный не определён"
                 due = "Срок — " + item["due"] if item.get("due") else "Срок не установлен"
                 suffix = f"\n{owner}. {due}."
-            yield "Normal", item["text"] + " (" + cite + ")" + suffix
+            utterance = item["text"].rstrip(" ,;:")
+            if key != "jira" and utterance and utterance[-1] not in ".!?…":
+                utterance += "."
+            yield "Normal", utterance + (" (" + cite + ")" if cite else "") + suffix
     yield "Meta", "Протокол подготовлен с помощью ИИ. Сверьте выводы с расшифровкой."
 
 
@@ -86,30 +94,65 @@ def public_document(meta, kind):
     doc = {k: meta[k] for k in ("title", "date", "participants", "duration")}
     if kind == "minutes":
         doc["minutes"] = meta["minutes"]
-        refs = {item["ref"] for key, _ in SECTIONS for item in meta["minutes"].get(key, [])}
-        refs.update(item["ref"] for item in meta["minutes"].get("highlights", []))
+        groups = [meta["minutes"].get(key, []) for key, _ in SECTIONS] + [meta["minutes"].get("highlights", [])]
+        refs = {ref for group in groups for item in group for ref, _ in _references(meta, item)}
         doc["sources"] = {ref: {k: meta["segments"][ref-1].get(k)
                                 for k in ("at", "start", "end", "speaker", "overlap")} for ref in sorted(refs)}
     else:
         doc["segments"] = meta["segments"]
         doc["diarized"] = meta["diarized"]
+        if "source_segments" in meta:
+            doc["source_segments"] = meta["source_segments"]
+        if "initial_segments" in meta:
+            doc["initial_segments"] = meta["initial_segments"]
+        doc["subtitle_cues"] = subtitle_cues(meta)
         if meta.get("speaker_turns"):
             doc["speaker_turns"] = meta["speaker_turns"]
             doc["speaker_aliases"] = meta.get("speaker_aliases", {})
     return doc
 
 
-def _subtitle(meta, ext):
-    if any(seg.get("start") is None or seg.get("end") is None or seg["end"] <= seg["start"]
-           for seg in meta["segments"]):
+def subtitle_cues(meta):
+    """Create millisecond-bounded cues without editing recorded STT intervals."""
+    limit = math.floor(meta["duration"] * 1000)
+    spans = []
+    for index, row in enumerate(meta["segments"], 1):
+        start, end = row.get("start"), row.get("end")
+        if not all(type(v) in (int, float) and math.isfinite(v) for v in (start, end)):
+            continue
+        start, end = max(0, round(start * 1000)), min(limit, round(end * 1000))
+        if end > start:
+            spans.append((start, end, index, row))
+    cues, by_speaker = [], {}
+    for start, end, index, row in sorted(spans, key=lambda span: (span[0], span[2])):
+        speaker, overlap = row.get("speaker", ""), row.get("overlap") or []
+        if row.get("speaker_change") and not row.get("speaker_manual"):
+            speaker = ""
+        prior = by_speaker.get(speaker)
+        if speaker and prior and set(overlap) == set(prior["overlap"]) and start < prior["end_ms"]:
+            prior["end_ms"] = max(prior["end_ms"], end)
+            prior["text"] += " " + row["text"]
+            prior["refs"].append(index)
+        else:
+            cue = {"start_ms": start, "end_ms": end, "speaker": speaker,
+                   "overlap": overlap, "text": row["text"], "refs": [index]}
+            cues.append(cue)
+            if speaker:
+                by_speaker[speaker] = cue
+    return cues
+
+
+def _subtitle(meta, ext, cues):
+    if sum(len(cue["refs"]) for cue in cues) != len(meta["segments"]):
         raise RuntimeError("Для субтитров нужны временные метки от STT.")
     def stamp(value):
-        return clock_text(value, True).replace(".", "," if ext == "srt" else ".")
+        seconds, ms = divmod(value, 1000)
+        return clock_text(seconds) + ("," if ext == "srt" else ".") + f"{ms:03d}"
     blocks = ["WEBVTT"] if ext == "vtt" else []
-    for i, row in enumerate(meta["segments"], 1):
+    for i, row in enumerate(cues, 1):
         content = _label(row) + row["text"]
         text = escape(" ".join(content.split()))
-        blocks.append(f"{i}\n{stamp(row['start'])} --> {stamp(row['end'])}\n{text}")
+        blocks.append(f"{i}\n{stamp(row['start_ms'])} --> {stamp(row['end_ms'])}\n{text}")
     return "\n\n".join(blocks) + "\n"
 
 
@@ -121,7 +164,7 @@ def export(meta, kind, ext, target):
     if ext == "json":
         text = json.dumps(doc, ensure_ascii=False, indent=2)
     elif ext in ("srt", "vtt") and kind == "transcript":
-        text = _subtitle(meta, ext)
+        text = _subtitle(meta, ext, doc["subtitle_cues"])
     elif ext in ("txt", "md"):
         paragraphs = []
         for style, body in _lines(meta, kind):

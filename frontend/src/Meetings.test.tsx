@@ -328,4 +328,17 @@ describe('Полировка совещаний',()=>{
     press('По разделам')
     expect(screen.getByText('Принятые решения')).toBeTruthy()
   })
+  it('keeps deadlines and questions in the brief, with links to both source times',()=>{
+    const item=entry()
+    item.segments.push({speaker:'',text:'до 17 марта.',at:9,start:9,end:10})
+    item.minutes={summary:'Утвердили план.',intro:'',detail:'brief',model:'test',discarded:0,
+      decisions:[{text:'Утвердили план.',ref:1}],actions:[{text:'Анна подготовит журнал до 17 марта.',owner:'Анна',
+        due:'до 17 марта',ref:1,refs:[1,2],at:6}],details:[],jira:[],questions:[{text:'Сколько нужно сотрудников?',ref:2}]}
+    const send=setup(item)
+    expect(screen.getByText('Сколько нужно сотрудников?')).toBeTruthy()
+    expect(screen.getByText(/Срок — до 17 марта/)).toBeTruthy()
+    const action=screen.getByText('Анна подготовит журнал до 17 марта.').closest('.minute-line') as HTMLElement
+    fireEvent.click(within(action).getByRole('button',{name:'К реплике 2'}))
+    expect(send).toHaveBeenLastCalledWith('library:play',{id:'a',track:'file',at:9})
+  })
 })

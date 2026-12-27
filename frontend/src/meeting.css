@@ -177,3 +177,10 @@
 .workflow-steps li > small {
   overflow-wrap: anywhere;
 }
+.evidence-links {
+  display: inline-flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: .25rem .45rem;
+  max-width: 100%;
+}

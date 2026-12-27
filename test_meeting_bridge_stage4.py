@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QApplication
 import config_manager as config
 from pysufler.audio import speech_tracks
 from pysufler.history import HistoryStore
+from pysufler.meeting_workflow import plan
 from pysufler.profiles import ProfileStore
 from pysufler.streaming import GenerationEvent
 from pysufler.web_backend import WebBackend
@@ -72,6 +73,24 @@ class MeetingBridgeTest(unittest.TestCase):
                 return True
             time.sleep(.01)
         return False
+
+    def test_reopening_paused_dictionary_restores_unaccepted_proposals(self):
+        bridge = self.backend.library
+        meta = bridge.lib.create("Учебная сессия", ["file"])
+        state = plan("file", "standard", False, "fixture")
+        state["stt_id"] = "bound-stt"
+        state["steps"]["dictionary"]["status"] = "review"
+        bridge.options.store_dictionary("bound-stt", [
+            {"term": "DEMO-42", "kind": "task", "variants": ["демо сорок два"]},
+        ])
+        meta.update(status="ready", duration=3, selection="file", workflow=state,
+                    segments=[{"text": "Задача демо сорок два.", "speaker": "", "start": 0, "end": 1, "at": 0}])
+        bridge.lib.save(meta)
+        self.assertTrue(self.send("library:open", id=meta["id"]))
+        self.assertTrue(self.wait(lambda: bridge.token is None))
+        self.assertEqual(bridge.suggestions[0]["after"], "Задача DEMO-42.")
+        self.assertEqual(bridge.lib.read(meta["id"])["segments"][0]["text"], "Задача демо сорок два.")
+        self.assertEqual(bridge.state()["current"]["workflow"]["steps"]["dictionary"]["status"], "review")
 
     def test_manual_does_not_send_detected_questions(self):
         self.source("Когда начинается встреча?")

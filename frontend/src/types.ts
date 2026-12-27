@@ -45,11 +45,11 @@ export interface MeetingEntry {
   transcribed?:boolean; analyzed?:boolean
 }
 export interface Segment {text:string; speaker:string; start:number|null; end:number|null; at:number; overlap?:string[]; speaker_manual?:boolean; speaker_change?:boolean}
-export interface Evidence {text:string;ref:number;owner?:string;due?:string;at?:number}
+export interface Evidence {text:string;ref:number;refs?:number[];owner?:string;due?:string;at?:number}
 export type MeetingStage = 'transcribe'|'diarize'|'align'|'dictionary'|'analyze'
 export interface MeetingWorkflow {
   track:string; detail:string
-  steps:Record<MeetingStage,{status:'pending'|'running'|'done'|'skipped'|'error'|'cancelled'|'review';seconds?:number}>
+  steps:Record<MeetingStage,{status:'pending'|'running'|'done'|'skipped'|'error'|'cancelled'|'review'|'interrupted';seconds?:number;reason?:string}>
 }
 export interface Minutes {
   summary:string; intro?:string; detail:string; model:string; discarded:number

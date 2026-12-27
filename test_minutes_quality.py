@@ -39,13 +39,13 @@ class EvidenceTests(TestCase):
         sentences = ["Сколько участников придёт на испытания?", "Вопрос пока открыт."]
         for selected in ([1, 2], [2]):
             result = notes(sentences, questions=selected)
-            self.assertEqual(result["questions"], [{"ref": 1, "text": sentences[0]}])
+            self.assertEqual(result["questions"], [{"ref": 1, "text": sentences[0], "refs": [1, 2]}])
 
     def test_explicit_open_marker_survives_model_omission_without_guessing_other_questions(self):
         sentences = ["Сколько сред потребуется.", "Вопрос пока открыт.", "Какая версия уже установлена?",
                      "На стенде установлена версия 2.1.0."]
         result = notes(sentences, summary=[4], details=[2, 4], questions=[])
-        self.assertEqual(result["questions"], [{"ref": 1, "text": sentences[0]}])
+        self.assertEqual(result["questions"], [{"ref": 1, "text": sentences[0], "refs": [1, 2]}])
         self.assertNotIn(sentences[1], [row["text"] for row in result["details"]])
 
     def test_literal_mentions_are_not_assignments(self):

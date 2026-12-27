@@ -24,7 +24,7 @@ const stages:[MeetingStage,string][]=[
   ['transcribe','Расшифровка'],['diarize','Диаризация'],['align','Сопоставление'],
   ['dictionary','Словарь'],['analyze','Протокол'],
 ]
-const stepLabel={pending:'Ожидает',running:'В работе',done:'Готово',skipped:'Пропущено',error:'Ошибка',cancelled:'Отменено',review:'Подтвердите правки'}
+const stepLabel={pending:'Ожидает',running:'В работе',done:'Готово',skipped:'Пропущено',error:'Ошибка',cancelled:'Отменено',review:'Подтвердите правки',interrupted:'Прервано'}
 const trackOptions=(item:MeetingFile, mix=true)=>{
   const tracks=Object.keys(item.tracks)
   return (mix&&tracks.length>1?['mix',...tracks]:tracks).map(id=>({id,label:trackName[id]}))
@@ -264,6 +264,16 @@ function MeetingDetail({visible,item,lib,state,send,confirm,back,setDirty,initia
     setPosition(at)
     if(canPlay){setTrack(source);void action('play',{track:source,at})}
   }
+  const evidenceLinks=(row:Evidence)=>{
+    const refs=[...new Set([row.ref,...(row.refs||[])])].filter(ref=>!!item.segments[ref-1])
+    return <span className="evidence-links">{refs.map(ref=>{
+      const seg=item.segments[ref-1],at=ref===row.ref?row.at:undefined
+      return <button key={ref} type="button" className="time-link" aria-label={'К реплике '+ref} title="К месту в записи"
+        onClick={()=>reference({...row,ref,at})}>
+        {at!=null||seg.start!=null?time(at??seg.at):'Реплика '+ref}<ArrowUpRight size={14}/>
+      </button>
+    })}</span>
+  }
   const update=(index:number,row:Segment)=>{
     const copy={...changes,[index]:row}
     if(item.segments[index].speaker===row.speaker&&item.segments[index].text===row.text)delete copy[index]
@@ -331,6 +341,8 @@ function MeetingDetail({visible,item,lib,state,send,confirm,back,setDirty,initia
   const noteGroups:[string,Evidence[]][]=item.minutes?[
     ['Ход обсуждения',item.minutes.details],['Принятые решения',item.minutes.decisions],
     ['Поручения',item.minutes.actions],['Открытые вопросы',item.minutes.questions],['Задачи Jira',item.minutes.jira]]:[]
+  const briefView=item.minutes?.detail==='brief'
+  const hasOutcomes=noteGroups.slice(1,4).some(([,group])=>group.length>0)
   return <section className="meeting-detail" ref={viewRef}>
     <div className="detail-caption">
       <IconButton label="К списку встреч" disabled={busy} onClick={back}><ArrowLeft size={18}/></IconButton>
@@ -383,7 +395,8 @@ function MeetingDetail({visible,item,lib,state,send,confirm,back,setDirty,initia
           {stages.map(([id,label],i)=>{
             const step=setup.steps[id]
             const canRepeat=stages.slice(0,i).every(([before])=>['done','skipped'].includes(setup.steps[before].status))
-            return <li key={id}><span>{label}</span><small>{stepLabel[step.status]}{step.seconds!==undefined?' · '+step.seconds.toLocaleString('ru-RU')+' с':''}</small>
+            return <li key={id}><span>{label}</span><small>{stepLabel[step.status]}{step.seconds!==undefined?' · '+step.seconds.toLocaleString('ru-RU')+' с':''}
+              {step.reason&&<span className="workflow-reason"> · {step.reason}</span>}</small>
               {canRepeat&&step.status!=='pending'&&<IconButton label={'Повторить этап «'+label+'»'} disabled={busy} onClick={()=>confirmProcessing('retryProcessing',id)}><RotateCcw size={14}/></IconButton>}
             </li>
           })}
@@ -471,18 +484,16 @@ function MeetingDetail({visible,item,lib,state,send,confirm,back,setDirty,initia
           <Button variant="ghost" aria-pressed={!brief} onClick={()=>setBrief(false)}>По разделам</Button>
           <Button variant="ghost" aria-pressed={brief} onClick={()=>setBrief(true)}>Краткое содержание</Button>
         </div>}
-        {(brief||item.minutes.detail==='brief')&&item.minutes.highlights?.length?<div className="minutes-highlights">
+        {((brief&&!briefView)||(briefView&&!hasOutcomes))&&item.minutes.highlights?.length?<div className="minutes-highlights">
           {item.minutes.highlights.map((row,i)=><div className="minute-line" key={i}><span>{row.text}</span>
-            <button type="button" className="time-link" onClick={()=>reference(row)} title="К месту в записи">
-              {row.at!=null||item.segments[row.ref-1]?.start!=null?time(row.at??item.segments[row.ref-1].at):'Реплика '+row.ref}<ArrowUpRight size={14}/></button>
-          </div>)}</div>:brief?<p>{item.minutes.summary}</p>:<>
-        {!!(item.minutes.intro??item.minutes.summary)&&<p>{item.minutes.intro??item.minutes.summary}</p>}
-        {noteGroups.filter(([name,group])=>name!=='Ход обсуждения'||group.length>0).map(([name,group])=><section key={name}><h3>{name}</h3>
+            {evidenceLinks(row)}
+          </div>)}</div>:brief&&!briefView?<p>{item.minutes.summary}</p>:<>
+        {(!briefView||!hasOutcomes)&&!!(item.minutes.intro??item.minutes.summary)&&<p>{item.minutes.intro??item.minutes.summary}</p>}
+        {noteGroups.filter(([name,group])=>briefView?name!=='Ход обсуждения'&&group.length>0:name!=='Ход обсуждения'||group.length>0).map(([name,group])=><section key={name}><h3>{name}</h3>
           {!group.length&&<p className="nothing">AI не выделил сведений для этого раздела</p>}
           {group.map((row,i)=><div className="minute-line" key={i}><div>{row.text}
             {name==='Поручения'&&<small>{row.owner?'Ответственный — '+row.owner:'Ответственный не определён'}. {row.due?'Срок — '+row.due:'Срок не установлен'}.</small>}</div>
-            <button className="time-link" onClick={()=>reference(row)} title="К месту в записи">
-              {row.at!=null||item.segments[row.ref-1]?.start!=null?time(row.at??item.segments[row.ref-1].at):'Реплика '+row.ref}<ArrowUpRight size={14}/></button>
+            {evidenceLinks(row)}
           </div>)}</section>)}</>}
       </article>:!!count&&<p className="archive-info">AI выделит решения, поручения, сроки, открытые вопросы и упомянутые задачи Jira.</p>}
     </>}

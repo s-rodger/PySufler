@@ -114,6 +114,20 @@ def _transcription_changes(meta, track, rows, engine):
     return result
 
 
+def _analyze_saved(lib, meta, config, detail, token, progress, binding):
+    cache = meta.get("analysis_progress") or {}
+    if not isinstance(cache, dict) or cache.get("binding") != binding or not isinstance(cache.get("batches"), dict):
+        cache = {"binding": binding, "batches": {}}
+    batches = cache["batches"]
+
+    def save_batch(key, notes):
+        batches[key] = notes
+        meta["analysis_progress"] = cache
+        lib.save(meta)
+
+    return analyze(config, meta["segments"], detail, token, progress, cached=batches, checkpoint=save_batch)
+
+
 class MeetingBridge(QObject):
     finished = Signal(int, object)
     progress = Signal(int, str)
@@ -161,6 +175,11 @@ class MeetingBridge(QObject):
             view_workflow = self.workflow_state
             if not view_workflow and saved_workflow:
                 view_workflow = {key: saved_workflow[key] for key in ("steps", "track", "detail")}
+                if not self.token:
+                    view_workflow["steps"] = {
+                        stage: ({**step, "status": "interrupted"} if step["status"] == "running" else step)
+                        for stage, step in saved_workflow["steps"].items()
+                    }
             current = {key: self.current[key] for key in ("id", "title", "date", "participants", "status",
                 "duration", "tracks", "segments", "diarized", "minutes", "warnings")}
             current.update(selection=self.current.get("selection", "mix"),
@@ -479,6 +498,8 @@ class MeetingBridge(QObject):
         if (resume or retry) and stored["binding"] != binding:
             raise RuntimeError("Профили обработки изменились. Подтвердите новый запуск.")
         plan = stored if (resume or retry) else workflow.plan(track, detail, with_terms, binding)
+        if not (resume or retry):
+            plan["stt_id"] = stt.get("active_stt_profile_id", "")
         vocabulary = self._dictionary()
         query = self.query
 
@@ -505,18 +526,21 @@ class MeetingBridge(QObject):
             def align():
                 turns = meta.get("workflow_turns")
                 if engine not in diarization.ADAPTERS or not turns:
-                    return {}, [], True
+                    return {}, [], ("Спикеры уже размечены сервисом STT." if meta["diarized"]
+                                    else "Отдельная разметка спикеров не выбрана.")
                 updated = deepcopy(meta)
                 diarization.apply_turns(updated, turns, duration=meta["duration"], engine=engine)
-                return {k: v for k, v in updated.items() if k != "workflow"}, [], False
+                reason = (False if any(row["speaker"] for row in updated["segments"])
+                          else "Уверенно связать реплики со спикерами не удалось.")
+                return {k: v for k, v in updated.items() if k != "workflow"}, [], reason
 
             def dictionary():
                 proposals = suggest(meta["segments"], vocabulary, token)
                 return {}, proposals, not proposals
 
             def minutes():
-                notes = analyze(llm, meta["segments"], detail, token, progress)
-                return {"minutes": notes}, [], False
+                notes = _analyze_saved(lib, meta, llm, detail, token, progress, binding)
+                return {"minutes": notes, "analysis_progress": None}, [], False
 
             handlers = (recognize, speakers, align, dictionary, minutes)
             operations = {key: announce(key, run) for key, run in zip(workflow.STAGES, handlers)}
@@ -652,6 +676,16 @@ class MeetingBridge(QObject):
             self.stop_preview()
             self.current = meta
             self.suggestions = []
+            saved_workflow = meta.get("workflow") or {}
+            if saved_workflow.get("steps", {}).get("dictionary", {}).get("status") == "review":
+                stt_id = saved_workflow.get("stt_id")
+                vocabulary = self.options.dictionary(stt_id) if stt_id is not None else self._dictionary()
+
+                def restore_review(token, _):
+                    return {"suggestions": suggest(meta["segments"], vocabulary, token),
+                            "message": "Проверьте словарные правки и продолжите обработку."}
+
+                self._run("suggest", "Восстанавливаю словарные правки", restore_review)
             return
         if not self.current or self.current["id"] != key:
             raise RuntimeError("Снова откройте выбранную встречу.")
@@ -728,6 +762,8 @@ class MeetingBridge(QObject):
             if kind == "original":
                 meta = {**meta, "segments": meta.get("initial_segments", meta.get("source_segments", meta["segments"])),
                         "diarized": False, "speaker_turns": []}
+                meta.pop("source_segments", None)
+                meta.pop("initial_segments", None)
                 kind = "transcript"
             def publish(token, _):
                 _export(lib, meta, kind, ext, track, Path(dest), token)
@@ -760,8 +796,10 @@ class MeetingBridge(QObject):
                     label = ("Спикеры размечены" if any(r["start"] is not None for r in meta["source_segments"])
                              else "Интервалы спикеров готовы. Для привязки текста нужны временные метки STT.")
                 else:
-                    notes = analyze(config, meta["segments"], data.get("detail", "standard"), token, progress)
-                    meta.update(minutes=notes)
+                    detail = data.get("detail", "standard")
+                    binding = workflow.signature(track, detail, False, {}, config, {})
+                    notes = _analyze_saved(lib, meta, config, detail, token, progress, binding)
+                    meta.update(minutes=notes, analysis_progress=None)
                     label = "Протокол готов"
                 token.check()
                 meta.pop("workflow", None)
