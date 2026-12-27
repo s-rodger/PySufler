@@ -1,0 +1,3 @@
+# Optional Windows CPU extension. Install with a compatible 64-bit Python.
+# Model weights are selected separately through the meeting interface.
+sherpa-onnx==1.13.8

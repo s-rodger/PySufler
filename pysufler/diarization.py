@@ -1,0 +1,296 @@
+"""Independent speaker diarization adapters and timeline reconciliation."""
+
+import asyncio
+from collections import defaultdict
+from copy import deepcopy
+import importlib.util
+import json
+import math
+import os
+from pathlib import Path
+import ssl
+import subprocess
+import sys
+import tempfile
+from urllib.parse import urlsplit
+
+import httpx
+
+from .streaming import GenerationCancelled
+
+
+def _bounds(item, duration):
+    start, end = item.get("start"), item.get("end")
+    if any(type(x) not in (int, float) or not math.isfinite(x) for x in (start, end)):
+        return None
+    if start < 0 or start >= min(end, duration) or end > duration + 1:
+        return None
+    return float(start), min(float(end), duration)
+
+
+def intervals(raw, duration):
+    if not isinstance(raw, list):
+        raise RuntimeError("Движок не вернул интервалы спикеров.")
+    rows = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        bounds = _bounds(item, duration)
+        name = item.get("speaker")
+        if bounds and (isinstance(name, str) or type(name) is int):
+            name = str(name).strip()
+            if 0 < len(name) <= 120:
+                rows.append(dict(start=bounds[0], end=bounds[1], speaker=name))
+    rows.sort(key=lambda t: (t["start"], t["end"], t["speaker"]))
+    names = {}
+    for row in rows:
+        number = names.setdefault(row["speaker"], len(names) + 1)
+        row["speaker"] = f"Спикер {number}"
+    if not rows:
+        raise RuntimeError("Диаризация не обнаружила речь. Расшифровка сохранена.")
+    return rows
+
+
+def _active(turns, a, b):
+    """Measure coverage by unique speaker, including genuine overlap."""
+    spans = defaultdict(list)
+    for t in turns:
+        if t["start"] < b and t["end"] > a:
+            spans[t["speaker"]].append((max(a, t["start"]), min(b, t["end"])))
+    scores = []
+    for k, ranges in spans.items():
+        total, previous = 0.0, a
+        for start, end in ranges:
+            total += max(0, end - max(start, previous))
+            previous = max(previous, end)
+        scores.append((total, k))
+    scores.sort(reverse=True)
+    label = ""
+    if scores and scores[0][0] >= min(.08, (b-a)*.4):
+        if len(scores) == 1 or scores[0][0] - scores[1][0] >= min(.12, (b-a)*.16):
+            label = scores[0][1]
+    relevant = sorted(k for length, k in scores if length >= min(.08, (b-a)*.35))
+    overlap = set()
+    for i, t in enumerate(turns):
+        if t["speaker"] not in relevant or t["end"] <= a:
+            continue
+        for u in turns[i+1:]:
+            if u["start"] >= min(b, t["end"]):
+                break
+            if u["speaker"] in relevant and u["speaker"] != t["speaker"]:
+                if min(b, t["end"], u["end"]) - max(a, t["start"], u["start"]) >= min(.05, (b-a)*.25):
+                    overlap.update((t["speaker"], u["speaker"]))
+    return label, sorted(overlap)
+
+
+def align(rows, turns, duration):
+    """Keep row order and literal text. Never invent word boundaries."""
+    result = deepcopy(rows)
+    start_index = 0
+    for row in result:
+        time = _bounds(row, duration)
+        if time:
+            a, b = time
+            while start_index < len(turns) and turns[start_index]["end"] <= a:
+                start_index += 1
+            end_index = start_index
+            while end_index < len(turns) and turns[end_index]["start"] < b:
+                end_index += 1
+            candidates = turns[start_index:end_index]
+            speaker, overlap = _active(candidates, a, b)
+            row["overlap"] = overlap
+            row["speaker"] = speaker
+            for word in row.get("words", ()):
+                span = _bounds(word, duration)
+                if span:
+                    word["speaker"], word["overlap"] = _active(candidates, *span)
+        else:
+            row["speaker"] = ""
+            row["overlap"] = []
+    return result
+
+
+def same_shape(original, edited):
+    return len(original) == len(edited) and all(
+        a.get("start") == b.get("start") and a.get("end") == b.get("end") and a.get("at") == b.get("at")
+        for a, b in zip(original, edited)
+    )
+
+
+def apply_turns(meta, raw, *, duration, engine):
+    original = meta.get("source_segments", meta["segments"])
+    if not same_shape(original, meta["segments"]):
+        raise RuntimeError("Исходные интервалы изменились. Сначала сохраните новую расшифровку.")
+    turns = intervals(raw, duration)
+    rows = align(original, turns, duration)
+    speakers = [{"speaker": row["speaker"]} for row in rows]
+    previous = meta.get("aligned_segments") or original
+    for old, edited, new in zip(previous, meta["segments"], rows):
+        # Manual decisions and text corrections survive a rerun. A user label
+        # can intentionally be empty, so absence and empty value differ.
+        new["text"] = edited["text"]
+        if edited.get("speaker_manual") or edited["speaker"] != old["speaker"]:
+            new["speaker"] = edited["speaker"]
+            new["speaker_manual"] = True
+    meta.update(source_segments=original, aligned_segments=speakers, segments=rows,
+                speaker_turns=turns, diarized=bool(turns), diarization_engine=engine,
+                speaker_aliases={}, minutes=None)
+
+
+def display_speaker(name, aliases):
+    seen = set()
+    while name in aliases and name not in seen:
+        seen.add(name)
+        name = aliases[name]
+    return name
+
+
+def rename_speakers(meta, source, target):
+    if not isinstance(source, str) or not isinstance(target, str):
+        raise ValueError()
+    target = target.strip()
+    if not source or not target or len(target) > 120 or source == target:
+        raise ValueError()
+    aliases = meta.get("speaker_aliases") or {}
+    known = {row["speaker"] for row in meta["segments"]}
+    known.update(display_speaker(row["speaker"], aliases) for row in meta.get("speaker_turns", ()))
+    if source not in known:
+        raise RuntimeError("Спикер отсутствует в текущей расшифровке.")
+    meta.setdefault("source_segments", deepcopy(meta["segments"]))
+    for row in meta["segments"]:
+        if row["speaker"] == source:
+            row.update(speaker=target, speaker_manual=True)
+        for part in (row, *row.get("words", [])):
+            if part is not row and part.get("speaker") == source:
+                part["speaker"] = target
+            if source in part.get("overlap", ()):
+                labels = sorted({target if i == source else i for i in part["overlap"]})
+                part["overlap"] = labels if len(labels) >= 2 else []
+    # Names are display labels. Preserve engine output for diagnostics and reruns.
+    flattened = {alias: display_speaker(alias, aliases) for alias in aliases}
+    meta["speaker_aliases"] = {alias: target if name == source else name for alias, name in flattened.items()}
+    meta["speaker_aliases"][source] = target
+    meta["speaker_aliases"].pop(target, None)
+    meta["minutes"] = None
+
+
+def external_url(url, scope):
+    if not isinstance(url, str) or len(url) > 2000:
+        raise ValueError("Укажите URL диаризации.")
+    p = urlsplit(url)
+    if (p.scheme not in ("http", "https") or not p.hostname or p.username is not None
+            or p.query or p.fragment or (scope == "work" and p.scheme != "https")):
+        raise ValueError("Укажите полный URL диаризации. Для рабочего профиля нужен HTTPS.")
+    return url
+
+
+def _worker_command():
+    if getattr(sys, "frozen", False):
+        return [sys.executable, "--diarization-worker"]
+    # A Windows venv executable is a redirector. Use the actual interpreter
+    # so the process that owns the model is the one the caller can cancel.
+    executable = Path(sys.base_prefix) / "python.exe" if sys.platform == "win32" else Path(sys.executable)
+    return [str(executable), "-B", "-m", "pysufler.diarization_worker"]
+
+
+def _worker_env():
+    if getattr(sys, "frozen", False):
+        return None
+    return {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)}
+
+
+def sherpa_available():
+    return importlib.util.find_spec("sherpa_onnx") is not None
+
+
+def sherpa(path, options, token, progress):
+    if not sherpa_available():
+        raise RuntimeError("Установите локальный движок Sherpa-ONNX по инструкции.")
+    for key in ("segmentation", "embedding"):
+        file = Path(options.get(key) or ".")
+        if not file.is_file() or file.suffix.lower() != ".onnx":
+            raise RuntimeError("Выберите два файла моделей ONNX для Sherpa.")
+    token.check()
+    with tempfile.TemporaryDirectory() as output:
+        target = Path(output)
+        argv = _worker_command() + [str(path), options["segmentation"], options["embedding"],
+                                    str(options["speakers"]), str(options["threads"]), output]
+        proc = subprocess.Popen(argv, env=_worker_env(), stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        last = ""
+        try:
+            while proc.poll() is None:
+                token.check()
+                try:
+                    value = (target / "progress").read_text(encoding="ascii")
+                except OSError:
+                    value = ""
+                if value.isascii() and value.isdecimal() and len(value) <= 3 and value != last:
+                    last = value
+                    progress(f"Спикеры · {value}%")
+                token.event.wait(.10)
+            token.check()
+            if proc.returncode:
+                raise RuntimeError("Локальная диаризация завершилась ошибкой. Проверьте модели ONNX и память.")
+            return json.loads((target / "result.json").read_text(encoding="utf-8"))
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+
+def endpoint(path, options, token, progress):
+    """Multipart contract for separate diarization, including IDP and LocalAI."""
+    url = external_url(options["url"], options["scope"])
+    headers = {"Authorization": "Bearer " + options["token"]} if options.get("token") else {}
+    if headers and urlsplit(url).scheme != "https":
+        raise RuntimeError("Передача ключа диаризации требует HTTPS.")
+    form = {"model": options["model"], "response_format": "verbose_json"}
+    if options["speakers"]:
+        form["num_speakers"] = str(options["speakers"])
+
+    async def request():
+        task = asyncio.current_task()
+        token.bind(asyncio.get_running_loop(), task)
+        try:
+            timing = httpx.Timeout(options["timeout"], connect=8)
+            async with httpx.AsyncClient(verify=ssl.create_default_context(), timeout=timing,
+                                         follow_redirects=False, trust_env=False) as client:
+                with path.open("rb") as audio:
+                    reply = await client.post(url, data=form, headers=headers,
+                                              files={"file": ("meeting.wav", audio, "audio/wav")})
+            if reply.status_code in (401, 403):
+                raise RuntimeError(f"Модель диаризации недоступна с текущим ключом (HTTP {reply.status_code}).")
+            if reply.status_code == 413:
+                raise RuntimeError("Запись превышает лимит размера запроса сервиса диаризации.")
+            if reply.status_code != 200:
+                raise RuntimeError(f"Сервис диаризации вернул HTTP {reply.status_code}.")
+            try:
+                payload = reply.json()
+                return payload["segments"]
+            except (TypeError, KeyError, ValueError):
+                raise RuntimeError("Сервис диаризации вернул неподдерживаемый ответ.") from None
+        except asyncio.CancelledError:
+            raise GenerationCancelled() from None
+        except httpx.TimeoutException:
+            raise RuntimeError("Время ожидания сервиса диаризации истекло.") from None
+        except httpx.RequestError:
+            raise RuntimeError("Не удалось подключиться к сервису диаризации.") from None
+        finally:
+            token.unbind()
+
+    progress("Ожидаю интервалы спикеров")
+    return asyncio.run(request())
+
+
+ADAPTERS = {"sherpa": sherpa, "endpoint": endpoint}
+
+
+def run(engine, path, options, token, progress):
+    if engine not in ADAPTERS:
+        raise ValueError("Неизвестный движок диаризации.")
+    token.check()
+    result = ADAPTERS[engine](path, options, token, progress)
+    token.check()
+    return result

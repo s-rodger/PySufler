@@ -7,6 +7,7 @@ import { ServiceStatus } from './Status'
 export function STTProfiles({state, send}: {state: State; send: Send}) {
   const [draft, setDraft] = useState<STTProfile | null>(null)
   const [pending, setPending] = useState(false), [error, setError] = useState('')
+  const [key, setKey] = useState<string|null>(null)
   const [confirm, setConfirm] = useState<{title: string; run: () => void} | null>(null)
   const data = state.sttProfiles
   if (!data) return null
@@ -15,10 +16,10 @@ export function STTProfiles({state, send}: {state: State; send: Send}) {
   const idp = draft?.settings.stt_api_type === 'idp'
   const profiles = data.profiles.filter(p => p.scope === scope)
   const original = profiles.find(p => p.id === draft?.id)
-  const dirty = !!draft && JSON.stringify(draft) !== JSON.stringify(original)
+  const dirty = !!draft && (key!==null || JSON.stringify(draft) !== JSON.stringify(original))
   const locked = pending || state.audio.recording || !!state.capture?.active
   const edit = (value: STTProfile | null) => {
-    const run = () => {setDraft(value ? structuredClone(value) : null); setError(''); setConfirm(null)}
+    const run = () => {setDraft(value ? structuredClone(value) : null); setKey(null); setError(''); setConfirm(null)}
     if (dirty) setConfirm({title: 'Отменить изменения STT-профиля?', run}); else run()
   }
   const boundWork = profiles.find(p=>p.id===data.activeId&&p.settings.stt_api_type!=='idp')
@@ -31,7 +32,7 @@ export function STTProfiles({state, send}: {state: State; send: Send}) {
   const update = (settings: Partial<STTSettings>) => setDraft(draft && {...draft, settings: {...draft.settings, ...settings}})
   const perform = async (action: string, payload: object, close = false) => {
     setPending(true); setError('')
-    try {if (await send(action, payload)) {if (close) setDraft(null)} else setError('Не удалось применить STT-профиль. Повторите действие.')}
+    try {if (await send(action, payload)) {if (close) {setDraft(null);setKey(null)}} else setError('Не удалось применить STT-профиль. Повторите действие.')}
     catch {setError('Нет ответа от сервиса STT.')}
     finally {setPending(false)}
   }
@@ -44,19 +45,24 @@ export function STTProfiles({state, send}: {state: State; send: Send}) {
     }}/></Field>
     {!profiles.length && <p className="hint">Профилей пока нет. Создайте профиль распознавания.</p>}
     <div className="stage3-actions">{profiles.map(p => <Button key={p.id} disabled={locked} onClick={() => edit(p)}>{p.name}{p.id === data.activeId ? ' · Активный' : ''}</Button>)}</div>
-    {draft && <form className="stage3-editor" onSubmit={e => {e.preventDefault(); if (!locked && draft.scope === scope) void perform('stt:save', {...draft,scope}, true)}}>
+    {draft && <form className="stage3-editor" onSubmit={e => {e.preventDefault(); if (!locked && draft.scope === scope) void perform('stt:save', {...draft,scope,...(idp&&key!==null?{key}:{})}, true)}}>
       <fieldset disabled={locked}><legend>{draft.id ? 'Редактирование STT-профиля' : 'Новый STT-профиль'}</legend>
         <div className="form-grid"><Field label="Название STT-профиля"><input required maxLength={80} value={draft.name} onChange={e => setDraft({...draft, name: e.target.value})}/></Field><Field label="Область STT-профиля" hint="Определяется активным AI-профилем."><Combo label="Область STT-профиля" value={scope} disabled options={[{id:'personal',label:'Личный'},{id:'work',label:'Рабочий'}]} onChange={() => {}}/></Field></div>
-        {(profile?.gateway&&scope==='work'||idp)&&<Field label="Сервис STT" hint={idp?'Используется ключ выбранного рабочего профиля. Укажите разрешённую STT-модель. Файл отправляется по HTTPS целиком.':undefined}>
+        {scope==='work'&&<Field label="Сервис STT" hint={idp?'Укажите разрешённую модель и выделенный ключ. Файл отправляется по HTTPS целиком.':undefined}>
           <Combo label="Сервис STT" value={draft.settings.stt_api_type||'whisper'} options={[{id:'whisper',label:'Whisper / совместимый API'},{id:'idp',label:'ПочтаТех AI · IDP'}]}
             onChange={value=>{
-              if(value==='idp'&&profile?.gateway){
-                const origin=URL.canParse(profile.settings.llm_url)?new URL(profile.settings.llm_url).origin:''
-                update({stt_api_type:'idp',whisper_url:origin+'/audio/transcriptions',stt_model:'',stt_vad:null,live_transcription:false,stt_processing_mode:'final'})
+              if(value==='idp'){
+                const url=profile?.settings.llm_url||''
+                const origin=profile?.gateway&&URL.canParse(url)?new URL(url).origin:''
+                update({stt_api_type:'idp',whisper_url:origin?origin+'/audio/transcriptions':'',stt_model:'',stt_vad:null,live_transcription:false,stt_processing_mode:'final'})
               }else update({stt_api_type:'whisper',stt_diarize:false,whisper_url:'',stt_model:'whisper-1'})
             }}/>
         </Field>}
         <Field label="Endpoint STT-профиля"><input required type="url" value={draft.settings.whisper_url} onChange={e => update({whisper_url: e.target.value})}/></Field>
+        {idp&&<Field label="Выделенный ключ STT" hint={draft.hasKey?'Ключ сохранён. Поле пустое до замены.':'Ключ сохранится через DPAPI. Прежняя привязка совместима с ключом того же рабочего шлюза.'}>
+          <div className="profile-secret"><input aria-label="Выделенный ключ STT" type="password" autoComplete="new-password" value={key??''} onChange={e=>setKey(e.target.value)}/>
+          {!!draft.hasKey&&<Button type="button" onClick={()=>setKey('')}>Очистить ключ</Button>}</div>
+        </Field>}
         <div className="form-grid"><Field label="Модель STT"><input required value={draft.settings.stt_model} onChange={e => update({stt_model: e.target.value})}/></Field><Field label="Язык STT"><input disabled={idp} required value={idp?'Авто':draft.settings.language} onChange={e => update({language: e.target.value})}/></Field>
           {([
             {key:'stt_connect_timeout',label:'Подключение, сек',max:120,initial:10},
@@ -72,6 +78,14 @@ export function STTProfiles({state, send}: {state: State; send: Send}) {
         <div className="setting-row"><div><strong>Live-распознавание профиля</strong><p>{draft.settings.live_transcription ? 'Непрерывная запись суфлёра. Короткие фрагменты отправляются файлами. После «Стоп» обрабатывается остаток речи.' : `Суфлёр остановится через ${draft.settings.stt_buffer_seconds} с. На запись встречи в библиотеке этот лимит не действует.`}</p></div><Toggle label="Live в STT-профиле" checked={draft.settings.live_transcription} disabled={locked} onChange={live_transcription => update({live_transcription,stt_processing_mode:live_transcription ? 'live' : 'final'})}/></div>
         <div className="setting-row"><div><strong>Диаризация встреч</strong><p>{idp?'Включайте только для модели с поддержкой diarize.':'Включите, если STT возвращает метки спикеров. Аудио уйдёт одним файлом. При выключенной настройке запись обрабатывается частями.'}</p></div><Toggle label="Диаризация встреч" checked={!!draft.settings.stt_diarize} onChange={stt_diarize=>update({stt_diarize})}/></div>
         {!idp&&<Field label="Детектор речи VAD"><Combo label="VAD профиля" value={draft.settings.stt_vad == null ? 'default' : String(draft.settings.stt_vad)} disabled={locked} options={[{id:'default',label:'По умолчанию на сервере'},{id:'true',label:'Включён'},{id:'false',label:'Выключен'}]} onChange={value => update({stt_vad:value === 'default' ? null : value === 'true'})}/></Field>}
+        {!idp&&<div className="form-grid">
+          <Field label="Передача словаря для встреч" hint="Включайте только для документированного параметра вашего STT. Отправка подтверждается в карточке встречи.">
+            <Combo label="Подсказки словаря" value={draft.settings.stt_hint||''} options={[{id:'',label:'Локальные предложения'},{id:'prompt',label:'Подсказка prompt'},{id:'hotwords',label:'Список hotwords'}]}
+              onChange={value=>update({stt_hint:value as STTSettings['stt_hint']})}/>
+          </Field>
+          <div className="setting-row"><div><strong>Запрашивать время слов</strong><p>Если API поддерживает timestamp_granularities.</p></div>
+            <Toggle label="Временные метки слов" checked={!!draft.settings.stt_word_times} onChange={v=>update({stt_word_times:v})}/></div>
+        </div>}
         <div className="stage3-actions"><Button type="submit" variant="primary" disabled={!dirty || !draft.name.trim()}>Сохранить STT-профиль</Button><Button type="button" onClick={() => edit(null)}>Закрыть</Button>{draft.id && <Button type="button" variant="danger" onClick={() => setConfirm({title: 'Удалить STT-профиль?', run: () => {setConfirm(null); void perform('stt:delete', {id: draft.id}, true)}})}><Trash2 size={14}/>Удалить STT-профиль</Button>}</div>
       </fieldset>
     </form>}

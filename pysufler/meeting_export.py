@@ -6,9 +6,32 @@ from xml.sax.saxutils import escape
 from zipfile import ZipFile, ZIP_DEFLATED
 
 from .meeting_store import clock_text
+from .meeting_facts import dated, has_reference
 
 SECTIONS = (("details", "Ход обсуждения"), ("decisions", "Принятые решения"),
             ("actions", "Поручения"), ("questions", "Открытые вопросы"), ("jira", "Задачи Jira"))
+
+
+
+def _label(segment):
+    who = segment["speaker"]
+    overlap = segment.get("overlap") or []
+    if overlap:
+        mark = "перекрытие: " + ", ".join(overlap)
+        who = f"{who} ({mark})" if who else mark.capitalize()
+    return who + " — " if who else ""
+
+
+def _reference(meta, item):
+    ref = item["ref"]
+    seg = meta["segments"][ref-1]
+    at = seg.get("start")
+    cite = f"реплика {ref}"
+    if at is not None:
+        cite += " · " + clock_text(at)
+    if seg.get("speaker"):
+        cite += " · " + seg["speaker"]
+    return cite
 
 
 def _lines(meta, kind):
@@ -20,11 +43,22 @@ def _lines(meta, kind):
     if kind == "transcript":
         for segment in meta["segments"]:
             label = (clock_text(segment["start"]) + "  ") if segment.get("start") is not None else ""
-            if segment.get("speaker"):
-                label += segment["speaker"] + " — "
-            yield "Normal", label + segment["text"]
+            yield "Normal", label + _label(segment) + segment["text"]
         return
     notes = meta["minutes"]
+    if notes.get("detail") == "brief" and notes.get("highlights"):
+        yield "Heading1", "Главные итоги"
+        for item in notes["highlights"]:
+            yield "Normal", item["text"] + " (" + _reference(meta, item) + ")"
+        used = {item["text"] for item in notes["highlights"]}
+        technical = [item for item in notes["details"]
+                     if item["text"] not in used and (has_reference(item["text"]) or dated(item["text"]))]
+        if technical:
+            yield "Heading1", "Даты и обозначения"
+            for item in technical:
+                yield "Normal", item["text"] + " (" + _reference(meta, item) + ")"
+        yield "Meta", "Протокол подготовлен с помощью ИИ. Сверьте выводы с расшифровкой."
+        return
     intro = notes.get("intro", notes["summary"])
     if intro:
         yield "Heading1", "Краткое содержание"
@@ -36,9 +70,7 @@ def _lines(meta, kind):
         if not notes[key]:
             yield "Normal", "AI не выделил сведений для этого раздела."
         for item in notes[key]:
-            ref = item["ref"]
-            seg = meta["segments"][ref-1]
-            cite = clock_text(seg["start"]) if seg.get("start") is not None else f"реплика {ref}"
+            cite = _reference(meta, item)
             suffix = ""
             if key == "actions":
                 owner = "Ответственный — " + item["owner"] if item.get("owner") else "Ответственный не определён"
@@ -54,9 +86,16 @@ def public_document(meta, kind):
     doc = {k: meta[k] for k in ("title", "date", "participants", "duration")}
     if kind == "minutes":
         doc["minutes"] = meta["minutes"]
+        refs = {item["ref"] for key, _ in SECTIONS for item in meta["minutes"].get(key, [])}
+        refs.update(item["ref"] for item in meta["minutes"].get("highlights", []))
+        doc["sources"] = {ref: {k: meta["segments"][ref-1].get(k)
+                                for k in ("at", "start", "end", "speaker", "overlap")} for ref in sorted(refs)}
     else:
         doc["segments"] = meta["segments"]
         doc["diarized"] = meta["diarized"]
+        if meta.get("speaker_turns"):
+            doc["speaker_turns"] = meta["speaker_turns"]
+            doc["speaker_aliases"] = meta.get("speaker_aliases", {})
     return doc
 
 
@@ -68,7 +107,7 @@ def _subtitle(meta, ext):
         return clock_text(value, True).replace(".", "," if ext == "srt" else ".")
     blocks = ["WEBVTT"] if ext == "vtt" else []
     for i, row in enumerate(meta["segments"], 1):
-        content = (row["speaker"] + " — " if row["speaker"] else "") + row["text"]
+        content = _label(row) + row["text"]
         text = escape(" ".join(content.split()))
         blocks.append(f"{i}\n{stamp(row['start'])} --> {stamp(row['end'])}\n{text}")
     return "\n\n".join(blocks) + "\n"

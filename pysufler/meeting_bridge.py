@@ -1,4 +1,5 @@
 """Qt boundary for opt-in recording, the profile library and explicit analysis."""
+from copy import deepcopy
 import os
 from pathlib import Path
 import re
@@ -13,10 +14,13 @@ from PySide6.QtWidgets import QFileDialog
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
 
 from . import meeting_media as media
+from . import diarization
 from .meeting_export import export
+from .meeting_processing import MeetingProcessing, entries, export_dictionary, hints, load_dictionary, suggest
 from .meeting_store import Library, Recorder, lock_record, partition
 from .meeting_stt import transcribe
 from .minutes import analyze, ask
+from .stt_profiles import idp_headers
 from .streaming import CancellationToken, GenerationCancelled
 
 
@@ -81,6 +85,10 @@ def _edit(meta, data):
         speaker, text = update.get("speaker", row["speaker"]), update.get("text", row["text"])
         if not isinstance(text, str) or not text.strip() or not isinstance(speaker, str) or len(speaker) > 120:
             raise RuntimeError("Укажите текст каждой реплики и проверьте подписи спикеров.")
+        if "source_segments" not in meta:
+            meta["source_segments"] = deepcopy(meta["segments"])
+        if speaker.strip() != row["speaker"]:
+            row["speaker_manual"] = True
         row.update(text=text.strip(), speaker=speaker.strip())
     if changes:
         meta["minutes"] = None
@@ -114,9 +122,13 @@ class MeetingBridge(QObject):
         self.token = None
         self.stop_preview()
         self.rows, self.current, self.answer = [], None, None
+        self.suggestions = []
+        self.options = None
         self.message, self.error, self.job, self.query = "", "", "", ""
         try:
             self.lib = Library(self.backend.profiles.path.parent, self.backend.settings)
+            self.options = MeetingProcessing(self.backend.profiles.path.parent, self.lib.key,
+                                             self.backend.settings.get("connection_scope", "personal"))
         except (ValueError, RuntimeError, OSError, TypeError, AttributeError):
             self.lib = None
             self.error = "Не удалось открыть библиотеку выбранного профиля."
@@ -126,10 +138,103 @@ class MeetingBridge(QObject):
         if self.current:
             current = {key: self.current[key] for key in ("id", "title", "date", "participants", "status",
                 "duration", "tracks", "segments", "diarized", "minutes", "warnings")}
-            current.update(selection=self.current.get("selection", "mix"))
+            current.update(selection=self.current.get("selection", "mix"),
+                           hasOriginal="source_segments" in self.current,
+                           speakerCounts=self._speaker_intervals(),
+                           diarization_engine=self.current.get("diarization_engine", ""))
         return dict(items=self.rows, current=current, answer=self.answer, busy=self.job,
                     message=self.message, error=self.error, query=self.query, codecs=self.codecs,
+                    processing=self.options.public() if self.options else None,
+                    suggestions=self.suggestions,
+                    dictionary=self._dictionary(),
                     folder=str(self.lib.root) if self.lib else "")
+
+    def _speaker_intervals(self):
+        labels = {}
+        aliases = self.current.get("speaker_aliases") or {}
+        for row in self.current.get("speaker_turns", ()):
+            name = diarization.display_speaker(row["speaker"], aliases)
+            item = labels.setdefault(name, {"speaker": name, "first": row["start"], "intervals": 0})
+            item["intervals"] += 1
+        return list(labels.values())
+
+    def _stt_record(self):
+        key = self.options.options["stt"] or self.backend.settings.get("active_stt_profile_id")
+        if not key:
+            return None
+        try:
+            record = self.backend.stt_profiles.record(key)
+        except ValueError:
+            return None
+        return record if record["scope"] == self.options.scope else None
+
+    def _dictionary(self):
+        if not self.options:
+            return []
+        record = self._stt_record()
+        try:
+            return self.options.dictionary(record["id"] if record else "")
+        except (ValueError, OSError):
+            return []
+
+    def _prepare_stt(self, settings, engine, with_terms=False):
+        record = self._stt_record()
+        if record:
+            settings = self.backend.stt_profiles.connection_settings(settings, record["id"])
+        else:
+            self.backend._require_stt()
+        if settings.get("stt_api_type") == "idp":
+            idp_headers(settings)
+        if engine:
+            if settings.get("stt_diarize") and engine != "stt":
+                settings["_disable_idp_diarize"] = True
+            settings["stt_diarize"] = engine == "stt"
+        if with_terms:
+            settings["_stt_terms"] = hints(self._dictionary())
+        return settings
+
+    def _llm_config(self, settings):
+        identifier = self.options.options["llm"]
+        if not identifier:
+            return settings
+        record = self.backend.profiles.record(identifier)
+        if record["scope"] != self.options.scope:
+            raise RuntimeError("Выберите LLM из того же контура.")
+        return self.backend.profiles.runtime_settings(settings, identifier)
+
+    def _preferences(self, action, data):
+        if action == "processing":
+            for name, store in (("stt", self.backend.stt_profiles), ("llm", self.backend.profiles)):
+                if data.get(name) and store.record(data[name])["scope"] != self.options.scope:
+                    raise RuntimeError("Выберите профиль из того же контура.")
+            if data.get("tts") and data["tts"] not in self.backend.speech_profiles.profiles:
+                raise RuntimeError("Голосовой профиль недоступен.")
+            self.options.save(data)
+            self.suggestions = []
+        elif action == "chooseModel":
+            key = data.get("field")
+            if key not in ("embedding", "segmentation"):
+                raise ValueError()
+            path, _ = QFileDialog.getOpenFileName(self.backend.parent(), "Файл модели Sherpa", "", "ONNX (*.onnx)")
+            if path:
+                self.options.save({key: path})
+        else:
+            record = self._stt_record()
+            stt = record["id"] if record else ""
+            if action == "dictionarySave":
+                self.options.store_dictionary(stt, data.get("entries"))
+                self.suggestions = []
+            elif action == "dictionaryImport":
+                path, _ = QFileDialog.getOpenFileName(self.backend.parent(), "Импорт словаря", "", "Словари (*.json *.csv)")
+                if path:
+                    self.options.store_dictionary(stt, entries(load_dictionary(Path(path))))
+                    self.suggestions = []
+                    self.message = "Словарь импортирован"
+            else:
+                path, _ = QFileDialog.getSaveFileName(self.backend.parent(), "Экспорт словаря", "Словарь.json", "JSON (*.json);;CSV (*.csv)")
+                if path:
+                    export_dictionary(Path(path), self._dictionary())
+                    self.message = "Словарь экспортирован"
 
     def meters(self):
         capture = self.backend.session.audio
@@ -221,6 +326,9 @@ class MeetingBridge(QObject):
         if "current" in result:
             self.current = result["current"]
             self.answer = None
+            self.suggestions = []
+        if "suggestions" in result:
+            self.suggestions = result["suggestions"]
         if "answer" in result:
             self.answer = result["answer"]
         if "items" in result:
@@ -374,6 +482,9 @@ class MeetingBridge(QObject):
             label = self.message
             self._run("search", "Ищу встречи", lambda token, _: {"items": lib.search(query), "message": label})
             return
+        if action in ("processing", "chooseModel", "dictionarySave", "dictionaryImport", "dictionaryExport"):
+            self._preferences(action, data)
+            return
         if action == "import":
             file, _ = QFileDialog.getOpenFileName(self.backend.parent(), "Импорт встречи", "",
                                                    "Медиа (*.wav *.mp3 *.m4a *.flac *.mp4)")
@@ -397,6 +508,7 @@ class MeetingBridge(QObject):
             if not question or len(question) > 2500:
                 raise RuntimeError("Задайте вопрос длиной до 2500 символов.")
             self.answer = None
+            config = self._llm_config(config)
             def inquire(token, _):
                 meetings = [lib.read(k) for k in dict.fromkeys(keys)]
                 return dict(answer=ask(config, meetings, question, token), message="Ответ получен")
@@ -405,6 +517,7 @@ class MeetingBridge(QObject):
         if action == "clear":
             self.stop_preview()
             self.current = self.answer = None
+            self.suggestions = []
             return
         key = data.get("id")
         # The open item was already validated for this profile. preview() still
@@ -425,6 +538,7 @@ class MeetingBridge(QObject):
         if action == "open":
             self.stop_preview()
             self.current = meta
+            self.suggestions = []
             return
         if not self.current or self.current["id"] != key:
             raise RuntimeError("Снова откройте выбранную встречу.")
@@ -439,37 +553,104 @@ class MeetingBridge(QObject):
                 _edit(meta, data)
                 lib.save(meta)
             self.current, self.answer = meta, None
+            self.suggestions = []
             self.message = "Изменения сохранены"
             self.rows = lib.search(query)
+            return
+        if action == "renameSpeaker":
+            with lock_record(lib.path(key)):
+                diarization.rename_speakers(meta, data.get("source"), data.get("target"))
+                lib.save(meta)
+            self.current = meta
+            self.suggestions = []
+            self.rows = lib.search(query)
+            self.message = "Спикеры обновлены"
+            return
+        if action == "suggest":
+            vocabulary = self._dictionary()
+            def propose(token, _):
+                result = suggest(meta["segments"], vocabulary, token)
+                return {"suggestions": result, "message": "Проверьте варианты словаря" if result else "Совпадений со словарём нет"}
+            self._run("suggest", "Ищу термины", propose)
+            return
+        if action == "acceptTerm":
+            index = data.get("index")
+            item = next((i for i in self.suggestions if i["index"] == index), None)
+            if item is None or meta["segments"][index]["text"] != item["before"]:
+                raise RuntimeError("Текст изменился. Найдите варианты заново.")
+            with lock_record(lib.path(key)):
+                _edit(meta, {"changes": {index: {"text": item["after"]}}})
+                lib.save(meta)
+            self.current = meta
+            self.suggestions = [i for i in self.suggestions if i["index"] != index]
+            self.message = "Правка подтверждена. Исходный текст сохранён"
+            return
+        if action == "speakMinutes":
+            if not meta["minutes"] or data.get("confirmed") is not True:
+                raise RuntimeError("Подтвердите озвучивание готового протокола.")
+            store = self.backend.speech_profiles
+            name = self.options.options["tts"] or store.active
+            if name not in store.profiles:
+                raise RuntimeError("Выбранный голосовой профиль недоступен.")
+            self.backend._speak(meta["minutes"]["summary"], answer=True, profile=store.profiles[name])
+            self.message = "Краткое содержание в очереди озвучивания"
             return
         if action == "export":
             kind = data.get("kind")
             ext = data.get("ext")
             if ext not in ("docx", "md", "json", "txt", "srt", "vtt", "wav", "flac", "mp4"):
                 raise ValueError()
-            label = {"audio": "Аудио", "minutes": "Протокол", "transcript": "Расшифровка"}[kind]
+            label = {"audio": "Аудио", "minutes": "Протокол", "transcript": "Расшифровка",
+                     "original": "Исходная расшифровка"}[kind]
             basename = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "-", meta["title"])[:90]
             dest, _ = QFileDialog.getSaveFileName(self.backend.parent(), "Экспорт встречи",
                                                   f"{basename} — {label}.{ext}", f"{ext.upper()} (*.{ext})")
             if not dest:
                 return
+            if kind == "original":
+                meta = {**meta, "segments": meta.get("initial_segments", meta.get("source_segments", meta["segments"])),
+                        "diarized": False, "speaker_turns": []}
+                kind = "transcript"
             def publish(token, _):
                 _export(lib, meta, kind, ext, track, Path(dest), token)
                 return {"message": "Сохранено в файл " + Path(dest).name}
             self._run("export", "Сохраняю файл", publish)
             return
-        if action not in ("transcribe", "analyze") or data.get("confirmed") is not True:
+        if action not in ("transcribe", "analyze", "diarize") or data.get("confirmed") is not True:
             raise RuntimeError("Подтвердите выбранную операцию.")
+        opts = self.options.runtime() if action == "diarize" else self.options.public()
+        engine = opts["engine"]
         if action == "transcribe":
-            self.backend._require_stt()
+            config = self._prepare_stt(config, engine, with_terms=data.get("withTerms") is True)
+        if action == "diarize" and (engine not in diarization.ADAPTERS or not meta["segments"]):
+            raise RuntimeError("Выберите отдельный движок и получите расшифровку.")
+        if action == "diarize" and track != meta.get("selection", track):
+            raise RuntimeError("Для диаризации выберите дорожку исходной расшифровки.")
+        if action == "analyze":
+            config = self._llm_config(config)
         def process(token, progress):
             with lock_record(lib.path(key)):
                 if action == "transcribe":
                     with media.playable(lib, meta, track, token) as audio:
                         rows = transcribe(config, audio, meta["duration"], token, progress)
+                    original = deepcopy(rows)
+                    if engine in ("off", "sherpa", "endpoint"):
+                        for row in rows:
+                            row["speaker"] = ""
                     diarized = any(row["speaker"] for row in rows)
-                    meta.update(segments=rows, minutes=None, diarized=diarized, selection=track)
+                    if meta["segments"] and ("initial_segments" not in meta):
+                        meta["initial_segments"] = meta.get("source_segments", meta["segments"])
+                    meta.update(segments=rows, minutes=None, diarized=diarized, selection=track,
+                                source_segments=original, speaker_turns=[],
+                                aligned_segments=[{"speaker": row["speaker"]} for row in rows],
+                                speaker_aliases={}, diarization_engine="stt" if diarized else "")
                     label = "Расшифровка готова"
+                elif action == "diarize":
+                    with media.playable(lib, meta, track, token) as audio:
+                        turns = diarization.run(engine, audio, opts, token, progress)
+                    diarization.apply_turns(meta, turns, duration=meta["duration"], engine=engine)
+                    label = ("Спикеры размечены" if any(r["start"] is not None for r in meta["source_segments"])
+                             else "Интервалы спикеров готовы. Для привязки текста нужны временные метки STT.")
                 else:
                     notes = analyze(config, meta["segments"], data.get("detail", "standard"), token, progress)
                     meta.update(minutes=notes)
@@ -477,4 +658,5 @@ class MeetingBridge(QObject):
                 token.check()
                 lib.save(meta)
             return dict(current=meta, items=lib.search(query), message=label)
-        self._run(action, "Распознаю речь" if action == "transcribe" else "Готовлю протокол", process)
+        self._run(action, {"transcribe": "Распознаю речь", "diarize": "Определяю спикеров",
+                           "analyze": "Готовлю протокол"}[action], process)

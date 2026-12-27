@@ -28,7 +28,7 @@ from .provider_errors import ProviderError
 from .model_catalog import CHAT_KINDS, NON_CHAT, catalog, chat_ids, profile_catalog, selected_kind
 from .session import SessionController
 from .streaming import CancellationToken, GenerationCancelled
-from .stt_profiles import SttProfileStore, STT_PROFILE_KEYS, idp_headers
+from .stt_profiles import SttProfileStore, STT_PROFILE_KEYS, idp_headers, validate_idp_url
 from .shared_capture import SharedCapture
 from .meeting_bridge import MeetingBridge
 from .transcription import retry_status, STTBusyError
@@ -210,12 +210,15 @@ class WebBackend(QObject):
             if item.get("scope", "personal") != scope:
                 continue
             safe = copy.deepcopy(item)
+            safe["hasKey"] = bool(safe.pop("credential", ""))
             safe["scope"] = item.get("scope", "personal")
             safe["settings"]["whisper_url"] = public_url(safe["settings"]["whisper_url"])
             profiles.append(safe)
         return {"activeId": self.stt_profiles.active_for_ai(self.profiles.active_id), "profiles": profiles}
 
     def _apply_stt(self, settings):
+        settings.pop("_dedicated_stt_token", None)
+        settings.pop("_dedicated_stt_unavailable", None)
         identifier = self.stt_profiles.active_for_ai(settings.get("active_profile_id"))
         self._stt_bound = bool(identifier and self.stt_profiles.record(identifier).get("scope", "personal") ==
                                settings.get("connection_scope", "personal"))
@@ -254,12 +257,16 @@ class WebBackend(QObject):
             else:
                 identifier = draft.create(data.get("name", "STT"), updates)
                 draft.record(identifier)["scope"] = scope
+            if "key" in data:
+                draft.set_key(identifier, data["key"])
         elif action == "stt:delete":
             draft.delete(identifier)
         elif action == "stt:select":
             draft.bind_ai_profile(self.profiles.active_id, identifier)
         if action in ("stt:select", "stt:save") and draft.record(identifier)["settings"].get("stt_api_type") == "idp":
-            idp_headers({**self.settings, **draft.record(identifier)["settings"]})
+            if scope != "work":
+                raise RuntimeError("IDP доступен для рабочих профилей.")
+            validate_idp_url(draft.record(identifier)["settings"]["whisper_url"])
         draft.persist()
         self.stt_profiles = draft
         self._configure(dict(self.settings))

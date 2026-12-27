@@ -1,12 +1,14 @@
 # -*- mode: python ; coding: utf-8 -*-
 
 from pathlib import Path
+from importlib.util import find_spec
+from PyInstaller.utils.hooks import collect_dynamic_libs
 
 
 a = Analysis(
     ['meeting_helper_web_gui.py'],
     pathex=[],
-    binaries=[],
+    binaries=collect_dynamic_libs('sherpa_onnx') if find_spec('sherpa_onnx') else [],
     datas=[('meeting_helper.ico', '.'), ('frontend/dist', 'frontend/dist'), ('assets/stt-probe.wav', 'assets'), ('dist/build-info.json', '.')],
     hiddenimports=[],
     hookspath=[],

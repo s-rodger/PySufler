@@ -17,6 +17,8 @@ def extract(raw, text, offset, duration):
     """Use service timestamps only. An audio seek hint is not a subtitle."""
     payload = json.loads(raw)
     segments = payload.get("segments")
+    global_words = _words(payload.get("words"), offset, duration)
+    word_index = 0
     rows = []
     for item in segments if isinstance(segments, list) else ():
         if not isinstance(item, dict) or not isinstance(item.get("text"), str) or not item["text"].strip():
@@ -26,14 +28,43 @@ def extract(raw, text, offset, duration):
         speaker = item.get("speaker")
         if type(speaker) is int and speaker >= 0:
             speaker = f"Спикер {speaker}"
-        rows.append({"text": item["text"].strip(),
+        row = {"text": item["text"].strip(),
                      "speaker": speaker.strip() if isinstance(speaker, str) else "",
                      "at": offset + a if timed else offset,
                      "start": offset + a if timed else None,
-                     "end": offset + min(b, duration) if timed else None})
+                     "end": offset + min(b, duration) if timed else None}
+        words = _words(item.get("words"), offset, duration)
+        if timed and not words and global_words:
+            while word_index < len(global_words) and global_words[word_index]["end"] <= row["start"]:
+                word_index += 1
+            i = word_index
+            while i < len(global_words) and global_words[i]["start"] < row["end"]:
+                words.append(global_words[i])
+                i += 1
+            word_index = i
+        if words:
+            row["words"] = words
+        rows.append(row)
     if not rows and text.strip():
-        rows.append({"text": text.strip(), "speaker": "", "at": offset, "start": None, "end": None})
+        if global_words:
+            start, end = global_words[0]["start"], max(word["end"] for word in global_words)
+            rows.append({"text": text.strip(), "speaker": "", "at": start, "start": start,
+                         "end": end, "words": global_words})
+        else:
+            rows.append({"text": text.strip(), "speaker": "", "at": offset, "start": None, "end": None})
     return rows
+
+
+def _words(raw, offset, duration):
+    words = []
+    for word in raw if isinstance(raw, list) else ():
+        if not isinstance(word, dict):
+            continue
+        a, b = word.get("start"), word.get("end")
+        text = word.get("word", word.get("text"))
+        if _time(a) and _time(b) and 0 <= a < b <= duration + 1 and a < duration and isinstance(text, str) and text.strip():
+            words.append({"text": text.strip(), "start": offset + a, "end": offset + min(b, duration)})
+    return sorted(words, key=lambda word: word["start"])
 
 
 def _parts(file, block_seconds=45):

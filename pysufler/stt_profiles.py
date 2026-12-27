@@ -16,6 +16,7 @@ STT_DEFAULTS = {
     "stt_api_type": "whisper", "stt_diarize": False,
     "whisper_url": config.DEFAULT_SETTINGS["whisper_url"],
     "stt_model": "whisper-1", "language": "ru", "stt_vad": None,
+    "stt_hint": "", "stt_word_times": False,
     "chunk_seconds": 8, "live_chunk_seconds": 2,
     "stt_timeout": 120, "stt_connect_timeout": 10,
     "stt_buffer_seconds": 120,
@@ -43,6 +44,10 @@ def normalize_stt_settings(settings):
         raise ValueError("Некорректный язык STT")
     if result["stt_vad"] is not None and type(result["stt_vad"]) is not bool:
         raise ValueError("VAD должен быть true, false или null")
+    if result["stt_hint"] not in ("", "prompt", "hotwords") or type(result["stt_word_times"]) is not bool:
+        raise ValueError("Проверьте параметры словаря и точности времени STT")
+    if result["stt_api_type"] == "idp":
+        result.update(stt_hint="", stt_word_times=False)
     for key, upper in (("chunk_seconds", 120), ("live_chunk_seconds", 30),
                        ("stt_timeout", 3600), ("stt_connect_timeout", 120), ("stt_buffer_seconds", 3600)):
         value = result[key]
@@ -127,6 +132,10 @@ class SttProfileStore:
         if "live_transcription" in settings and "stt_processing_mode" not in settings:
             values.pop("stt_processing_mode", None)
         values = normalize_stt_settings(values)
+        if (item["settings"]["whisper_url"] != values["whisper_url"] or
+                item["settings"]["stt_api_type"] != values["stt_api_type"] or
+                (scope is not None and scope != item["scope"])):
+            item.pop("credential", None)
         item["settings"] = values
         if name is not None:
             item["name"] = name.strip() or "STT"
@@ -170,13 +179,37 @@ class SttProfileStore:
                 raise ValueError("Для активного профиля AI выберите и привяжите профиль STT")
             identifier = bound
         identifier = identifier or self.active_id
+        return self.connection_settings(global_settings, identifier)
+
+    def connection_settings(self, global_settings, identifier):
         item = self.record(identifier)
+        ai_profile_id = global_settings.get("active_profile_id")
         if ai_profile_id and item["scope"] != global_settings.get("connection_scope", "personal"):
             raise ValueError("Области профилей AI и STT должны совпадать")
         result = dict(global_settings)
         result.update(copy.deepcopy(item["settings"]))
         result["active_stt_profile_id"] = identifier
+        result.pop("_dedicated_stt_token", None)
+        result.pop("_dedicated_stt_unavailable", None)
+        if item.get("credential") and item["scope"] == "work" and result["stt_api_type"] == "idp":
+            try:
+                token = config._dpapi_unprotect(item["credential"])
+            except (OSError, ValueError, TypeError):
+                token = ""
+            if token:
+                result["_dedicated_stt_token"] = token
+            else:
+                result["_dedicated_stt_unavailable"] = True
         return result
+
+    def set_key(self, identifier, key):
+        item = self.record(identifier)
+        if item["scope"] != "work" or item["settings"]["stt_api_type"] != "idp":
+            raise ValueError("Ключ доступен для рабочего профиля IDP.")
+        if not isinstance(key, str) or len(key) > 4096 or any(c in key for c in "\r\n"):
+            raise ValueError("Проверьте ключ STT.")
+        validate_idp_url(item["settings"]["whisper_url"])
+        item["credential"] = config._dpapi_protect(key) if key else ""
 
     def persist(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -191,9 +224,23 @@ class SttProfileStore:
             Path(temporary).unlink(missing_ok=True)
 
 
+def validate_idp_url(url):
+    p = urlsplit(url)
+    if (p.scheme != "https" or not p.hostname or p.path not in
+            ("/audio/transcriptions", "/v1/audio/transcriptions") or p.query or p.fragment or p.username is not None):
+        raise RuntimeError("Укажите полный HTTPS-адрес маршрута IDP для STT.")
+
+
 def idp_headers(settings):
     """Reuse the active DPAPI credential only on the exact bound gateway."""
     from .gateway import auth_headers, validate_gateway
+
+    if settings.get("_dedicated_stt_unavailable"):
+        raise RuntimeError("Выделенный ключ STT недоступен. Введите его заново в настройках профиля.")
+    dedicated = settings.get("_dedicated_stt_token")
+    if dedicated and settings.get("connection_scope") == "work" and settings.get("stt_api_type") == "idp":
+        validate_idp_url(settings["whisper_url"])
+        return auth_headers("bearer", dedicated)
 
     if (settings.get("connection_scope") != "work" or not settings.get("_work_gateway")
             or settings.get("stt_api_type") != "idp"):

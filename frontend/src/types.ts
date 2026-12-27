@@ -44,18 +44,28 @@ export interface MeetingEntry {
   id:string; title:string; status:string; date:string; duration:number; tracks:Record<string,string>
   transcribed?:boolean; analyzed?:boolean
 }
-export interface Segment {text:string; speaker:string; start:number|null; end:number|null; at:number}
+export interface Segment {text:string; speaker:string; start:number|null; end:number|null; at:number; overlap?:string[]; speaker_manual?:boolean}
 export interface Evidence {text:string;ref:number;owner?:string;due?:string}
 export interface Minutes {
   summary:string; intro?:string; detail:string; model:string; discarded:number
-  details:Evidence[]; decisions:Evidence[]; actions:Evidence[]; questions:Evidence[]; jira:Evidence[]
+  details:Evidence[]; decisions:Evidence[]; actions:Evidence[]; questions:Evidence[]; jira:Evidence[]; highlights?:Evidence[]
 }
 export interface MeetingFile extends MeetingEntry {
   participants:string[]; segments:Segment[]; minutes?:Minutes|null; warnings:string[]; diarized:boolean; selection:string
+  hasOriginal?:boolean; speakerCounts?:{speaker:string; first:number; intervals:number}[]; diarization_engine?:string
 }
+export interface MeetingProcessing {
+  engine:''|'off'|'stt'|'sherpa'|'endpoint'; speakers:number; threads:number; timeout:number
+  url:string; model:string; segmentation:string; embedding:string
+  stt:string; llm:string; tts:string; hasKey:boolean; runtime:boolean
+}
+export interface DictionaryEntry {term:string; kind:string; variants:string[]}
 export interface Library {
   items:MeetingEntry[]; current:MeetingFile|null; message:string; error:string; busy:string; folder:string
   codecs:{mp4:boolean;flac:boolean}; query:string
+  processing?:MeetingProcessing|null
+  dictionary?:DictionaryEntry[]
+  suggestions?:{index:number; before:string; after:string}[]
   answer?:{text:string;partial:boolean;sources:{id:string;title:string;at:number;ref:string;time:string;text:string}[];titles:{title:string;number:number;date:string}[]}|null
 }
 export interface State {
@@ -84,11 +94,12 @@ export type Page = 'assistant' | 'meetings' | 'profiles' | 'audio' | 'voice' | '
 
 export interface STTSettings {
   stt_api_type?: 'whisper'|'idp'; stt_diarize?:boolean
+  stt_hint?: ''|'prompt'|'hotwords'; stt_word_times?:boolean
   whisper_url: string; stt_model: string; language: string; stt_timeout: number
   stt_connect_timeout?: number; chunk_seconds?: number
   live_chunk_seconds: number; live_transcription: boolean; stt_processing_mode?: 'live' | 'final'; stt_vad: boolean | null; stt_buffer_seconds: number
 }
-export interface STTProfile {id: string; name: string; scope: 'personal' | 'work'; settings: STTSettings}
+export interface STTProfile {id: string; name: string; scope: 'personal' | 'work'; settings: STTSettings; hasKey?:boolean}
 export interface MCPTool {name: string; description: string; inputSchema: Record<string, unknown>; enabled: boolean; readOnly: boolean; autoRead?: boolean}
 export interface MCPConnection {
   id: string; name: string; kind: 'http' | 'stdio' | 'hub'; url: string; command: string; args: string[]

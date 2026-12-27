@@ -28,6 +28,46 @@ function button(name:string) {return screen.getByRole('button',{name})}
 function press(name:string) {fireEvent.click(button(name))}
 
 describe('Локальные совещания',()=>{
+  it('starts separate diarization only after consent and keeps the original track',()=>{
+    const state=fixture(),send=vi.fn().mockResolvedValue(true)
+    state.library={items:[entry()],current:entry(),error:'',message:'',busy:'',query:'',folder:'qa',
+      codecs:{flac:true,mp4:false},processing:{engine:'sherpa',speakers:0,threads:4,timeout:600,url:'',model:'',
+        segmentation:'first.onnx',embedding:'second.onnx',stt:'',llm:'',tts:'',hasKey:false,runtime:true}}
+    render(<Meetings visible state={state} send={send}/>)
+    press('Определить спикеров')
+    expect(send.mock.calls).toEqual([['library:refresh']])
+    fireEvent.click(within(screen.getByRole('dialog')).getByText('Определить спикеров'))
+    expect(send).toHaveBeenLastCalledWith('library:diarize',{id:'a',track:'file',confirmed:true})
+  })
+
+  it('filters by speaker and requires confirmation to merge speakers',async()=>{
+    const current=entry()
+    current.diarized=true
+    current.segments=[{...current.segments[0],speaker:'Спикер 1',text:'Первая реплика.'},
+      {speaker:'Спикер 2',text:'Другая реплика.',at:10,start:10,end:13}]
+    const send=setup(current)
+    press('Фильтр по спикеру')
+    fireEvent.click(screen.getByRole('option',{name:'Спикер 2'}))
+    expect(screen.queryByText('Первая реплика.')).toBeNull()
+    expect(screen.getByText('Другая реплика.')).toBeTruthy()
+    press('Исходный спикер')
+    fireEvent.click(screen.getByRole('option',{name:'Спикер 1'}))
+    press('Объединить со спикером')
+    fireEvent.click(screen.getByRole('option',{name:'Спикер 2'}))
+    press('Объединить')
+    fireEvent.click(within(screen.getByRole('dialog')).getByText('Применить'))
+    await waitFor(()=>expect(send).toHaveBeenLastCalledWith('library:renameSpeaker',{id:'a',source:'Спикер 1',target:'Спикер 2'}))
+  })
+
+  it('confirms one suggested term without issuing another STT request',()=>{
+    const state=fixture(),send=vi.fn().mockResolvedValue(true)
+    state.library={items:[entry()],current:entry(),error:'',message:'',busy:'',query:'',folder:'qa',
+      codecs:{flac:true,mp4:false},suggestions:[{index:0,before:'Пай Суфлёр',after:'PySufler'}]}
+    render(<Meetings visible state={state} send={send}/>)
+    press('Принять в реплике 1')
+    expect(send.mock.calls).toEqual([['library:refresh'],['library:acceptTerm',{id:'a',index:0}]])
+  })
+
   it('only refreshes the library on entry and records exactly the selected sources',()=>{
     const send=setup()
     expect(send.mock.calls).toEqual([['library:refresh']])

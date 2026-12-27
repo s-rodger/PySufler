@@ -50,12 +50,20 @@ class TranscriptionService:
             headers = idp_headers(settings)
             if settings.get("stt_diarize"):
                 data["diarize"] = "true"
+            elif settings.get("_disable_idp_diarize"):
+                data["diarize"] = "false"
         if settings.get("_meeting_segments") or idp:
             data["response_format"] = "verbose_json"
         if not idp and settings.get("language") not in (None, "", "auto"):
             data["language"] = settings["language"]
         if not idp and settings.get("stt_vad") is not None:
             data["vad_filter"] = "true" if settings["stt_vad"] else "false"
+        if not idp and settings.get("_meeting_segments"):
+            if settings.get("stt_word_times"):
+                data["timestamp_granularities[]"] = ["segment", "word"]
+            hint, terms = settings.get("stt_hint"), settings.get("_stt_terms")
+            if hint in ("prompt", "hotwords") and terms:
+                data[hint] = terms
         try:
             for attempt in range(self.MAX_BUSY_RETRIES + 1):
                 if attempt and hasattr(files["file"][1], "seek"):
