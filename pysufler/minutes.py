@@ -2,6 +2,7 @@
 import json
 import re
 from .providers import ProviderRegistry
+from .diarization import _word_parts
 from .meeting_store import clock_text
 from .meeting_facts import category, dated, has_reference, sentences, task_fields as _literal_task_fields
 
@@ -50,6 +51,9 @@ def _generate(settings, messages, token, registry):
 def _sections(segments, limit=5200):
     batch, size, number = [], 0, 0
     for i, row in enumerate(segments, 1):
+        bounds = row.get("start"), row.get("end")
+        words = _word_parts(row, *bounds) if all(type(t) in (int, float) for t in bounds) else []
+        cursor, word_index = 0, 0
         # Split for extraction only. Keep the editor row and original STT time.
         for sentence in sentences(row["text"]):
             for start in range(0, len(sentence), limit):
@@ -58,6 +62,13 @@ def _sections(segments, limit=5200):
                     continue
                 number += 1
                 data = {"ref": number, "line": i, "speaker": row.get("speaker", ""), "text": part}
+                if words:
+                    position = row["text"].find(part, cursor)
+                    if position >= 0:
+                        cursor = position + len(part)
+                        while word_index+1 < len(words) and words[word_index+1][0] <= position:
+                            word_index += 1
+                        data["at"] = words[word_index][1]["start"]
                 if batch and size + len(part) + 60 > limit:
                     yield batch
                     batch, size = [], 0
@@ -117,7 +128,21 @@ def _notes(raw, batch):
         raise RuntimeError("Модель не вернула структурированный протокол. Повторите с другой моделью.") from exc
     refs = {row["ref"]: row["text"] for row in batch}
     lines = {row["ref"]: row.get("line", row["ref"]) for row in batch}
+    times = {row["ref"]: row["at"] for row in batch if "at" in row}
     clean = {"discarded": 0}
+    def evidence(ref):
+        item = {"ref": lines[ref], "text": refs[ref]}
+        if ref in times:
+            item["at"] = times[ref]
+        return item
+
+    def question_ref(ref):
+        source = refs[ref]
+        previous = refs.get(ref-1, "")
+        if (QUESTION_CONTINUATION.fullmatch(source) and not QUESTION_CONTINUATION.fullmatch(previous)
+                and category(previous) == "questions"):
+            return ref-1
+        return ref
     # A model's free-form paraphrase may turn completed work into a new assignment.
     # Lift the requested sentences from the actual transcript, including the summary.
     for section in ("summary", "details", "decisions", "actions", "questions"):
@@ -128,15 +153,15 @@ def _notes(raw, batch):
             try:
                 ref, _, obj = _resolve(obj, refs, section)
                 source = refs[ref]
-                if section == "questions" and QUESTION_CONTINUATION.fullmatch(source) and refs.get(ref-1, "").endswith("?"):
-                    ref -= 1
+                if section == "questions":
+                    ref = question_ref(ref)
                     source = refs[ref]
                 if section in ("decisions", "actions", "questions") and category(source) != section:
                     raise ValueError()
                 if _norm(source) in seen:
                     continue
                 seen.add(_norm(source))
-                row = {"ref": lines[ref], "text": source}
+                row = evidence(ref)
                 if section == "actions":
                     _literal_task_fields(row)
                     for key in ("owner", "due"):
@@ -145,12 +170,29 @@ def _notes(raw, batch):
                 items.append(row)
             except (TypeError, KeyError, ValueError, OverflowError):
                 clean["discarded"] += 1
+    # Preserve a literal confirmation that a question is open even when the
+    # model overlooks it. An unrelated question may already have been answered.
+    open_items = clean["questions"]
+    open_texts = {_norm(row["text"]) for row in open_items}
+    continuations = set()
+    for ref, text in refs.items():
+        if not QUESTION_CONTINUATION.fullmatch(text):
+            continue
+        source_ref = question_ref(ref)
+        key = _norm(refs[source_ref])
+        if key not in open_texts:
+            open_items.append(evidence(source_ref))
+            open_texts.add(key)
+        if ref != source_ref:
+            continuations.add(_norm(text))
+    clean["details"] = [row for row in clean["details"] if _norm(row["text"]) not in continuations]
     # An omitted reference is useful as context, never proof of a decision.
     # Without usable detail references fall back to the original discussion.
     chosen = {_norm(row["text"]) for row in clean["details"]}
     for ref, text in refs.items():
-        if not chosen or (_norm(text) not in chosen and ("?" in text or JIRA.search(text) or has_reference(text))):
-            clean["details"].append({"ref": lines[ref], "text": text})
+        if _norm(text) not in continuations and (
+                not chosen or (_norm(text) not in chosen and ("?" in text or JIRA.search(text) or has_reference(text)))):
+            clean["details"].append(evidence(ref))
     clean["details"].sort(key=lambda row: row["ref"])
     return clean
 
@@ -164,7 +206,8 @@ def analyze(settings, rows, detail, token, progress, registry=None):
         token.check()
         progress(f"Готовлю протокол · {i+1} из {len(sections)}")
         messages = [{"role": "system", "content": RULES + "\n" + EXTRACT + DETAIL[detail]},
-                    {"role": "user", "content": json.dumps([{k: v for k, v in row.items() if k != "line"} for row in batch], ensure_ascii=False)}]
+                    {"role": "user", "content": json.dumps([{k: v for k, v in row.items()
+                                                            if k not in ("line", "at")} for row in batch], ensure_ascii=False)}]
         raw = _generate(settings, messages, token, registry)
         results.append(_notes(raw, batch))
     token.check()

@@ -25,7 +25,7 @@ def _label(segment):
 def _reference(meta, item):
     ref = item["ref"]
     seg = meta["segments"][ref-1]
-    at = seg.get("start")
+    at = item.get("at", seg.get("start"))
     cite = f"реплика {ref}"
     if at is not None:
         cite += " · " + clock_text(at)

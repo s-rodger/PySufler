@@ -28,6 +28,25 @@ function button(name:string) {return screen.getByRole('button',{name})}
 function press(name:string) {fireEvent.click(button(name))}
 
 describe('Локальные совещания',()=>{
+  it('confirms the saved routes before starting the unified workflow',()=>{
+    const state=fixture(),send=vi.fn().mockResolvedValue(true)
+    state.sttProfiles={activeId:'speech',profiles:[{id:'speech',name:'Учебный STT',scope:'personal',settings:{
+      whisper_url:'http://127.0.0.1:8001/v1/audio/transcriptions',stt_api_type:'whisper',stt_model:'whisper-1',
+      language:'ru',stt_vad:null,stt_timeout:120,stt_connect_timeout:10,stt_diarize:false,
+      live_transcription:false,live_chunk_seconds:2,stt_buffer_seconds:120}}]}
+    state.library={items:[entry()],current:entry(),error:'',message:'',busy:'',query:'',folder:'qa',
+      codecs:{flac:true,mp4:false},processing:{engine:'sherpa',speakers:0,threads:4,timeout:600,url:'',model:'',
+        segmentation:'first.onnx',embedding:'second.onnx',stt:'',llm:'',tts:'',hasKey:false,runtime:true}}
+    render(<Meetings visible state={state} send={send}/>)
+    press('Обработать совещание')
+    const dialog=within(screen.getByRole('dialog'))
+    expect(dialog.getByText(/Учебный STT.*Test profile/s)).toBeTruthy()
+    expect(send.mock.calls).toEqual([['library:refresh']])
+    fireEvent.click(dialog.getByRole('button',{name:'Обработать совещание'}))
+    expect(send).toHaveBeenLastCalledWith('library:processMeeting',{
+      id:'a',track:'file',detail:'standard',withTerms:false,stage:undefined,confirmed:true})
+  })
+
   it('starts separate diarization only after consent and keeps the original track',()=>{
     const state=fixture(),send=vi.fn().mockResolvedValue(true)
     state.library={items:[entry()],current:entry(),error:'',message:'',busy:'',query:'',folder:'qa',

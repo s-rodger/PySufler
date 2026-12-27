@@ -15,6 +15,7 @@ from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
 
 from . import meeting_media as media
 from . import diarization
+from . import meeting_workflow as workflow
 from .meeting_export import export
 from .meeting_processing import MeetingProcessing, entries, export_dictionary, hints, load_dictionary, suggest
 from .meeting_store import Library, Recorder, lock_record, partition
@@ -92,19 +93,38 @@ def _edit(meta, data):
         row.update(text=text.strip(), speaker=speaker.strip())
     if changes:
         meta["minutes"] = None
+        if meta.get("workflow"):
+            meta["workflow"]["steps"]["analyze"] = {"status": "pending"}
     meta.update(title=name, participants=list(dict.fromkeys(x.strip() for x in participants if x.strip())))
     return meta
+
+
+def _transcription_changes(meta, track, rows, engine):
+    original = deepcopy(rows)
+    if engine in ("off", "sherpa", "endpoint"):
+        for row in rows:
+            row["speaker"] = ""
+    marked = any(row["speaker"] for row in rows)
+    result = dict(segments=rows, minutes=None, diarized=marked, selection=track,
+                  source_segments=original, speaker_turns=[], workflow_turns=[],
+                  aligned_segments=[{"speaker": row["speaker"]} for row in rows],
+                  speaker_aliases={}, diarization_engine="stt" if marked else "")
+    if meta["segments"] and "initial_segments" not in meta:
+        result["initial_segments"] = meta.get("source_segments", meta["segments"])
+    return result
 
 
 class MeetingBridge(QObject):
     finished = Signal(int, object)
     progress = Signal(int, str)
+    checkpoint = Signal(int, object)
 
     def __init__(self, backend):
         super().__init__(backend)
         self.backend = backend
         self.finished.connect(self._receive)
         self.progress.connect(self._progress)
+        self.checkpoint.connect(self._checkpoint)
         self.writer = None
         self.player = self.output = None
         self._played = ""
@@ -123,6 +143,7 @@ class MeetingBridge(QObject):
         self.stop_preview()
         self.rows, self.current, self.answer = [], None, None
         self.suggestions = []
+        self.workflow_state = None
         self.options = None
         self.message, self.error, self.job, self.query = "", "", "", ""
         try:
@@ -136,11 +157,16 @@ class MeetingBridge(QObject):
     def state(self):
         current = None
         if self.current:
+            saved_workflow = self.current.get("workflow")
+            view_workflow = self.workflow_state
+            if not view_workflow and saved_workflow:
+                view_workflow = {key: saved_workflow[key] for key in ("steps", "track", "detail")}
             current = {key: self.current[key] for key in ("id", "title", "date", "participants", "status",
                 "duration", "tracks", "segments", "diarized", "minutes", "warnings")}
             current.update(selection=self.current.get("selection", "mix"),
                            hasOriginal="source_segments" in self.current,
                            speakerCounts=self._speaker_intervals(),
+                           workflow=view_workflow,
                            diarization_engine=self.current.get("diarization_engine", ""))
         return dict(items=self.rows, current=current, answer=self.answer, busy=self.job,
                     message=self.message, error=self.error, query=self.query, codecs=self.codecs,
@@ -291,6 +317,11 @@ class MeetingBridge(QObject):
             self.message = text
             self.emit_activity()
 
+    def _checkpoint(self, ticket, state):
+        if self._ticket == ticket and self.token:
+            self.workflow_state = state
+            self._emit()
+
     def _recording_title(self):
         state = ("recording" if self.writer.started is not None else "paused") if self.writer else ""
         self.backend.window_action.emit("archive", state)
@@ -312,8 +343,12 @@ class MeetingBridge(QObject):
                     pass
         def run():
             try:
-                result = work(token, lambda text: send("progress", text))
-                token.check()
+                progress = lambda text: send("progress", text)
+                if kind == "workflow":
+                    result = work(token, progress, lambda state: send("checkpoint", state))
+                else:
+                    result = work(token, progress)
+                    token.check()
             except GenerationCancelled:
                 result = {"message": "Действие отменено"}
             except Exception as exc:
@@ -326,6 +361,7 @@ class MeetingBridge(QObject):
             return
         kind = self.job
         self.job, self.token = "", None
+        self.workflow_state = None
         self.message, self.error = result.get("message", ""), result.get("error", "")
         if "current" in result:
             self.current = result["current"]
@@ -418,6 +454,79 @@ class MeetingBridge(QObject):
         self.stop_preview()
         if self.writer:
             self._finish(closing=True)
+
+    def _workflow(self, action, data, lib, meta, config, track):
+        if data.get("confirmed") is not True:
+            raise RuntimeError("Подтвердите выбранные сервисы обработки.")
+        stored = meta.get("workflow")
+        resume, retry = action == "continueProcessing", data.get("stage", "") if action == "retryProcessing" else ""
+        if action != "processMeeting" and not stored:
+            raise RuntimeError("Сначала запустите обработку совещания.")
+        if action == "retryProcessing" and retry not in workflow.STAGES:
+            raise ValueError()
+        if resume or retry:
+            track, detail, with_terms = stored["track"], stored["detail"], stored["withTerms"]
+        else:
+            detail, with_terms = data.get("detail", "standard"), data.get("withTerms") is True
+        if detail not in ("brief", "standard", "detailed"):
+            raise ValueError()
+        processor = self.options
+        available = processor.public()
+        engine = available["engine"]
+        stt = self._prepare_stt(config, engine, with_terms=with_terms)
+        llm = self._llm_config(config)
+        binding = workflow.signature(track, detail, with_terms, stt, llm, available)
+        if (resume or retry) and stored["binding"] != binding:
+            raise RuntimeError("Профили обработки изменились. Подтвердите новый запуск.")
+        plan = stored if (resume or retry) else workflow.plan(track, detail, with_terms, binding)
+        vocabulary = self._dictionary()
+        query = self.query
+
+        def process(token, progress, checkpoint):
+            def announce(stage, run):
+                def operation():
+                    progress(workflow.LABELS[stage])
+                    return run()
+                return operation
+
+            def recognize():
+                with media.playable(lib, meta, track, token) as audio:
+                    rows = transcribe(stt, audio, meta["duration"], token, progress)
+                return _transcription_changes(meta, track, rows, engine), [], False
+
+            def speakers():
+                if engine not in diarization.ADAPTERS:
+                    return {}, [], not meta["diarized"]
+                settings = processor.runtime() if engine == "endpoint" else available
+                with media.playable(lib, meta, track, token) as audio:
+                    turns = diarization.run(engine, audio, settings, token, progress)
+                return {"workflow_turns": turns}, [], False
+
+            def align():
+                turns = meta.get("workflow_turns")
+                if engine not in diarization.ADAPTERS or not turns:
+                    return {}, [], True
+                updated = deepcopy(meta)
+                diarization.apply_turns(updated, turns, duration=meta["duration"], engine=engine)
+                return {k: v for k, v in updated.items() if k != "workflow"}, [], False
+
+            def dictionary():
+                proposals = suggest(meta["segments"], vocabulary, token)
+                return {}, proposals, not proposals
+
+            def minutes():
+                notes = analyze(llm, meta["segments"], detail, token, progress)
+                return {"minutes": notes}, [], False
+
+            handlers = (recognize, speakers, align, dictionary, minutes)
+            operations = {key: announce(key, run) for key, run in zip(workflow.STAGES, handlers)}
+            with lock_record(lib.path(meta["id"])):
+                result = workflow.run(meta, plan, operations, token=token, save=lib.save,
+                                      publish=lambda steps: checkpoint({"steps": steps, "track": track, "detail": detail}),
+                                      error_text=_safe_error, retry=retry, resume=resume)
+            return {**result, "current": meta, "items": lib.search(query)}
+
+        self._run("workflow", "Готовлю обработку встречи", process)
 
     def dispatch(self, action, data):
         if not self.lib or self.lib.key != partition(self.backend.settings):
@@ -552,6 +661,9 @@ class MeetingBridge(QObject):
         if action == "play":
             self.preview(lib, meta, track, float(data.get("at", 0)))
             return
+        if action in ("processMeeting", "continueProcessing", "retryProcessing"):
+            self._workflow(action, data, lib, meta, config, track)
+            return
         if action == "edit":
             with lock_record(lib.path(key)):
                 _edit(meta, data)
@@ -564,6 +676,8 @@ class MeetingBridge(QObject):
         if action == "renameSpeaker":
             with lock_record(lib.path(key)):
                 diarization.rename_speakers(meta, data.get("source"), data.get("target"))
+                if meta.get("workflow"):
+                    meta["workflow"]["steps"]["analyze"] = {"status": "pending"}
                 lib.save(meta)
             self.current = meta
             self.suggestions = []
@@ -637,17 +751,7 @@ class MeetingBridge(QObject):
                 if action == "transcribe":
                     with media.playable(lib, meta, track, token) as audio:
                         rows = transcribe(config, audio, meta["duration"], token, progress)
-                    original = deepcopy(rows)
-                    if engine in ("off", "sherpa", "endpoint"):
-                        for row in rows:
-                            row["speaker"] = ""
-                    diarized = any(row["speaker"] for row in rows)
-                    if meta["segments"] and ("initial_segments" not in meta):
-                        meta["initial_segments"] = meta.get("source_segments", meta["segments"])
-                    meta.update(segments=rows, minutes=None, diarized=diarized, selection=track,
-                                source_segments=original, speaker_turns=[],
-                                aligned_segments=[{"speaker": row["speaker"]} for row in rows],
-                                speaker_aliases={}, diarization_engine="stt" if diarized else "")
+                    meta.update(_transcription_changes(meta, track, rows, engine))
                     label = "Расшифровка готова"
                 elif action == "diarize":
                     with media.playable(lib, meta, track, token) as audio:
@@ -660,6 +764,7 @@ class MeetingBridge(QObject):
                     meta.update(minutes=notes)
                     label = "Протокол готов"
                 token.check()
+                meta.pop("workflow", None)
                 lib.save(meta)
             return dict(current=meta, items=lib.search(query), message=label)
         self._run(action, {"transcribe": "Распознаю речь", "diarize": "Определяю спикеров",

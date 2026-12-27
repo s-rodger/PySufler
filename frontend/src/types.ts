@@ -44,8 +44,13 @@ export interface MeetingEntry {
   id:string; title:string; status:string; date:string; duration:number; tracks:Record<string,string>
   transcribed?:boolean; analyzed?:boolean
 }
-export interface Segment {text:string; speaker:string; start:number|null; end:number|null; at:number; overlap?:string[]; speaker_manual?:boolean}
-export interface Evidence {text:string;ref:number;owner?:string;due?:string}
+export interface Segment {text:string; speaker:string; start:number|null; end:number|null; at:number; overlap?:string[]; speaker_manual?:boolean; speaker_change?:boolean}
+export interface Evidence {text:string;ref:number;owner?:string;due?:string;at?:number}
+export type MeetingStage = 'transcribe'|'diarize'|'align'|'dictionary'|'analyze'
+export interface MeetingWorkflow {
+  track:string; detail:string
+  steps:Record<MeetingStage,{status:'pending'|'running'|'done'|'skipped'|'error'|'cancelled'|'review';seconds?:number}>
+}
 export interface Minutes {
   summary:string; intro?:string; detail:string; model:string; discarded:number
   details:Evidence[]; decisions:Evidence[]; actions:Evidence[]; questions:Evidence[]; jira:Evidence[]; highlights?:Evidence[]
@@ -53,6 +58,7 @@ export interface Minutes {
 export interface MeetingFile extends MeetingEntry {
   participants:string[]; segments:Segment[]; minutes?:Minutes|null; warnings:string[]; diarized:boolean; selection:string
   hasOriginal?:boolean; speakerCounts?:{speaker:string; first:number; intervals:number}[]; diarization_engine?:string
+  workflow?:MeetingWorkflow|null
 }
 export interface MeetingProcessing {
   engine:''|'off'|'stt'|'sherpa'|'endpoint'; speakers:number; threads:number; timeout:number

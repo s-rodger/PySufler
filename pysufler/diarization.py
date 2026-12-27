@@ -3,6 +3,7 @@
 import asyncio
 from collections import defaultdict
 from copy import deepcopy
+from itertools import groupby
 import importlib.util
 import json
 import math
@@ -66,7 +67,7 @@ def _active(turns, a, b):
         scores.append((total, k))
     scores.sort(reverse=True)
     label = ""
-    if scores and scores[0][0] >= min(.08, (b-a)*.4):
+    if scores and scores[0][0] >= (b-a)*.42:
         if len(scores) == 1 or scores[0][0] - scores[1][0] >= min(.12, (b-a)*.16):
             label = scores[0][1]
     relevant = sorted(k for length, k in scores if length >= min(.08, (b-a)*.35))
@@ -83,20 +84,30 @@ def _active(turns, a, b):
     return label, sorted(overlap)
 
 
-def align(rows, turns, duration):
+def _word_parts(row, a, b):
+    """Split only when every source character is covered by matched words."""
+    cursor, parts = 0, []
+    for word in row.get("words", ()):
+        text = word["text"].strip()
+        start = row["text"].find(text, cursor)
+        if (not text or start < 0 or row["text"][cursor:start].strip()
+                or not a <= word["start"] < word["end"] <= b
+                or (parts and word["start"] < parts[-1][1]["start"])):
+            return []
+        cursor = start + len(text)
+        parts.append((start, word))
+    return parts if not row["text"][cursor:].strip() else []
+
+
+def align(rows, turns, duration, *, split=False):
     """Keep row order and literal text. Never invent word boundaries."""
     result = deepcopy(rows)
-    start_index = 0
-    for row in result:
+    output = []
+    for index, row in enumerate(result):
         time = _bounds(row, duration)
         if time:
             a, b = time
-            while start_index < len(turns) and turns[start_index]["end"] <= a:
-                start_index += 1
-            end_index = start_index
-            while end_index < len(turns) and turns[end_index]["start"] < b:
-                end_index += 1
-            candidates = turns[start_index:end_index]
+            candidates = [t for t in turns if t["end"] > a and t["start"] < b]
             speaker, overlap = _active(candidates, a, b)
             row["overlap"] = overlap
             row["speaker"] = speaker
@@ -104,10 +115,36 @@ def align(rows, turns, duration):
                 span = _bounds(word, duration)
                 if span:
                     word["speaker"], word["overlap"] = _active(candidates, *span)
+                    if split and word["overlap"]:
+                        word["speaker"] = ""
+            if split:
+                row["source_index"] = index
+                parts = _word_parts(row, a, b)
+                groups = [list(group) for _, group in groupby(parts, key=lambda x: (
+                    x[1].get("speaker", ""), tuple(x[1].get("overlap", ()))))]
+                if len({g[0][1].get("speaker") for g in groups if g[0][1].get("speaker")}) > 1:
+                    for j, group in enumerate(groups):
+                        words = [word for _, word in group]
+                        end = groups[j+1][0][0] if j+1 < len(groups) else len(row["text"])
+                        start = words[0]["start"]
+                        output.append({**row, "text": row["text"][group[0][0]:end].strip(),
+                                       "start": start, "at": start, "end": max(w["end"] for w in words),
+                                       "speaker": words[0].get("speaker", ""), "words": words,
+                                       "overlap": words[0].get("overlap", [])})
+                    continue
+                # A mixed segment without reliable word anchors has no single owner.
+                labels = {t["speaker"] for t in candidates
+                          if min(b, t["end"]) - max(a, t["start"]) >= min(.3, (b-a)*.2)}
+                if len(labels) > 1 and not overlap:
+                    row["speaker"] = ""
+                    row["speaker_change"] = True
         else:
             row["speaker"] = ""
             row["overlap"] = []
-    return result
+            if split:
+                row["source_index"] = index
+        output.append(row)
+    return output
 
 
 def same_shape(original, edited):
@@ -117,24 +154,66 @@ def same_shape(original, edited):
     )
 
 
+def _carried_labels(meta, turns):
+    previous = meta.get("speaker_turns", ())
+    aliases = meta.get("speaker_aliases") or {}
+    if not aliases or not previous:
+        return {}
+    totals, votes = defaultdict(float), defaultdict(lambda: defaultdict(float))
+    for row in turns:
+        start, end = row["start"], row["end"]
+        span = end - start
+        totals[row["speaker"]] += span
+        label, overlap = _active(previous, start, end)
+        target = display_speaker(label, aliases)
+        if label and target != label and not overlap:
+            votes[row["speaker"]][target] += span
+    names = {}
+    for identifier, matching in votes.items():
+        target = max(matching, key=matching.get)
+        if target != identifier and matching[target] >= totals[identifier] * .75:
+            names[identifier] = target
+    return names
+
+
 def apply_turns(meta, raw, *, duration, engine):
     original = meta.get("source_segments", meta["segments"])
-    if not same_shape(original, meta["segments"]):
+    edited = meta["segments"]
+    previous = meta.get("aligned_segments") or original
+    keyed = len(previous) == len(edited) and all(type(r.get("source_index")) is int for r in previous)
+    if not (same_shape(previous, edited) if keyed else same_shape(original, edited)):
         raise RuntimeError("Исходные интервалы изменились. Сначала сохраните новую расшифровку.")
     turns = intervals(raw, duration)
-    rows = align(original, turns, duration)
-    speakers = [{"speaker": row["speaker"]} for row in rows]
-    previous = meta.get("aligned_segments") or original
-    for old, edited, new in zip(previous, meta["segments"], rows):
-        # Manual decisions and text corrections survive a rerun. A user label
-        # can intentionally be empty, so absence and empty value differ.
-        new["text"] = edited["text"]
-        if edited.get("speaker_manual") or edited["speaker"] != old["speaker"]:
-            new["speaker"] = edited["speaker"]
-            new["speaker_manual"] = True
-    meta.update(source_segments=original, aligned_segments=speakers, segments=rows,
+    labels = _carried_labels(meta, turns)
+    saved = defaultdict(list)
+    for i, (old, row) in enumerate(zip(previous, edited)):
+        source = old["source_index"] if keyed else i
+        baseline = old.get("text", original[source]["text"])
+        manual = bool(row.get("speaker_manual")) or row["speaker"] != old["speaker"]
+        saved[source].append((row, manual, row["text"] != baseline, baseline))
+    resolved = defaultdict(list)
+    for row in align(original, turns, duration, split=True):
+        resolved[row["source_index"]].append(row)
+    output, reference = [], []
+    for i in range(len(original)):
+        edits = saved[i]
+        changed = any(manual or text for _, manual, text, _ in edits)
+        rows = (align([row for row, _, _, _ in edits], turns, duration) if changed else resolved[i])
+        for j, row in enumerate(rows):
+            row["source_index"] = i
+            for part in (row, *row.get("words", ())):
+                part["speaker"] = labels.get(part.get("speaker", ""), part.get("speaker", ""))
+                overlap = sorted({labels.get(name, name) for name in part.get("overlap", ())})
+                part["overlap"] = overlap if len(overlap) > 1 else []
+            reference.append({k: row[k] for k in ("at", "start", "end", "speaker", "text", "source_index")})
+            if changed:
+                reference[-1]["text"] = edits[j][3]
+            if changed and edits[j][1]:
+                row.update(speaker=edits[j][0]["speaker"], speaker_manual=True)
+            output.append(row)
+    meta.update(source_segments=original, aligned_segments=reference, segments=output,
                 speaker_turns=turns, diarized=bool(turns), diarization_engine=engine,
-                speaker_aliases={}, minutes=None)
+                speaker_aliases=labels, minutes=None)
 
 
 def display_speaker(name, aliases):

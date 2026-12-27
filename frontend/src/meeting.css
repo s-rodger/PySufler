@@ -153,3 +153,27 @@
 .voice-samples { list-style: none; padding: 0; }
 .voice-samples li { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding: .3rem 0; }
 .compact .speech-controls .button { min-height: 28px; padding: 3px 8px; }
+.meeting-workflow {
+  display: grid;
+  gap: .75rem;
+}
+.workflow-steps {
+  display: grid;
+  gap: .35rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.workflow-steps li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .45rem;
+  min-width: 0;
+}
+.workflow-steps li > span {
+  flex: 1 1 9rem;
+}
+.workflow-steps li > small {
+  overflow-wrap: anywhere;
+}

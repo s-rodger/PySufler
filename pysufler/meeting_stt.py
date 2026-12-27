@@ -1,6 +1,7 @@
 """File-based transcription using the explicitly bound STT profile."""
 import json
 import math
+import re
 import wave
 
 import numpy as np
@@ -13,9 +14,16 @@ def _time(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
+def _metrics(payload, *names):
+    return {key: payload[key] for key in names if _time(payload.get(key))}
+
+
 def extract(raw, text, offset, duration):
     """Use service timestamps only. An audio seek hint is not a subtitle."""
     payload = json.loads(raw)
+    language = payload.get("language")
+    response_metadata = {"language": language} if isinstance(language, str) and len(language) <= 32 else {}
+    response_metadata.update(_metrics(payload, "language_probability"))
     segments = payload.get("segments")
     global_words = _words(payload.get("words"), offset, duration)
     word_index = 0
@@ -33,6 +41,7 @@ def extract(raw, text, offset, duration):
                      "at": offset + a if timed else offset,
                      "start": offset + a if timed else None,
                      "end": offset + min(b, duration) if timed else None}
+        row.update(_metrics(item, "avg_logprob", "no_speech_prob", "compression_ratio"))
         words = _words(item.get("words"), offset, duration)
         if timed and not words and global_words:
             while word_index < len(global_words) and global_words[word_index]["end"] <= row["start"]:
@@ -52,6 +61,8 @@ def extract(raw, text, offset, duration):
                          "end": end, "words": global_words})
         else:
             rows.append({"text": text.strip(), "speaker": "", "at": offset, "start": None, "end": None})
+    for row in rows:
+        row.update(response_metadata)
     return rows
 
 
@@ -63,8 +74,46 @@ def _words(raw, offset, duration):
         a, b = word.get("start"), word.get("end")
         text = word.get("word", word.get("text"))
         if _time(a) and _time(b) and 0 <= a < b <= duration + 1 and a < duration and isinstance(text, str) and text.strip():
-            words.append({"text": text.strip(), "start": offset + a, "end": offset + min(b, duration)})
+            words.append({"text": text.strip(), "start": offset + a, "end": offset + min(b, duration),
+                          **_metrics(word, "probability")})
     return sorted(words, key=lambda word: word["start"])
+
+
+def _same_word(a, b):
+    normalize = lambda w: re.sub(r"\W+", "", w["text"].casefold())
+    return (normalize(a) == normalize(b) and bool(normalize(a))
+            and abs(a["start"]-b["start"]) <= .25
+            and min(a["end"], b["end"]) > max(a["start"], b["start"]))
+
+
+def _drop_shared_prefix(previous, block, boundary):
+    """Keep distinct repetitions. Trim only words confirmed on both sides."""
+    known = [word for row in previous[-12:] for word in row.get("words", ())
+             if word["end"] > boundary - 1]
+    output = []
+    for row in block:
+        count, cursor = 0, 0
+        words = row.get("words", ())
+        for word in words:
+            if word["start"] >= boundary or not any(_same_word(word, other) for other in known):
+                break
+            match = row["text"].find(word["text"], cursor)
+            if match < 0 or row["text"][cursor:match].strip():
+                break
+            count += 1
+            cursor = match + len(word["text"])
+        if not count:
+            output.append(row)
+            continue
+        remaining = row["text"][cursor:].strip()
+        if count == len(words):
+            if remaining:
+                output.append(row)
+            continue
+        row = {**row, "text": remaining, "words": words[count:],
+               "start": words[count]["start"], "at": words[count]["start"]}
+        output.append(row)
+    return output
 
 
 def _parts(file, block_seconds=45):
@@ -100,13 +149,25 @@ def transcribe(settings, audio, duration, token, progress, service=None):
         raw, text = service.transcribe_file(cfg, audio, token=token, on_retry=retry)
         rows = extract(raw, text, 0, duration)
     else:
+        tail = None
         for offset, frames in _parts(audio):
             token.check()
             progress(f"Распознаю речь · {int(100 * offset / max(duration, .01))}%")
             if not frames.any():
+                tail = None
                 continue
-            raw, text = service.transcribe_with_raw(cfg, frames, RATE, token=token, on_retry=retry)
-            block = extract(raw, text, offset, len(frames) / RATE)
+            samples = np.concatenate((tail, frames)) if tail is not None else frames
+            origin = offset - (len(samples) - len(frames)) / RATE
+            raw, text = service.transcribe_with_raw(cfg, samples, RATE, token=token, on_retry=retry)
+            block = extract(raw, text, origin, len(samples) / RATE)
+            if tail is not None:
+                if block and not all(row.get("words") for row in block):
+                    raw, text = service.transcribe_with_raw(cfg, frames, RATE, token=token, on_retry=retry)
+                    block = extract(raw, text, offset, len(frames) / RATE)
+                else:
+                    block = _drop_shared_prefix(rows, block, offset)
+            tail = frames[-RATE//2:] if (cfg.get("stt_word_times") and block
+                                        and all(row.get("words") for row in block)) else None
             if duration > 45:
                 for row in block:
                     if row["speaker"]:
