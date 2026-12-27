@@ -184,7 +184,7 @@ class Library:
                 continue
             try:
                 meta = self.read(folder.name)
-                if meta["status"] == "failed":
+                if meta["status"] in ("failed", "deleted"):
                     continue
                 title = meta["title"]
                 if words:
@@ -200,6 +200,15 @@ class Library:
             except (OSError, RuntimeError, TypeError, ValueError, KeyError, AttributeError):
                 continue
         return sorted(rows, key=lambda x: x["date"], reverse=True)
+
+    def discard(self, key):
+        """Remove from the active library without deleting source audio."""
+        with lock_record(self.path(key)):
+            meta = self.read(key)
+            if meta["status"] not in ("ready", "recovered"):
+                raise RuntimeError("Удалить можно только завершённую запись.")
+            meta["status"] = "deleted"
+            self.save(meta)
 
     def recover(self, key):
         with lock_record(self.path(key)):

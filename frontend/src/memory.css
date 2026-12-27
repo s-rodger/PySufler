@@ -1,0 +1,12 @@
+.memory-page,.memory-group,.memory-editor { display:grid; gap:.75rem; min-width:0; }
+.memory-filters { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr)); gap:.65rem; }
+.memory-card { min-width:0; padding:.8rem; border:1px solid var(--line); background:var(--panel); border-radius:12px; overflow-wrap:anywhere; }
+.memory-card header,.memory-sources { display:flex; flex-wrap:wrap; align-items:center; gap:.45rem; }
+.memory-card header { justify-content:space-between; }
+.memory-card p { margin:.45rem 0; white-space:pre-wrap; }
+.memory-sources button { max-width:100%; min-width:0; height:auto; text-align:left; white-space:normal; }
+.memory-sources span { min-width:0; overflow-wrap:anywhere; }
+.memory-page .archive-tabs,.memory-page .rec-buttons { flex-wrap:wrap; }
+.memory-page .rec-buttons { display:flex; align-items:center; flex-direction:row; }
+.memory-filters>.rec-buttons:last-child { grid-column:1/-1; }
+.memory-page textarea { width:100%; min-height:4rem; }

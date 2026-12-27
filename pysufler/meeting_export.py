@@ -7,7 +7,7 @@ from xml.sax.saxutils import escape
 from zipfile import ZipFile, ZIP_DEFLATED
 
 from .meeting_store import clock_text
-from .meeting_facts import dated, has_reference
+from .meeting_facts import JIRA as JIRA_REFERENCE, dated, has_reference
 
 SECTIONS = (("details", "Ход обсуждения"), ("decisions", "Принятые решения"),
             ("actions", "Поручения"), ("questions", "Открытые вопросы"), ("jira", "Задачи Jira"))
@@ -65,9 +65,9 @@ def _lines(meta, kind):
     for key, title in SECTIONS:
         items = notes[key]
         if short and key == "details":
-            printed = {item["text"] for item in notes.get("highlights", [])} if intro else set()
+            printed = {item["text"] for item in notes.get("highlights", []) if item["text"] in intro}
             items = [item for item in items if item["text"] not in printed
-                     and (has_reference(item["text"]) or dated(item["text"]))]
+                     and (has_reference(item["text"]) or dated(item["text"]) or JIRA_REFERENCE.search(item["text"]))]
             title = "Даты и обозначения"
         if not items and (short or key == "details"):
             continue

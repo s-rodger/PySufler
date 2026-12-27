@@ -68,12 +68,26 @@ export interface MeetingProcessing {
   modelStatus?:Partial<Record<'embedding'|'segmentation','unset'|'invalid'|'missing'|'selected'>>
 }
 export interface DictionaryEntry {term:string; kind:string; variants:string[]}
+export interface MemoryFact {
+  id:string; meeting:string; kind:string; title:string; day:string; text:string; owner:string; due:string
+  due_date:string; task:string; project:string; status:string; confirmed:number; active:number; revision:number
+  refs:{ref:number;at:number|null;quote:string}[]; superseded_by?:string|null; proposed?:string
+}
+export interface MemoryView {
+  items:MemoryFact[]; more:boolean; owner:string; fts:boolean; meetings:{id:string;title:string}[]
+  overview?:Record<string,MemoryFact[]>
+  answer?:{text:string;items:MemoryFact[]}
+  detail?:{id:string;history:{revision:number;changed:string;snapshot:MemoryFact}[];
+    related:MemoryFact[];linked:MemoryFact[];statusProposals:MemoryFact[]}
+}
 export interface Library {
   items:MeetingEntry[]; current:MeetingFile|null; message:string; error:string; busy:string; folder:string
   codecs:{mp4:boolean;flac:boolean}; query:string
   processing?:MeetingProcessing|null
   dictionary?:DictionaryEntry[]
   suggestions?:{index:number; before:string; after:string}[]
+  memory?:MemoryView|null
+  memorySeek?:{index:number;at:number|null;nonce:number}|null
   answer?:{text:string;partial:boolean;sources:{id:string;title:string;at:number;ref:string;time:string;text:string}[];titles:{title:string;number:number;date:string}[]}|null
 }
 export interface State {
@@ -98,7 +112,7 @@ export interface State {
   ui: { theme: 'dark' | 'light' | 'system'; collapsed: boolean; mode: 'full' | 'compact'; topmost: boolean; split: number;questionFont?:number;answerFont?:number;compactQuestionCollapsed?:boolean;quickAnswers?:boolean }
 }
 export type Send = (action: string, payload?: object) => Promise<boolean>
-export type Page = 'assistant' | 'meetings' | 'profiles' | 'audio' | 'voice' | 'mcp' | 'history' | 'settings' | 'diagnostics'
+export type Page = 'assistant' | 'meetings' | 'profiles' | 'audio' | 'voice' | 'mcp' | 'history' | 'settings' | 'diagnostics' | 'memory'
 
 export interface STTSettings {
   stt_api_type?: 'whisper'|'idp'; stt_diarize?:boolean

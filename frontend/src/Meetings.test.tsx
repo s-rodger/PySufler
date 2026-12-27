@@ -4,6 +4,7 @@ import type {State, MeetingFile, Recording} from './types'
 import {Meetings, RecordingBar} from './Meetings'
 import {Combo} from './components'
 import {STTProfiles} from './STTProfiles'
+import {MeetingMemory} from './MeetingMemory'
 
 const fixture = ():State => ({
   question:'',transcript:'',answer:'',questionEdited:false,status:'Готов',error:null,
@@ -26,6 +27,22 @@ function setup(current:MeetingFile|null=null) {
 }
 function button(name:string) {return screen.getByRole('button',{name})}
 function press(name:string) {fireEvent.click(button(name))}
+
+it('передаёт вопрос к памяти только после подтверждения выбранного профиля',()=>{
+  const state=fixture(), send=vi.fn().mockResolvedValue(true)
+  state.library={items:[],current:null,error:'',message:'',busy:'',query:'',folder:'qa',codecs:{flac:true,mp4:false}}
+  render(<MeetingMemory state={state} send={send} visit={vi.fn()}/>)
+  press('Поиск')
+  fireEvent.change(screen.getByLabelText('Вопрос к подтверждённой памяти'),{target:{value:'Что решили по DEMO-12?'}})
+  press('Поиск с AI')
+  expect(send.mock.calls.some(([name])=>name==='library:memoryAsk')).toBe(false)
+  const dialog=within(screen.getByRole('dialog'))
+  expect(dialog.getByText(/Test profile · any-model/)).toBeTruthy()
+  fireEvent.click(dialog.getByRole('button',{name:'Подтвердить'}))
+  expect(send).toHaveBeenLastCalledWith('library:memoryAsk',expect.objectContaining({
+    confirmed:true,question:'Что решили по DEMO-12?',
+  }))
+})
 
 describe('Локальные совещания',()=>{
   it('confirms the saved routes before starting the unified workflow',()=>{

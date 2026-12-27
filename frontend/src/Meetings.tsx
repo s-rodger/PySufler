@@ -92,7 +92,7 @@ export function Meetings({state,send,visible}:{visible:boolean}&Props){
   useEffect(()=>{
     if(visible && lib && !initialized.current && !lib.busy && !recording){
       initialized.current=true
-      void send('library:refresh')
+      if(!lib.memorySeek)void send('library:refresh')
     }
   },[visible,lib,send,recording])
   useEffect(()=>{
@@ -105,6 +105,13 @@ export function Meetings({state,send,visible}:{visible:boolean}&Props){
   },[lib?.folder])
   useEffect(()=>{if(!visible&&state.capture?.playing)void send('library:stopPreview')},[visible,state.capture?.playing,send])
   useEffect(()=>{if(lib?.current)setTab('library')},[lib?.current?.id])
+  const memorySeek=lib?.memorySeek
+  useEffect(()=>{
+    if(memorySeek){
+      setPendingSeek({index:memorySeek.index,at:memorySeek.at??0})
+      setTab('library')
+    }
+  },[memorySeek?.nonce])
   if(!lib)return null
   const current=lib.current, busy=!!lib.busy
   const cancelled=!busy&&lib.message==='Действие отменено'
@@ -243,6 +250,12 @@ function MeetingDetail({visible,item,lib,state,send,confirm,back,setDirty,initia
     if(item.minutes&&initialSeek===null)setPage('minutes')
     else if(!count)setPage('transcript')
   },[item.minutes?.summary])
+  useEffect(()=>{
+    if(initialSeek){
+      setPage('transcript');setFind('');setSpeakerFilter('')
+      setChunk(Math.floor(initialSeek.index/40));setHighlight(initialSeek.index);setPosition(initialSeek.at)
+    }
+  },[initialSeek])
   const action=(what:string,data={})=>send('library:'+what,{id:item.id,...data})
   const changeTab=(next:DetailTab)=>{
     if(next==='export'){
@@ -348,6 +361,10 @@ function MeetingDetail({visible,item,lib,state,send,confirm,back,setDirty,initia
       <IconButton label="К списку встреч" disabled={busy} onClick={back}><ArrowLeft size={18}/></IconButton>
       <div><h2>{item.title}</h2><p>{date(item.date)} · {time(item.duration)}{item.participants.length?' · Участники: '+item.participants.join(', '):''}</p></div>
       {!edit&&<Button disabled={busy} variant="ghost" onClick={()=>{setPage('transcript');setEdit(true)}}><Pencil size={15}/>Изменить</Button>}
+      {!edit&&<IconButton label="Удалить встречу из библиотеки" disabled={busy} onClick={()=>confirm({
+        title:'Удалить встречу из библиотеки?',body:'Связанные сведения исчезнут из памяти. Исходные файлы сохранятся на диске.',
+        action:'Удалить',destructive:true,run:()=>void action('delete',{confirmed:true}),
+      })}><X size={15}/></IconButton>}
     </div>
     {!!item.warnings.length&&<p>{item.warnings.join(' ')}</p>}
     {edit&&<div className="detail-edit">

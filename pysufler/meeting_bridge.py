@@ -16,9 +16,11 @@ from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
 from . import meeting_media as media
 from . import diarization
 from . import meeting_workflow as workflow
-from .meeting_export import export
+from . import meeting_memory as memory
+from .meeting_export import export, _word
 from .meeting_processing import MeetingProcessing, entries, export_dictionary, hints, load_dictionary, suggest
-from .meeting_store import Library, Recorder, lock_record, partition
+from .meeting_store import Library, Recorder, clock_text, lock_record, partition
+from .providers import uses_hub
 from .meeting_stt import transcribe
 from .minutes import analyze, ask
 from .stt_profiles import idp_headers
@@ -157,6 +159,8 @@ class MeetingBridge(QObject):
         self.stop_preview()
         self.rows, self.current, self.answer = [], None, None
         self.suggestions = []
+        self.memory_view = None
+        self.memory_seek = None
         self.workflow_state = None
         self.options = None
         self.message, self.error, self.job, self.query = "", "", "", ""
@@ -191,6 +195,7 @@ class MeetingBridge(QObject):
                     message=self.message, error=self.error, query=self.query, codecs=self.codecs,
                     processing=self.options.public() if self.options else None,
                     suggestions=self.suggestions,
+                    memory=self.memory_view, memorySeek=self.memory_seek,
                     dictionary=self._dictionary(),
                     folder=str(self.lib.root) if self.lib else "")
 
@@ -388,6 +393,8 @@ class MeetingBridge(QObject):
             self.suggestions = []
         if "suggestions" in result:
             self.suggestions = result["suggestions"]
+        if "memory" in result:
+            self.memory_view = result["memory"]
         if "answer" in result:
             self.answer = result["answer"]
         if "items" in result:
@@ -552,6 +559,111 @@ class MeetingBridge(QObject):
 
         self._run("workflow", "Готовлю обработку встречи", process)
 
+    def _memory(self, action, data, lib, config):
+        store = memory.MeetingMemory(lib)
+        filters = data.get("filters", {})
+        if not isinstance(filters, dict):
+            raise ValueError()
+        if action == "memorySource":
+            meta, ref = store.source(data.get("id"), data.get("ref"))
+            self.stop_preview()
+            self.current = meta
+            self.suggestions = []
+            self.memory_seek = {"index": ref["ref"]-1, "at": ref["at"], "nonce": round(time.monotonic()*1000)}
+            at = ref["at"]
+            if at is not None:
+                try:
+                    track = meta.get("selection", "mix")
+                    self.preview(lib, meta, track if track == "mix" or track in meta["tracks"] else "mix", at)
+                except (RuntimeError, ValueError, OSError):
+                    self.message = "Реплика открыта. Аудиодорожка недоступна."
+            return
+        path = None
+        if action in ("memoryBackup", "memoryRestore", "memoryExport"):
+            if action == "memoryRestore":
+                name, _ = QFileDialog.getOpenFileName(self.backend.parent(), "Восстановить память", "", "SQLite (*.sqlite3)")
+            else:
+                ext = data.get("format") if action == "memoryExport" else "sqlite3"
+                if ext not in ("sqlite3", "docx", "md", "txt"):
+                    raise ValueError()
+                name, _ = QFileDialog.getSaveFileName(self.backend.parent(), "Сохранить память",
+                                                       "PySufler-memory." + ext, f"Файл (*.{ext})")
+            if not name:
+                return
+            path = Path(name)
+            rollback = (action == "memoryRestore" and path.resolve().parent == lib.root.resolve()
+                        and re.fullmatch(r"memory-before-restore-\d+\.sqlite3", path.name))
+            if not rollback and path.resolve().is_relative_to(lib.root.parent.resolve()):
+                raise RuntimeError("Выберите файл вне рабочего каталога библиотеки.")
+        if action == "memoryAsk":
+            config = self._llm_config(config)
+            if (self.options.scope == "work" and (not config.get("_work_gateway") or uses_hub(config))):
+                raise RuntimeError("Для AI-поиска в рабочей памяти выберите разрешённый прямой рабочий шлюз.")
+            if data.get("confirmed") is not True:
+                raise RuntimeError("Подтвердите отправку найденных сведений.")
+        systems = [row["term"] for row in self._dictionary() if row["kind"] == "system"]
+
+        def operate(token, progress):
+            store.refresh(token, systems)
+            extra, message = {}, ""
+            if action == "memoryUpdate":
+                store.update(data.get("id"), data)
+            elif action == "memoryOwner":
+                store.set_owner(data.get("owner"))
+            elif action == "memoryRelated":
+                extra["detail"] = {"id": data.get("id"), **store.related(data.get("id"))}
+            elif action == "memorySupersede":
+                if data.get("confirmed") is not True:
+                    raise RuntimeError("Подтвердите связь решений.")
+                store.supersede(data.get("earlier"), data.get("later"))
+            elif action == "memoryAsk":
+                progress("Проверяю релевантные подтверждённые записи")
+                question = memory._text(data.get("question", ""), 1000)
+                if not question:
+                    raise ValueError()
+                candidates = store.candidates(filters, question)
+                extra["answer"] = memory.answer(config, question, candidates, token)
+            elif action in ("memoryOverview", "memoryExport"):
+                overview = memory.prepare(store, {**filters, "offset": 0})
+                extra["overview"] = overview
+                if action == "memoryExport":
+                    lines = [("Title", "Подготовка к совещанию")]
+                    for key, title in (("open", "Незавершённые поручения"), ("deadlines", "Ближайшие сроки"),
+                                       ("questions", "Открытые вопросы"), ("decisions", "Последние решения"),
+                                       ("changes", "Изменения договорённостей")):
+                        lines.append(("Heading1", title))
+                        for item in overview[key]:
+                            origin = ", ".join(f"реплика {r['ref']}" + (f" · {clock_text(r['at'])}" if r["at"] is not None else "")
+                                               for r in item["refs"])
+                            fact = " · ".join(part for part in (item["text"], item["owner"], item["due"]) if part)
+                            lines.append(("Normal", f"{fact} ({item['title']} · {item['day'][:10]} · {origin})"))
+                    ext = data["format"]
+                    if path.suffix.casefold() != "." + ext or path.exists():
+                        raise RuntimeError("Укажите новое имя файла с выбранным расширением.")
+                    if ext == "docx":
+                        _word(lines, path)
+                    else:
+                        with path.open("x", encoding="utf-8", newline="\n") as out:
+                            for style, text in lines:
+                                prefix = {"Title": "# ", "Heading1": "## "}.get(style, "") if ext == "md" else ""
+                                out.write(prefix + text + "\n\n")
+                    message = "Сводка сохранена"
+            elif action == "memoryBackup":
+                store.backup(path)
+                message = "Копия индекса сохранена"
+            elif action == "memoryRestore":
+                if data.get("confirmed") is not True:
+                    raise RuntimeError("Подтвердите восстановление памяти.")
+                backup = store.path.with_name("memory-before-restore-" + str(time.time_ns()) + ".sqlite3")
+                store.backup(backup)
+                store.restore(path)
+                store.refresh(token, systems)
+                message = "Память восстановлена. Перед заменой сохранена отдельная копия."
+            elif action != "memorySearch":
+                raise ValueError()
+            return {"memory": {**store.search(filters), **extra}, "message": message}
+        self._run("memory", "Обновляю память встреч", operate)
+
     def dispatch(self, action, data):
         if not self.lib or self.lib.key != partition(self.backend.settings):
             raise RuntimeError("Библиотека текущего профиля недоступна.")
@@ -583,6 +695,9 @@ class MeetingBridge(QObject):
                 raise RuntimeError("Сначала завершите запись встречи.")
             if action in ("pause", "resume"):
                 self._recording_title()
+            return
+        if action.startswith("memory"):
+            self._memory(action, data, lib, config)
             return
         fmt = data.get("format", "wav")
         if fmt not in ("wav", "flac") or (fmt == "flac" and not self.codecs["flac"]):
@@ -675,6 +790,7 @@ class MeetingBridge(QObject):
         if action == "open":
             self.stop_preview()
             self.current = meta
+            self.memory_seek = None
             self.suggestions = []
             saved_workflow = meta.get("workflow") or {}
             if saved_workflow.get("steps", {}).get("dictionary", {}).get("status") == "review":
@@ -686,6 +802,16 @@ class MeetingBridge(QObject):
                             "message": "Проверьте словарные правки и продолжите обработку."}
 
                 self._run("suggest", "Восстанавливаю словарные правки", restore_review)
+            return
+        if action == "delete":
+            if data.get("confirmed") is not True:
+                raise RuntimeError("Подтвердите удаление встречи из библиотеки.")
+            def discard(token, _):
+                token.check()
+                lib.discard(key)
+                memory.MeetingMemory(lib).refresh(token)
+                return {"current": None, "items": lib.search(query), "memory": None, "message": "Встреча удалена из библиотеки"}
+            self._run("delete", "Удаляю встречу из библиотеки", discard)
             return
         if not self.current or self.current["id"] != key:
             raise RuntimeError("Снова откройте выбранную встречу.")
