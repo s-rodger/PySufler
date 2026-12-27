@@ -1,54 +1,75 @@
 """Grounded assistant responses with separate general knowledge."""
+import re
+
 from .meeting_memory import answer
 from .memory_embeddings import VectorCache, allow_route, hybrid_rank
 from .memory_query import issue_id
 from .minutes import _generate
+from .oral import sentences
 
 
 def retrieve(store, question, filters, dictionary, llm, scope, token, *, semantic=True):
     lexical = store.candidates(filters, question, dictionary)
     if not semantic or issue_id(question.upper()):
-        return lexical, False
+        return lexical, False, False
     try:
         settings = store.embeddings(private=True)
         if not settings["enabled"]:
-            return lexical, False
+            return lexical, False, False
         allow_route(settings, scope, llm)
-        pool = store.search({**filters, "query":"", "offset":0}, limit=1500, confirmed=True)["items"]
-        rows = hybrid_rank(settings, question, lexical, pool, token, 8, VectorCache(store.library)) if pool else lexical
-        return rows, False
+        pool = store.embedding_records(filters)
+        cache = VectorCache(store.library)
+        rows = hybrid_rank(settings, question, lexical, pool, token, 8, cache) if pool else lexical
+        return rows, False, cache.status(settings,pool)["indexed"] < len(pool)
     except (RuntimeError, ValueError, OSError, TypeError, KeyError):
-        return lexical, True
+        return lexical, True, False
 
 
-def respond(store, settings, scope, mode, question, dictionary, token, progress, *, llm_allowed=True):
+def respond(store, settings, scope, mode, question, dictionary, token, progress, *, llm_allowed=True, details=False):
     progress("Ищу сведения в памяти")
-    sources, degraded = retrieve(store, question, {}, dictionary, settings, scope, token, semantic=llm_allowed)
+    sources, degraded, incomplete = retrieve(store, question, {}, dictionary, settings, scope, token, semantic=llm_allowed)
     token.check()
     if sources:
         progress(f"Найдено источников: {len(sources)}")
     if llm_allowed and (sources or mode == "mixed"):
         progress("Формирую ответ")
     selection = answer(settings, question, sources, token) if sources and llm_allowed else {}
-    rows = (selection.get("items") or sources)[:3]
+    verified = selection.get("items") if selection.get("status") == "selected" else []
+    literal = issue_id(question.upper())
+    if not verified and literal:
+        verified = [row for row in sources if row["task"] == literal[0]]
+    if not llm_allowed:
+        verified = sources
+    rows = ((verified or []) if mode == "mixed" else (verified or sources))[:8 if details else 2]
     parts = []
     if rows:
-        parts.append("**По памяти совещаний**\n\n" + "\n".join(
-            "- " + row["text"] + (" · " + row["due"] if row["due"] and row["due"] not in row["text"] else "")
-            for row in rows))
-    else:
-        parts.append("В выбранной библиотеке нет подтверждённых сведений по этому вопросу.")
-    if mode == "mixed" and llm_allowed:
+        label = "По памяти совещаний" if verified else "Найденные записи для проверки"
+        def display(row):
+            fact = row["text"] if details else sentences(row["text"])[0]
+            return "- " + fact + (" · " + row["due"] if row["due"] and row["due"] not in fact else "")
+        parts.append(f"**{label}**\n\n" + "\n".join(map(display,rows)))
+    if not rows and mode == "mixed" and llm_allowed:
         token.check()
         try:
+            length = "До шести предложений." if details else "От одного до трёх коротких предложений."
             general = _generate(settings, [
-                {"role":"system","content":"Дай короткий общий ответ, максимум три предложения. "
-                 "Тебе недоступны записи совещаний. Не выдумывай факты о встречах, участниках или договорённостях. "
-                 "Если вопрос требует знаний о конкретной встрече, скажи об этом."},
-                {"role":"user","content":question}], token, None, token_budget=768)
+                {"role":"system","content":"Ответь общими знаниями. " + length +
+                 " Не выдумывай сведения о встречах, участниках или договорённостях. "
+                 "Если вопрос требует сведений конкретной встречи, верни единственное слово НЕТ_СВЕДЕНИЙ."},
+                {"role":"user","content":question}], token, None, token_budget=1024 if details else 768).strip()
         except RuntimeError:
-            general = "Общий ответ модели недоступен."
-        parts.append("**Общие знания модели**\n\n" + general)
+            general = ""
+        if (general and "НЕТ_СВЕДЕНИЙ" not in general.upper()
+                and not re.search(r"\b(?:нет доступа|не имею доступа|мне недоступн\w*|не могу знать)\b", general, re.I)):
+            parts.append("**Общие знания модели**\n\n" + general)
+    if not parts:
+        if incomplete:
+            parts.append("Подтверждённых совпадений пока нет. Семантический индекс ещё не завершён, доступен полнотекстовый поиск.")
+        elif degraded:
+            parts.append("Поиск по тексту не нашёл подтверждённых совпадений. Embeddings сейчас недоступны.")
+        else:
+            parts.append("В выбранной библиотеке нет подтверждённых сведений по этому вопросу.")
     token.check()
     return {"text":"\n\n".join(parts), "sources":rows,
-            "status":"ready" if rows else "unavailable", "degraded":degraded}
+            "status":"ready" if rows or parts[0].startswith("**") else "unavailable", "degraded":degraded,
+            "details":details}

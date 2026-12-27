@@ -78,6 +78,7 @@ export interface MemoryView {
   overview?:Record<string,MemoryFact[]>
   counts?:Record<string,number>
   embeddings?:{url:string;model:string;api:string;enabled:boolean;hasKey:boolean}
+  embeddingIndex?:{indexed:number;total:number}|null
   report?:{groups:Record<string,MemoryFact[]>;period:[string,string]}
   answer?:{text:string;items:MemoryFact[];local?:MemoryFact[];status?:string;candidates?:number;
     retrievalMs?:number;contextBytes?:number;firstMs?:number|null;elapsedMs?:number}
@@ -98,7 +99,8 @@ export interface State {
   library?:Library
   answerSource?:'llm'|'memory'|'mixed'
   memoryAuto?:boolean
-  memoryAnswer?:{status:string;sources:MemoryFact[];degraded?:boolean}|null
+  memoryAnswer?:{status:string;sources:MemoryFact[];degraded?:boolean;details?:boolean}|null
+  firstRun?:boolean
   voiceQuestion?:boolean
   capture?:Recording
   gatewaySetup?: {id:string;revision:string}
@@ -117,7 +119,7 @@ export interface State {
   audio: { recording: boolean; seconds: number; micOpen: boolean; sysOpen: boolean; micLevel: number; sysLevel: number }
   devices: { inputs: {id: number; name: string}[]; loopbacks: {id: number; name: string}[] }
   history: Entry[]
-  ui: { theme: 'dark' | 'light' | 'system'; collapsed: boolean; mode: 'full' | 'compact'; topmost: boolean; split: number;questionFont?:number;answerFont?:number;compactQuestionCollapsed?:boolean;quickAnswers?:boolean }
+  ui: { theme: 'dark' | 'light' | 'system'; collapsed: boolean; mode: 'full' | 'compact'; topmost: boolean; split: number;questionFont?:number;answerFont?:number;compactQuestionCollapsed?:boolean;quickAnswers?:boolean;onboardingDone?:boolean }
 }
 export type Send = (action: string, payload?: object) => Promise<boolean>
 export type Page = 'assistant' | 'meetings' | 'profiles' | 'audio' | 'voice' | 'mcp' | 'history' | 'settings' | 'diagnostics' | 'memory'

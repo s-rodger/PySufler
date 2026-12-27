@@ -222,7 +222,7 @@ class MeetingMemoryTests(unittest.TestCase):
         self.memory.update(row["id"],{"confirmed":True,"revision":1})
         self.assertEqual(len(prepare(self.memory,{"since":"2026-03-20"})["open"]),1)
 
-    def test_mixed_response_keeps_general_text_separate_from_citations(self):
+    def test_mixed_prefers_grounded_answer_and_suppresses_general_generation(self):
         m=fixture(self.lib,1,"Решили сохранить стенд DEMO-3.")
         self.memory.refresh(self.token)
         row,=self.memory.search({"kind":"decision"})["items"]
@@ -231,5 +231,41 @@ class MeetingMemoryTests(unittest.TestCase):
                 "pysufler.memory_assistant._generate",return_value="Тестовый стенд используют для проверок.") as general:
             result=respond(self.memory,{},"personal","mixed","Что решили по DEMO-3?",[],self.token,lambda _:None)
         self.assertEqual(result["sources"][0]["meeting"],m["id"])
+        self.assertIn("По памяти совещаний",result["text"])
+        self.assertNotIn("Общие знания модели",result["text"])
+        general.assert_not_called()
+
+    def test_mixed_without_evidence_uses_only_useful_general_answer(self):
+        with patch("pysufler.memory_assistant._generate",return_value="Тестовый стенд используют для проверок."):
+            result = respond(self.memory,{},"personal","mixed","Зачем тестируют?",[],self.token,lambda _:None)
         self.assertIn("Общие знания модели",result["text"])
-        self.assertNotIn("Решили сохранить стенд",str(general.call_args))
+        self.assertFalse(result["sources"])
+        with patch("pysufler.memory_assistant._generate",return_value="У меня нет доступа к записи встречи."):
+            empty = respond(self.memory,{},"personal","mixed","Что решили?",[],self.token,lambda _:None)
+        self.assertNotIn("Общие знания модели",empty["text"])
+        self.assertEqual(empty["status"],"unavailable")
+
+    def test_embedding_index_resumes_without_reindexing_saved_batches(self):
+        from pysufler.memory_embeddings import index
+        from pysufler.streaming import GenerationCancelled
+        cache=VectorCache(self.lib)
+        self.lib.root.mkdir(parents=True,exist_ok=True)
+        route={"url":"http://127.0.0.1/api/embed","model":"test"}
+        pool=[{"id":str(i),"text":str(i),"revision":1} for i in range(18)]
+        token=self.token
+        signals=[]
+        def fake(_route,texts,_token):
+            import numpy as np
+            return np.tile([1.0,0.0],(len(texts),1))
+        def stop_if_second(progress):
+            signals.append(progress)
+            if len(signals)==2:
+                token.cancel()
+                token.check()
+        with patch("pysufler.memory_embeddings._vectors",side_effect=fake) as run:
+            with self.assertRaises(GenerationCancelled):
+                index(route,pool,token,cache,stop_if_second)
+            self.assertEqual(cache.status(route,pool),{"indexed":16,"total":18})
+            run.reset_mock()
+            self.assertEqual(index(route,pool,CancellationToken(),cache,lambda _:None),{"indexed":18,"total":18})
+            self.assertEqual([len(x.args[1]) for x in run.call_args_list],[1,2])

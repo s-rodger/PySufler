@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sqlite3
 import tempfile
 import threading
 import time
@@ -19,8 +20,9 @@ from . import meeting_workflow as workflow
 from . import meeting_memory as memory
 from .meeting_export import export
 from .memory_reports import export_report, report_period
-from .memory_embeddings import VectorCache, allow_route, embedding_settings, hybrid_rank, probe as embedding_probe
+from .memory_embeddings import VectorCache, allow_route, embedding_settings, hybrid_rank, index as embedding_index, probe as embedding_probe
 from .memory_assistant import respond as memory_respond
+from .optional_models import download_segmentation
 from .memory_query import issue_id
 from .meeting_processing import MeetingProcessing, entries, export_dictionary, hints, load_dictionary, suggest
 from .meeting_store import Library, Recorder, clock_text, lock_record, partition
@@ -399,8 +401,19 @@ class MeetingBridge(QObject):
             self.suggestions = []
         if "suggestions" in result:
             self.suggestions = result["suggestions"]
+        if "component" in result:
+            try:
+                self.options.save({"segmentation":result["component"]})
+            except (OSError,ValueError,RuntimeError) as exc:
+                self.error = _safe_error(exc)
         if "memory" in result:
             self.memory_view = result["memory"]
+        if kind == "memoryIndex" and "memory" not in result and self.memory_view is not None:
+            try:
+                store = memory.MeetingMemory(self.lib)
+                self.memory_view["embeddingIndex"] = VectorCache(self.lib).status(store.embeddings(),store.embedding_records())
+            except (RuntimeError, ValueError, OSError, sqlite3.Error):
+                pass
         if "answer" in result:
             self.answer = result["answer"]
         if "items" in result:
@@ -412,7 +425,7 @@ class MeetingBridge(QObject):
         else:
             self._emit()
 
-    def assistant_memory(self, mode, question, *, local_only=False):
+    def assistant_memory(self, mode, question, *, local_only=False, details=False):
         if not self.lib or self.lib.key != partition(self.backend.settings):
             raise RuntimeError("Выберите библиотеку профиля.")
         store, settings = memory.MeetingMemory(self.lib), self._llm_config(dict(self.backend.settings))
@@ -425,7 +438,7 @@ class MeetingBridge(QObject):
         def work(token, progress):
             store.refresh(token, [row["term"] for row in vocabulary if row["kind"] == "system"])
             return {"assistant": memory_respond(store, settings, scope, mode, question, vocabulary, token, progress,
-                                                 llm_allowed=authorized)}
+                                                 llm_allowed=authorized, details=details)}
         self._run("assistantMemory", "Ищу сведения в памяти", work)
 
     def stop_preview(self):
@@ -666,6 +679,13 @@ class MeetingBridge(QObject):
                     raise RuntimeError("Сначала сохраните модель embeddings.")
                 allow_route(settings, self.options.scope, self._llm_config(config))
                 message = f"Embeddings доступны · размерность {embedding_probe(settings, token)}"
+            elif action == "memoryEmbeddingIndex":
+                settings = store.embeddings(private=True)
+                if data.get("confirmed") is not True or not settings["enabled"]:
+                    raise RuntimeError("Включите embeddings и подтвердите индексацию библиотеки.")
+                allow_route(settings, self.options.scope, self._llm_config(config))
+                summary = embedding_index(settings,store.embedding_records(),token,VectorCache(lib),progress)
+                message = f"Embeddings · {summary['indexed']} из {summary['total']}"
             elif action == "memoryRelated":
                 extra["detail"] = {"id": data.get("id"), **store.related(data.get("id"))}
             elif action == "memorySupersede":
@@ -697,7 +717,7 @@ class MeetingBridge(QObject):
                         pool_filters["task"] = issue[0]
                     elif filters["task"].casefold() != issue[0].casefold():
                         pool_filters["task"] = "нет совпадения"
-                pool = store.search(pool_filters, limit=1500, confirmed=True, vocabulary=vocabulary)["items"]
+                pool = store.embedding_records(pool_filters)
                 try:
                     started = time.perf_counter()
                     found = hybrid_rank(settings, query, lexical, pool, token, cache=VectorCache(lib)) if pool else lexical
@@ -742,9 +762,11 @@ class MeetingBridge(QObject):
             if data.get("view") == "report" and "report" not in extra:
                 extra["report"] = {"groups": memory.prepare(store, filters, vocabulary, report=True),
                                    "period": report_period(filters)}
+            route = store.embeddings()
+            status = VectorCache(lib).status(route,store.embedding_records()) if route["model"] else None
             return {"memory": {**store.search(filters, vocabulary=vocabulary),
-                               "embeddings": store.embeddings(), **extra}, "message": message}
-        self._run("memory", "Обновляю память встреч", operate)
+                               "embeddings": route,"embeddingIndex":status, **extra}, "message": message}
+        self._run("memoryIndex" if action=="memoryEmbeddingIndex" else "memory", "Обновляю память встреч", operate)
 
     def dispatch(self, action, data):
         if not self.lib or self.lib.key != partition(self.backend.settings):
@@ -780,6 +802,14 @@ class MeetingBridge(QObject):
             return
         if action.startswith("memory"):
             self._memory(action, data, lib, config)
+            return
+        if action == "downloadSegmentation":
+            if data.get("confirmed") is not True:
+                raise RuntimeError("Подтвердите загрузку модели.")
+            def work(token,progress):
+                path = download_segmentation(self.backend.profiles.path.parent,token,progress)
+                return {"component":str(path),"message":"Модель сегментации загружена и проверена."}
+            self._run("component","Загружаю модель сегментации",work)
             return
         fmt = data.get("format", "wav")
         if fmt not in ("wav", "flac") or (fmt == "flac" and not self.codecs["flac"]):

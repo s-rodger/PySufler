@@ -55,7 +55,7 @@ class WebWindow(QMainWindow):
             self.preferences = {}
         self.backend = backend_factory(self)
         self.backend.ui.update({k: v for k, v in self.preferences.items()
-                                if k in ("theme", "collapsed", "mode", "topmost", "split", "questionFont", "answerFont", "compactQuestionCollapsed", "quickAnswers")})
+                                if k in ("theme", "collapsed", "mode", "topmost", "split", "questionFont", "answerFont", "compactQuestionCollapsed", "quickAnswers", "onboardingDone")})
         self.backend.window_action.connect(self._window_action)
         self.view = QWebEngineView(self)
         self.profile = QWebEngineProfile(self)  # off-the-record: no cookie/cache profile

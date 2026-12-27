@@ -1,0 +1,131 @@
+#ifndef BuildDir
+  #error Specify /DBuildDir=path to the verified PySufler onedir
+#endif
+#ifndef ReleaseDir
+  #error Specify /DReleaseDir=destination
+#endif
+#ifndef ReleaseVersion
+  #define ReleaseVersion "2.2.0-rc.1"
+#endif
+#ifdef InstallQA
+  #define ProductName "PySufler RC1 QA"
+  #define ProductId "D9BE278A-331B-40D9-ACAC-504BF81DA302"
+  #define ProductFolder "PySufler RC1 QA"
+  #define DataName "PySuflerInstallQA"
+#else
+  #define ProductName "PySufler"
+  #define ProductId "757F56D2-D533-47C5-8F97-56A04A245E17"
+  #define ProductFolder "PySufler"
+  #define DataName "PySufler"
+#endif
+
+[Setup]
+AppId=PySufler.{#ProductId}
+AppName={#ProductName}
+AppVersion={#ReleaseVersion}
+AppPublisher=PySufler
+AppPublisherURL=https://github.com/s-rodger/PySufler
+DefaultDirName={localappdata}\Programs\{#ProductFolder}
+DefaultGroupName={#ProductName}
+UninstallDisplayIcon={app}\PySufler.exe
+UninstallDisplayName={#ProductName}
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible
+MinVersion=10.0.17763
+UsePreviousAppDir=yes
+AllowNoIcons=yes
+WizardStyle=modern
+CloseApplications=yes
+RestartApplications=no
+CloseApplicationsFilter=PySufler.exe,QtWebEngineProcess.exe
+Compression=lzma2/fast
+SolidCompression=yes
+OutputDir={#ReleaseDir}
+OutputBaseFilename={#ProductName}-{#ReleaseVersion}-Setup
+SetupIconFile=..\meeting_helper.ico
+VersionInfoVersion=2.2.0.4
+VersionInfoProductName={#ProductName}
+VersionInfoProductVersion=2.2.0.4
+
+[Languages]
+Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+
+[Files]
+Source: "{#BuildDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+Name: "{group}\{#ProductName}"; Filename: "{app}\PySufler.exe"; WorkingDir: "{app}"
+Name: "{userdesktop}\{#ProductName}"; Filename: "{app}\PySufler.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\PySufler.exe"; Description: "{cm:LaunchProgram,{#ProductName}}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+const
+  ReparsePoint = $400;
+  DirectoryAttribute = $10;
+  InvalidAttributes = $FFFFFFFF;
+
+function GetFileAttributes(FileName: String): LongWord;
+  external 'GetFileAttributesW@kernel32.dll stdcall';
+
+function RemoveOwnData(const Path: String): Boolean;
+var
+  Entry: TFindRec;
+  Attributes: LongWord;
+  Child: String;
+  Removed: Boolean;
+begin
+  Attributes := GetFileAttributes(Path);
+  if Attributes = InvalidAttributes then begin
+    Result := not DirExists(Path) and not FileExists(Path);
+    Exit;
+  end;
+  if (Attributes and ReparsePoint) <> 0 then begin
+    Result := False;
+    Exit;
+  end;
+  if (Attributes and DirectoryAttribute) = 0 then begin
+    Result := DeleteFile(Path);
+    Exit;
+  end;
+  Result := True;
+  if FindFirst(AddBackslash(Path) + '*', Entry) then begin
+    try
+      repeat
+        if (Entry.Name <> '.') and (Entry.Name <> '..') then begin
+          Child := AddBackslash(Path) + Entry.Name;
+          Removed := RemoveOwnData(Child);
+          Result := Result and Removed;
+        end;
+      until not FindNext(Entry);
+    finally
+      FindClose(Entry);
+    end;
+  end;
+  if Result then Result := RemoveDir(Path);
+end;
+
+procedure CurUninstallStepChanged(Step: TUninstallStep);
+var
+  DataPath, Prompt, Failed: String;
+begin
+  if (Step <> usPostUninstall) or UninstallSilent then Exit;
+  DataPath := ExpandConstant('{userappdata}\{#DataName}');
+  if not DirExists(DataPath) then Exit;
+  if ActiveLanguage = 'russian' then begin
+    Prompt := 'Удалить локальные настройки, ключи и данные PySufler в этой папке?' + #13#10 + DataPath + #13#10 +
+      'Это действие необратимо. Записи в выбранных вами внешних папках сохранятся.';
+    Failed := 'Не все локальные данные удалены. Проверьте указанную папку.';
+  end else begin
+    Prompt := 'Delete local PySufler settings, credentials and data in this folder?' + #13#10 + DataPath + #13#10 +
+      'This cannot be undone. Recordings in external folders are kept.';
+    Failed := 'Some local data could not be removed. Check the indicated folder.';
+  end;
+  if MsgBox(Prompt, mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+    if not RemoveOwnData(DataPath) then MsgBox(Failed, mbInformation, MB_OK);
+end;

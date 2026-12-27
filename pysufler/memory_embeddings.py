@@ -11,6 +11,12 @@ import numpy as np
 from .streaming import http_events
 
 
+def _route(settings, dim=None):
+    profile = [settings["url"],settings["model"],settings.get("api")]
+    data = [1,*profile,dim,750] if dim is not None else profile
+    return sha256(json.dumps(data,ensure_ascii=False).encode()).hexdigest()
+
+
 def embedding_settings(url, model, api="ollama", enabled=True):
     if not isinstance(url, str) or not isinstance(model, str) or len(url) > 160 or len(model) > 120:
         raise ValueError()
@@ -88,6 +94,7 @@ class VectorCache:
         db = sqlite3.connect(self.path, timeout=5)
         db.execute("PRAGMA trusted_schema=OFF")
         db.executescript("""CREATE TABLE IF NOT EXISTS scope (id TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS dimensions (profile TEXT PRIMARY KEY, dimension INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS vectors (
             route TEXT, fact TEXT, rev TEXT, vector BLOB, PRIMARY KEY(route,fact,rev));""")
         with db:
@@ -97,6 +104,33 @@ class VectorCache:
             db.close()
             raise RuntimeError("Кэш принадлежит другой библиотеке.")
         return db
+
+    def known(self, settings, dim=None, *, keys_only=False):
+        if dim is None and not self.path.exists():
+            return {}
+        with closing(self.connect()) as db, db:
+            profile = _route(settings)
+            if dim is None:
+                row = db.execute("SELECT dimension FROM dimensions WHERE profile=?", (profile,)).fetchone()
+                if row is None:
+                    return {}
+                dim = row[0]
+            else:
+                db.execute("INSERT OR REPLACE INTO dimensions VALUES (?,?)", (profile,dim))
+            if keys_only:
+                return {(fact,rev) for fact,rev in db.execute(
+                    "SELECT fact,rev FROM vectors WHERE route=?",(_route(settings,dim),))}
+            return {(fact,rev):value for fact,rev,value in db.execute(
+                "SELECT fact,rev,vector FROM vectors WHERE route=?",(_route(settings,dim),))}
+
+    def write(self, route, batch, vectors):
+        with closing(self.connect()) as db, db:
+            db.executemany("INSERT OR REPLACE INTO vectors VALUES (?,?,?,?)", (
+                (route, *self.identity(row), vec.astype("<f4").tobytes()) for row,vec in zip(batch,vectors)))
+
+    def status(self, settings, rows):
+        entries = self.known(settings,keys_only=True) if settings.get("model") else set()
+        return {"indexed":sum(self.identity(row) in entries for row in rows),"total":len(rows)}
 
     def prune(self, current):
         if not self.path.exists():
@@ -111,15 +145,29 @@ def probe(settings, token):
     return int(_vectors(settings, ["Тест подключения PySufler."], token).shape[1])
 
 
+def index(settings, pool, token, cache, progress):
+    if not pool:
+        return {"indexed":0,"total":0}
+    dim = probe(settings,token)
+    entries = cache.known(settings,dim)
+    missing = [row for row in pool if cache.identity(row) not in entries]
+    ready = len(pool)-len(missing)
+    for start in range(0,len(missing),16):
+        token.check()
+        batch = missing[start:start+16]
+        progress(f"Индексация embeddings · {ready} из {len(pool)}")
+        vectors = _vectors(settings,[r["text"][:750] for r in batch],token)
+        if vectors.shape[1] != dim:
+            raise RuntimeError("Размерность embeddings изменилась.")
+        cache.write(_route(settings,dim),batch,vectors)
+        ready += len(batch)
+    return {"indexed":ready,"total":len(pool)}
+
+
 def _rank(settings, query, pool, token, cache):
     query_vector = _vectors(settings, [query], token)[0]
-    route = sha256(json.dumps([1, settings["url"], settings["model"], settings.get("api"),
-                               int(query_vector.size), 750], ensure_ascii=False).encode()).hexdigest()
-    existing = {}
-    if cache:
-        with closing(cache.connect()) as db:
-            existing = {(fact, rev): content for fact, rev, content in db.execute(
-                "SELECT fact,rev,vector FROM vectors WHERE route=?", (route,))}
+    route = _route(settings, int(query_vector.size))
+    existing = cache.known(settings, int(query_vector.size)) if cache else {}
     missing, matches = [], []
     for row in pool:
         found = existing.get(VectorCache.identity(row))
@@ -135,10 +183,7 @@ def _rank(settings, query, pool, token, cache):
             raise RuntimeError("Размерность embeddings изменилась.")
         matches.extend(zip(vectors @ query_vector, batch))
         if cache:
-            with closing(cache.connect()) as db, db:
-                db.executemany("INSERT OR REPLACE INTO vectors VALUES (?,?,?,?)", (
-                    (route, *VectorCache.identity(row), vec.astype("<f4").tobytes())
-                    for row, vec in zip(batch, vectors)))
+            cache.write(route,batch,vectors)
     return matches
 
 

@@ -1,0 +1,15 @@
+.first-run{display:grid;grid-template-columns:minmax(8.5rem,auto) minmax(0,1fr);gap:1rem}
+.first-run-steps{display:flex;flex-direction:column;gap:.3rem;min-width:0}
+.first-run-steps button{padding:.5rem .65rem;border:none;border-radius:8px;background:transparent;color:var(--muted);text-align:left}
+.first-run-steps button[aria-current=step]{background:var(--accent-bg);color:var(--text);font-weight:600}
+.first-run-steps button:hover{background:var(--hover)}
+.first-run-panel{display:grid;align-content:start;gap:.65rem;min-width:0;overflow-wrap:anywhere}
+.first-run-panel p,.first-run-checks{margin:.25rem 0}
+.first-run-toggles{display:flex;flex-wrap:wrap;gap:.8rem}
+.first-run-feedback{color:var(--accent)}
+.first-run-dialog footer{flex-wrap:wrap}
+.first-run-dialog footer .spacer{flex:1}
+@media(max-width:520px){
+  .first-run{grid-template-columns:minmax(0,1fr)}
+  .first-run-steps{flex-direction:row;flex-wrap:wrap}
+}

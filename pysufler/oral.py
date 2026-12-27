@@ -61,10 +61,11 @@ def prepare(text, *, expand=False, custom=""):
     text = re.sub(r"\x60\x60\x60[\s\S]*?(?:\x60\x60\x60|$)", " ", text)
     text = re.sub(r"!?\[([^\]]+)\]\([^)]*\)", r"\1", text)
     text = re.split(r"(?im)^\s*(?:#+\s*)?(?:\*\*)?Источники\s*:", text, maxsplit=1)[0]
-    text = re.sub(r"[ \t]+\[\d{1,3}\](?=[.,;:!?…]|\s|$)", "", text)
+    text = re.sub(r"\[(?:\d{1,3}|(?:источник|реплика|source)\s*[:#]?\s*\d+)\]", "", text, flags=re.I)
+    text = re.sub(r"(?im)^\s*(?:#+\s*)?(?:\*\*)?(?:По памяти совещаний|Общие знания модели|Найденные записи для проверки)(?:\*\*)?\s*$", "", text)
+    text = re.sub(r"(?i)\b(?:https?://|www\.)[^\s<>]+", "", text)
     text = re.sub(r"(?m)^[ \t>#*|]+|[*_\x60]", "", text)
     if expand:
-        text = re.sub(r"(?i)\bhttps?://\S+", "ссылка", text)
         text = re.sub(r"\bт\.\s*е\.", "то есть", text)
         text = re.sub(r"\bи\s+т\.\s*д\.", "и так далее", text)
         text = re.sub(r"(?<![\d:])([01]?\d|2[0-3]):([0-5]\d)(?![\d:])", _time, text)
@@ -87,6 +88,7 @@ def prepare(text, *, expand=False, custom=""):
         text = re.sub(r"(?<!\w)(?:" + pattern + r")(?!\w)", lambda m: terms[m.group()], text)
         text = re.sub(r"(?m)^\s*[-–•]\s+", "", text)
         text = re.sub(r"(?<![.!?…])\n+", ". ", text)
+    text = re.sub(r"[ \t]+(?=[.,!?…;:])", "", text)
     return re.sub(r"\s+", " ", text).strip()
 
 

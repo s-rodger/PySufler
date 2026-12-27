@@ -102,6 +102,7 @@ class WebBackend(QObject):
 
     def __init__(self, parent=None, *, settings=None, profiles=None, history=None, answers=None):
         super().__init__(parent)
+        first_run = profiles is None and not (config.APP_DIR / "profiles.json").exists()
         legacy = settings if settings is not None else config.load_config()
         self.profiles = profiles or ProfileStore().load(legacy, persist_migration=True)
         self.settings = self.profiles.runtime_settings(legacy)
@@ -149,7 +150,7 @@ class WebBackend(QObject):
                       "devices": {"inputs": [], "loopbacks": []}}
         self.state.update(stt={"state":"idle", "message":"Не проверено", "seconds":None},
                           ai={"state":"idle", "message":"Готов", "seconds":None})
-        self.state.update(answerSource="llm", memoryAuto=False, memoryAnswer=None, voiceQuestion=False)
+        self.state.update(answerSource="llm", memoryAuto=False, memoryAnswer=None, voiceQuestion=False, firstRun=first_run)
         self._voice_question_generation = None
         self._stt_serial = 0
         self._probe_token = None
@@ -169,7 +170,8 @@ class WebBackend(QObject):
         if answers is None:
             self.session.answers = AgentAnswerService(self.agent.service, self.agent.notify, self.agent.confirm)
         self.ui = {"theme": "dark", "collapsed": False, "mode": "full", "topmost": False, "split": 35,
-                   "questionFont":17,"answerFont":17,"compactQuestionCollapsed":False,"quickAnswers":False}
+                   "questionFont":17,"answerFont":17,"compactQuestionCollapsed":True,"quickAnswers":True,
+                   "onboardingDone":False}
         self.library = MeetingBridge(self)
         self.timer = QTimer(self)
         self.timer.setInterval(100)
@@ -265,6 +267,8 @@ class WebBackend(QObject):
             draft.delete(identifier)
         elif action == "stt:select":
             draft.bind_ai_profile(self.profiles.active_id, identifier)
+        if action == "stt:save" and data.get("activate") is True:
+            draft.bind_ai_profile(self.profiles.active_id,identifier)
         if action in ("stt:select", "stt:save") and draft.record(identifier)["settings"].get("stt_api_type") == "idp":
             if scope != "work":
                 raise RuntimeError("IDP доступен для рабочих профилей.")
@@ -450,13 +454,16 @@ class WebBackend(QObject):
             self.history.append(self.settings, "transcript.txt", question)
         self.session.request_answer(question)
 
-    def _memory_request(self, question, mode):
+    def _memory_request(self, question, mode, *, details=False):
         if self.session.is_generating or self.library.token:
             raise RuntimeError("Дождитесь завершения или отмените текущее действие.")
         if len(question) > 1600:
             raise RuntimeError("Для поиска по памяти сократите вопрос до 1600 символов.")
         self._retry = None
-        self.library.assistant_memory(mode, question)
+        if details:
+            self.library.assistant_memory(mode, question, details=True)
+        else:
+            self.library.assistant_memory(mode, question)
         self.state.update(question=question, answer="", memoryAnswer=None, error=None)
 
     def _memory_response(self, result):
@@ -860,7 +867,7 @@ class WebBackend(QObject):
                 self._speech_result("error", str(exc))
                 raise RuntimeError(str(exc)) from exc
         elif action == "ui:update":
-            patch = {key: value for key, value in data.items() if key in ("theme", "collapsed", "split", "topmost", "questionFont", "answerFont", "compactQuestionCollapsed", "quickAnswers")}
+            patch = {key: value for key, value in data.items() if key in ("theme", "collapsed", "split", "topmost", "questionFont", "answerFont", "compactQuestionCollapsed", "quickAnswers", "onboardingDone")}
             if patch.get("theme", "dark") not in ("dark", "light", "system"):
                 raise ValueError("theme")
             if "split" in patch:
@@ -868,7 +875,7 @@ class WebBackend(QObject):
             for key in ("questionFont", "answerFont"):
                 if key in patch:
                     patch[key] = max(14,min(28,int(patch[key])))
-            for key in ("topmost", "collapsed", "compactQuestionCollapsed", "quickAnswers"):
+            for key in ("topmost", "collapsed", "compactQuestionCollapsed", "quickAnswers", "onboardingDone"):
                 if key in patch and not isinstance(patch[key], bool):
                     raise ValueError("boolean preference")
             self.ui.update(patch)
@@ -932,7 +939,7 @@ class WebBackend(QObject):
             else:
                 if data.get("confirmed") is not True:
                     raise RuntimeError("Подтвердите использование памяти для этого ответа.")
-                self._memory_request(question, self.state["answerSource"])
+                self._memory_request(question, self.state["answerSource"],details=data.get("details") is True)
         elif action == "answer:cancel":
             if self.library.job == "assistantMemory":
                 self.library.token.cancel()

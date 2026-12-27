@@ -157,7 +157,7 @@ export function MeetingMemory({state,send,visit}:{state:State;send:Send;visit:()
     <nav className="archive-tabs" aria-label="Разделы памяти">{tabs.map(([id,label])=><button key={id}
       disabled={busy} aria-pressed={tab===id} onClick={()=>select(id)}>{label}</button>)}</nav>
     <div className="archive-note" role={lib.error?'alert':'status'}>{lib.error||lib.message||(view?.fts===false?'Локальный поиск без FTS5':'Данные профиля · '+(active?.name||''))}
-      {lib.busy==='memory'&&<Button onClick={()=>void send('library:cancel')}>Отменить</Button>}</div>
+      {(lib.busy==='memory'||lib.busy==='memoryIndex')&&<Button onClick={()=>void send('library:cancel')}>Отменить</Button>}</div>
     {!!chips.length&&<div className="memory-chips" aria-label="Активные фильтры">{chips.map(([key,label])=><button type="button" key={key}
       disabled={busy} onClick={()=>remove(key)} aria-label={'Снять фильтр '+label}>{label}<X size={14}/></button>)}</div>}
     {filtersOpen&&<form id="memory-filters" className="memory-filters processing-card" onSubmit={e=>{e.preventDefault();search()}}>
@@ -202,6 +202,13 @@ export function MeetingMemory({state,send,visit}:{state:State;send:Send;visit:()
                 {view?.embeddings?.hasKey?'Заменить ключ':'Указать ключ'}</Button>
               {view?.embeddings?.hasKey&&<Button disabled={busy} onClick={()=>void execute('EmbeddingUnkey',{},tab,applied)}>Удалить ключ</Button>}
             </div>
+            {view?.embeddingIndex&&<p role="status">Проиндексировано {view.embeddingIndex.indexed} из {view.embeddingIndex.total} подтверждённых записей.</p>}
+            <Button disabled={busy||!view?.embeddings?.enabled||!view?.embeddingIndex?.total||
+              view.embeddingIndex.indexed===view.embeddingIndex.total} onClick={()=>{
+                setSettingsOpen(false)
+                setConfirm({title:'Индексировать подтверждённые записи?',body:'Необработанные записи этой библиотеки будут переданы выбранному сервису embeddings. Индексацию можно остановить и продолжить с сохранённого места.',
+                  run:()=>void execute('EmbeddingIndex',{confirmed:true},tab,applied)})
+              }}>{view?.embeddingIndex?.indexed?'Продолжить индексацию':'Построить индекс'}</Button>
           </div>
         </details>
       </div>

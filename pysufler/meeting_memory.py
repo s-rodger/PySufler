@@ -150,6 +150,14 @@ class MeetingMemory:
             except sqlite3.OperationalError as exc:
                 if "no such module" not in str(exc):
                     raise
+            else:
+                # FTS is derived data. Re-key the previous index without changing facts or history.
+                if db.execute("SELECT value FROM metadata WHERE key='fts_layout'").fetchone() is None:
+                    db.execute("DELETE FROM search")
+                    db.execute("""INSERT INTO search(rowid,id,content)
+                        SELECT rowid,id,fold(title || ' ' || text || ' ' || owner || ' ' || due || ' ' || task || ' ' || project)
+                        FROM facts WHERE active=1""")
+                    db.execute("INSERT OR IGNORE INTO metadata VALUES('fts_layout','facts-rowid-v1')")
             db.commit()
             with db:
                 yield db
@@ -162,10 +170,11 @@ class MeetingMemory:
     def _index(db, record):
         if not MeetingMemory._fts(db):
             return
-        db.execute("DELETE FROM search WHERE id=?", (record["id"],))
+        db.execute("DELETE FROM search WHERE rowid=(SELECT rowid FROM facts WHERE id=?)", (record["id"],))
         if record["active"]:
             text = " ".join(str(record[key]) for key in ("title", "text", "owner", "due", "task", "project"))
-            db.execute("INSERT INTO search VALUES (?,?)", (record["id"], memory_query.fold(text)))
+            db.execute("INSERT INTO search(rowid,id,content) SELECT rowid,id,? FROM facts WHERE id=?",
+                       (memory_query.fold(text),record["id"]))
 
     @staticmethod
     def _history(db, record):
@@ -197,7 +206,7 @@ class MeetingMemory:
                         present.add(mid)
                         db.execute("UPDATE facts SET active=0 WHERE meeting=?", (mid,))
                         if self._fts(db):
-                            db.execute("DELETE FROM search WHERE id IN (SELECT id FROM facts WHERE meeting=?)", (mid,))
+                            db.execute("DELETE FROM search WHERE rowid IN (SELECT rowid FROM facts WHERE meeting=?)", (mid,))
                         db.execute("UPDATE meetings SET stamp='' WHERE id=?", (mid,))
                     continue
                 if meta["status"] in ("failed", "deleted"):
@@ -260,7 +269,7 @@ class MeetingMemory:
                     db.execute("UPDATE facts SET status=:status,confirmed=:confirmed,revision=:revision WHERE id=:id", record)
                     self._history(db, record)
                 if self._fts(db):
-                    db.execute("DELETE FROM search WHERE id IN (SELECT id FROM facts WHERE meeting=?)", (mid,))
+                    db.execute("DELETE FROM search WHERE rowid IN (SELECT rowid FROM facts WHERE meeting=?)", (mid,))
                 db.execute("DELETE FROM meetings WHERE id=?", (mid,))
         if count or known.keys() - present:
             self.prune_vectors()
@@ -337,7 +346,7 @@ class MeetingMemory:
                 where.append("f.kind<>'fragment'")
             term_groups = memory_query.groups(query, vocabulary, related=related)
             if term_groups and self._fts(db):
-                join, order = "JOIN search s ON s.id=f.id", "bm25(search), " + order
+                join, order = "JOIN search s ON s.rowid=f.rowid", "bm25(search), " + order
                 where.append("search MATCH ?")
                 values.append(memory_query.fts_query(term_groups, relaxed))
             elif term_groups:
@@ -359,10 +368,13 @@ class MeetingMemory:
                       WHERE s.earlier=f.id AND next.confirmed=1 AND next.active=1 AND next.status<>'cancelled') AS superseded_by
                       FROM facts f {join} WHERE {" AND ".join(where)} ORDER BY {order} LIMIT ? OFFSET ?"""
             offset = max(0, min(100000, int(filters.get("offset") or 0)))
-            items = [_record(row) for row in db.execute(sql, (*values, limit + 1, offset))]
+            items = [_record(row) for row in db.execute(sql, (*values, -1 if limit is None else limit + 1, offset))]
             meetings = [dict(r) for r in db.execute("SELECT meeting AS id,max(title) AS title FROM facts WHERE active=1 GROUP BY meeting ORDER BY title LIMIT 500")]
-            return {"items": items[:limit], "more": len(items)>limit, "owner": owner, "meetings": meetings,
+            return {"items": items[:limit], "more": limit is not None and len(items)>limit, "owner": owner, "meetings": meetings,
                     "fts": self._fts(db), "total": totals[0], "meetingTotal": totals[1]}
+
+    def embedding_records(self, filters=None):
+        return self.search({**(filters or {}),"query":"","offset":0},limit=None,confirmed=True)["items"]
 
     def set_owner(self, value):
         with self.connect() as db:
