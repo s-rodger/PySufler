@@ -20,7 +20,8 @@ import config_manager as config
 from .capabilities import CapabilityChecker
 from .history import HistoryStore
 from .app_info import build_info
-from .diagnostics import diagnostic_event
+from .diagnostics import diagnostic_event, SessionDiagnostics
+from .meeting_store import atomic_json
 from .profiles import PROFILE_KEYS, ProfileStore, save_global_settings
 from . import gateway
 from .gateway_dialog import GatewayDialog
@@ -155,6 +156,7 @@ class WebBackend(QObject):
                           ai={"state":"idle", "message":"Готов", "seconds":None})
         self.state.update(answerSource="llm", memoryAuto=False, memoryAnswer=None, voiceQuestion=False,
                           preparation=None, firstRun=first_run)
+        self.diagnostics = SessionDiagnostics()
         self._voice_question_generation = None
         self._stt_serial = 0
         self._probe_token = None
@@ -210,6 +212,7 @@ class WebBackend(QObject):
         access = self.library.live_sources
         routes = list(dict.fromkeys(t["connection"] for t in self.library.copilot_tools()))
         return {**self.state, "about":build_info(), "meeting": self._public_meeting(), "integrations": integrations,
+                "diagnostics": self._diagnostic_summary(),
                 "copilotAvailability": {"external": routes, "turns": len(self.meeting.recent_evidence()),
                                         "sources": access.public(integrations, self.settings)},
                 "sttProfiles": self._public_stt(), "profiles": self.public_profiles(), "activeProfile": self.profiles.active_id,
@@ -218,6 +221,20 @@ class WebBackend(QObject):
                            for key in GLOBAL_KEYS}, "ui": dict(self.ui),
                 "audio": self.audio_state(), "generating": self.session.is_generating or self.library.job == "assistantMemory",
                 "history": self._history_entries()}
+
+    def _diagnostic_summary(self):
+        capture = self.session.audio
+        physical = getattr(capture, "devices", capture)
+        rings = sum(data.nbytes for name in ("_mic_buffer", "_sys_buffer")
+                    if (data := getattr(getattr(capture, name, None), "data", None)) is not None)
+        speech = self.speech.telemetry()
+        self.diagnostics.timing("synthesis", speech.get("synthesisSeconds"))
+        return self.diagnostics.snapshot(build=build_info(), scope=self.settings.get("connection_scope"),
+            route="hub" if uses_hub(self.settings) else "direct", state={**self.state, "speech": self._speech_state},
+            audio={**self.audio_state(), "micOpen": physical.stream is not None,
+                   "sysOpen": physical.system_audio_active},
+            capture=self.library.meters(), queue=self.library._batch_state(),
+            services=self.library.live_sources.public(self.agent.public(), self.settings), rings=rings)
 
     def _public_stt(self):
         scope = self.settings.get("connection_scope", "personal")
@@ -302,6 +319,8 @@ class WebBackend(QObject):
 
     def _emit(self, patch=None):
         if not self._closed:
+            if patch is not None and (patch.keys() & {"stt", "speech", "error", "library"}):
+                patch = {**patch, "diagnostics": self._diagnostic_summary()}
             message = {"patch": patch} if patch is not None else {"state": self.snapshot()}
             self.changed.emit(json.dumps(message, ensure_ascii=False))
 
@@ -358,10 +377,12 @@ class WebBackend(QObject):
             if "распоз" in text.lower() or "Whisper" in text or "текст" in text.lower():
                 stage = "error" if text.startswith("Ошибка") else "ready" if ("готов" in text or "Ничего" in text) else "processing"
                 self.state["stt"] = {"state":stage,"message":text,"seconds":round(time.monotonic()-self._stt_started,1) if self._stt_started else None}
+                if stage == "ready":
+                    self.diagnostics.timing("stt", self.state["stt"]["seconds"])
                 if generation == self._voice_question_generation and stage in ("error","ready"):
                     self.state["voiceQuestion"] = False
             if text.startswith("Ошибка"):
-                self._error(text)
+                self._error(text, "stt" if self.state["stt"]["state"] == "error" else "command")
             else:
                 self._emit({"status": text, "stt":self.state["stt"], "history": self._history_entries(),
                             "voiceQuestion": self.state["voiceQuestion"]})
@@ -493,6 +514,9 @@ class WebBackend(QObject):
         self.state.update(question=question, answer="", memoryAnswer=None, error=None)
 
     def _memory_response(self, result):
+        self.diagnostics.finish_copilot(bool(result.get("assistant")))
+        if result.get("error"):
+            self.diagnostics.error("source")
         if "preparation" in result:
             self.state["preparation"] = result["preparation"]
             return
@@ -570,6 +594,8 @@ class WebBackend(QObject):
         if not self.session.answer_is_current(generation, serial):
             return
         if kind == "text":
+            if self._ai_started and not self.state["answer"]:
+                self.diagnostics.timing("firstText", time.monotonic()-self._ai_started)
             self.state["answer"] = text
             self._pending_answer = (generation, serial, text)
             return
@@ -611,13 +637,16 @@ class WebBackend(QObject):
                     record["model_error"] = code or "generation"
                     record.setdefault("checks", {})["generation"] = "FAIL"
                 self.state["connection"] = connection_state(record)
-            self._error(text)
+            self._error(text, "llm")
         self.state["ai"] = {"state":"generating" if kind == "started" else kind,
                             "message":{"started":"Генерация","completed":"Ответ готов","cancelled":"Остановлено"}.get(kind,"Ошибка AI"),
                             "seconds":round(time.monotonic()-self._ai_started,1) if self._ai_started and kind != "started" else None}
+        if kind == "completed":
+            self.diagnostics.timing("generation", self.state["ai"]["seconds"])
         self._emit()
 
-    def _error(self, text):
+    def _error(self, text, code="command"):
+        self.diagnostics.error(code)
         self.state["error"] = {"message": text, "retry": self._retry is not None}
         self.state["status"] = text if text.startswith("Ошибка") else "Ошибка: " + text
         self._emit({"error": self.state["error"], "status": self.state["status"], "generating": self.session.is_generating})
@@ -655,6 +684,7 @@ class WebBackend(QObject):
         if switched or self.library.token:
             self.library.reset()
         if switched or changed:
+            self.diagnostics = SessionDiagnostics()
             self.state.update(answerSource="llm",memoryAuto=False,memoryAnswer=None,voiceQuestion=False,preparation=None)
             self._voice_question_generation = None
         self._job += 1
@@ -821,6 +851,10 @@ class WebBackend(QObject):
     def _stt_result(self, serial, result):
         if not self._closed and serial==self._stt_serial:
             self.state["stt"]=result
+            if result.get("state") == "error":
+                self.diagnostics.error("stt")
+            elif result.get("state") == "ready":
+                self.diagnostics.timing("stt", result.get("seconds"))
             self._emit()
 
     def _devices(self):
@@ -962,6 +996,14 @@ class WebBackend(QObject):
             return
         if action == "ui:ready":
             self.ready.emit()
+        elif action == "diagnostics:export":
+            destination, _ = QFileDialog.getSaveFileName(
+                self.parent(), "Сохранить обезличенную диагностику", "PySufler-diagnostics.json", "JSON (*.json)")
+            if destination:
+                try:
+                    atomic_json(Path(destination), self._diagnostic_summary())
+                except OSError as exc:
+                    raise RuntimeError("Не удалось сохранить диагностический отчёт.") from exc
         elif action.startswith("speech:"):
             try:
                 self._dispatch_speech(action, data)
@@ -1319,6 +1361,8 @@ class WebBackend(QObject):
 
     def _speech_result(self, state, message):
         if not self._closed:
+            if state == "error":
+                self.diagnostics.error("tts")
             self._speech_state.update(state=state, message=message)
             self._emit({"speech": self._public_speech()})
 

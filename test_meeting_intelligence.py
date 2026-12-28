@@ -49,6 +49,43 @@ class MeetingIntelligenceTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             live.confirm(item["id"], True)
 
+    def test_adjacent_evidence_preserves_separate_proposals_and_suppresses_subordinate_clause(self):
+        examples = [
+            ("Следующая тема.", "Резервирование учебного канала."),
+            ("Ольга предложила выполнить замер", "после переключения на резервный узел."),
+            ("Ольга предложила выполнить замер", "перед сверкой резервной копии."),
+            ("Когда обновление завершится,", "откроется страница проверки."),
+        ]
+        segments = []
+        live = LiveMeeting()
+        live.start(0)
+        for pair, texts in enumerate(examples):
+            for i, text in enumerate(texts):
+                position = pair*15+i*2
+                index = len(segments)
+                segments.append({"text": text, "speaker": "speaker-x", "start": position, "end": position+1.9})
+                live.add((1, "mic", index), index+1, text, (position, position+1.9))
+        archived = archived_events({"duration": 90, "segments": segments})
+        for events in (live.view()["events"], archived):
+            self.assertEqual([e["kind"] for e in events], ["topic", "proposal", "proposal"])
+            self.assertIn("Резервирование учебного канала", events[0]["ref"]["quote"])
+            self.assertIn("резервный узел", events[1]["text"])
+            self.assertIn("резервной копии", events[2]["text"])
+            self.assertEqual(events[1]["ref"]["at"], 15)
+        self.assertEqual(archived[2]["ref"]["indices"], [4, 5])
+        self.assertEqual(extract("Когда переключимся, как проверить результат?")[0]["kind"], "question")
+        self.assertEqual(extract("Как открыть панель, если сломалась кнопка?")[0]["kind"], "question")
+        self.assertEqual(extract("Следующая тема. Маршрутизация.")[0]["text"], "Маршрутизация")
+
+    def test_no_context_link_across_speakers_or_a_long_pause(self):
+        meta = {"duration": 90, "segments": [
+            {"text":"Тема.", "speaker":"a", "start":2, "end":3},
+            {"text":"Обновление драйвера.", "speaker":"b", "start":3, "end":5},
+            {"text":"Тема.", "speaker":"b", "start":10, "end":11},
+            {"text":"План открытия.", "speaker":"b", "start":16, "end":20},
+        ]}
+        self.assertFalse(archived_events(meta))
+
     def test_quick_questions_role_followup_and_five_minute_window(self):
         live = LiveMeeting()
         live.start(100)

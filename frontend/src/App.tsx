@@ -19,6 +19,7 @@ import { useNative } from './useNative'
 import { SafeMarkdown } from './Markdown'
 import { CopilotSources } from './CopilotSources'
 import { evidenceTime, LiveIntelligence } from './MeetingIntelligence'
+import { DiagnosticsSummary } from './DiagnosticsSummary'
 import { ServiceStatus, sourceState } from './Status'
 import brandMark from '../../assets/brand/pysufler-mark.svg'
 import { AboutDialog, AboutDetails } from './About'
@@ -107,8 +108,12 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
           {id:'current',label:'Текущее совещание'},{id:'sources',label:'Подключённые источники'},
           {id:'copilot',label:'Copilot'},{id:'mixed',label:'Память и знания модели'}]}
         onChange={mode=>void send('answer:source',{mode})}/>
-      {source!=='llm'&&<Button disabled={state.generating||(state.audio.recording&&!state.voiceQuestion)}
-        onClick={()=>void send('record:voiceQuestion')}><Mic size={15}/>{state.voiceQuestion&&state.audio.recording?'Остановить вопрос':'Голосовой вопрос'}</Button>}
+      {source!=='llm'&&<Button disabled={state.generating||(state.audio.recording&&!state.voiceQuestion&&!state.audio.micOpen)}
+        onClick={async()=>{
+          if(state.audio.recording&&!state.voiceQuestion){
+            if(await send('intelligence:mic')&&folded)void send('ui:update',{compactQuestionCollapsed:false})
+          }else void send('record:voiceQuestion')
+        }}><Mic size={15}/>{state.audio.recording?(state.voiceQuestion?'Остановить вопрос':'Последняя реплика MIC'):'Голосовой вопрос'}</Button>}
       {(source==='memory'||source==='mixed')&&!compact&&<Button aria-pressed={!!state.memoryAuto} disabled={state.generating}
         onClick={()=>state.memoryAuto?void send('answer:memoryAuto',{enabled:false}):setApproveAuto(true)}>
         {state.memoryAuto?'Память по ходу встречи · вкл.':'Включить память по ходу встречи'}</Button>}
@@ -355,7 +360,7 @@ function Settings({state,draft,setDraft,dirty,save,send}:ConfigPageProps&{send:S
 
 function Diagnostics({state,send}: {state:State;send:Send}) {
   const active=state.profiles.find(p=>p.id===state.activeProfile)!
-  return <div className="settings-content"><Section title="Проверка STT"><ServiceStatus state={state} send={send} check/><p className="hint">Отправляется встроенный синтетический фрагмент, без записи микрофона.</p></Section><Section title="Проверка AI-подключения" description="«Доступность» запрашивает каталог. Проверка генерации отправляет синтетические вопросы." action={<Button variant="primary" disabled={state.connection.state==='busy'} onClick={()=>void send('connection:probe')}><RefreshCw size={16} className={state.connection.state==='busy'?'spin':''}/>Доступность</Button>}><div className="diagnostic-profile"><span className="provider-symbol"><Layers3 size={24}/></span><div><h3>{active.name}</h3><p>{throughHub(active)?'AI Agent Hub v1':`Напрямую · ${providerName(active.provider)}`} <Connection state={state}/></p></div><span className="model-pill" title={active.settings.llm_model}>{active.settings.llm_model}</span></div><Button onClick={()=>void send('connection:check')}>Проверить генерацию, streaming и tools</Button><Checks checks={active.checks}/></Section>
+  return <div className="settings-content"><DiagnosticsSummary state={state} send={send}/><Section title="Проверка STT"><ServiceStatus state={state} send={send} check/><p className="hint">Отправляется встроенный синтетический фрагмент, без записи микрофона.</p></Section><Section title="Проверка AI-подключения" description="«Доступность» запрашивает каталог. Проверка генерации отправляет синтетические вопросы." action={<Button variant="primary" disabled={state.connection.state==='busy'} onClick={()=>void send('connection:probe')}><RefreshCw size={16} className={state.connection.state==='busy'?'spin':''}/>Доступность</Button>}><div className="diagnostic-profile"><span className="provider-symbol"><Layers3 size={24}/></span><div><h3>{active.name}</h3><p>{throughHub(active)?'AI Agent Hub v1':`Напрямую · ${providerName(active.provider)}`} <Connection state={state}/></p></div><span className="model-pill" title={active.settings.llm_model}>{active.settings.llm_model}</span></div><Button onClick={()=>void send('connection:check')}>Проверить генерацию, streaming и tools</Button><Checks checks={active.checks}/></Section>
     <Section title="Состояние сессии"><div className="diagnostic-grid"><div><Mic size={20}/><span>Микрофон</span><strong>{state.audio.micOpen?'Поток открыт':'Выключен'}</strong><Meter value={state.audio.micLevel}/></div><div><Monitor size={20}/><span>Системный звук</span><strong>{state.audio.sysOpen?'WASAPI открыт':'Выключен'}</strong><Meter value={state.audio.sysLevel}/></div><div><Activity size={20}/><span>Генерация</span><strong>{state.generating?'AI отвечает':'Нет запроса'}</strong></div></div></Section><div className="notice"><ShieldCheck size={18}/><span>Tool calling проверяется без исполнения функций. Доступность модели не означает поддержку streaming или tools.</span></div></div>
 }
 

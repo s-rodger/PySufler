@@ -19,7 +19,11 @@ _ISSUE_REF = re.compile(r"(?<![\w/.-])([\w.-]+(?:/[\w.-]+)+)#(\d{1,9})\b")
 _PREFIX = re.compile(r"[A-Z][A-Z0-9_]{1,14}")
 _COMPLETION = re.compile(r"\b(?:поручени\w*|работ\w*)\b[^.!?]{0,80}\b(?:выполнен\w*|заверш[её]н\w*)\b", re.I)
 _ANSWERED = re.compile(r"\bвопрос\b[^.!?]{0,80}\b(?:закрыт\w*|реш[её]н\w*|снят\w*)\b", re.I)
-_CONDITION = re.compile(r"^(?:когда|где|как)\b[^,?]+,\s*\S", re.I)
+_CONDITION = re.compile(r"^(?:когда|где|как)\b[^,?]+,\s*(.*)$", re.I)
+_QUERY_CLAUSE = re.compile(r"^(?:то\s+)?(?:кто|что|как|зачем|когда|где|како\w+|почему|сколько|можно ли|будет ли)\b", re.I)
+_QUERY_TAIL = re.compile(r"^(?:если|пока|когда|при условии)\b|\bили\b", re.I)
+_TOPIC_MARKER = re.compile(r"^(?:(?:следующая|текущая|новая)\s+)?тема\s*[.:—–-]?$", re.I)
+_CONTINUATION = re.compile(r"^(?:перед|после|чтобы|для|до|без|вместо|по|при|из-за)\s+")
 _ILLUSTRATION = re.compile(r"^(?:для|в)\s+(?:(?:эт\w+|данн\w+|учебн\w+)\s+){0,3}"
                            r"(?:иллюстрац\w*|демонстрац\w*|пример\w*)\b", re.I)
 _QUESTION = {
@@ -62,15 +66,42 @@ def _add(events, kind, text, **fields):
         events.append({"kind": kind, "text": text.strip(), **fields})
 
 
+def _conditional(text):
+    match = _CONDITION.match(text)
+    return bool(match and not ("?" in match[1] and
+                               (_QUERY_CLAUSE.match(match[1]) or _QUERY_TAIL.search(match[1]))))
+
+
+def _adjacent(left, right, gap):
+    end, at = left.get("end"), right.get("at")
+    return end is not None and at is not None and -0.15 <= at - end <= gap
+
+
+def _linked_candidates(left, right, prefixes):
+    """Link only explicit topic labels and clear grammatical continuations."""
+    first, following = left["quote"].strip(), right["quote"].strip()
+    if not following or len(first) + len(following) > 1600:
+        return []
+    if _TOPIC_MARKER.fullmatch(first):
+        phrase = following.rstrip(".!? ")
+        if (not 1 <= len(phrase.split()) <= 14 or len(phrase) < 3 or "?" in following or facts.category(phrase)
+                or _PROPOSAL.search(phrase) or _BLOCKER.search(phrase)):
+            return []
+        return [{"kind": "topic", "text": phrase}]
+    if not first.endswith((".", "!", "?", "…")) and _PROPOSAL.search(first) and _CONTINUATION.match(following):
+        return [event for event in extract(first+" "+following, prefixes) if event["kind"] == "proposal"]
+    return []
+
+
 def extract(quote, prefixes=()):
     result = []
-    for raw in facts.sentences(quote):
-        text = raw.strip()
-        if not text:
-            continue
+    clauses = [raw.strip() for raw in facts.sentences(quote) if raw.strip()]
+    for index, text in enumerate(clauses):
         ids = task_ids(text, prefixes)
         if topic := _TOPIC.match(text):
             _add(result, "topic", (topic[1] or topic[2]).rstrip(".!? "))
+        elif _TOPIC_MARKER.fullmatch(text) and index+1 < len(clauses):
+            result.extend(_linked_candidates({"quote": text}, {"quote": clauses[index+1]}, prefixes))
         for task in ids:
             _add(result, "task", task)
         kind = facts.category(text)
@@ -88,7 +119,7 @@ def extract(quote, prefixes=()):
             _add(result, "action", tasks=ids, **fields)
             if fields["due"]:
                 _add(result, "deadline", text, due=fields["due"], tasks=ids)
-        elif kind == "questions" and not _RESOLVED.search(text) and ("?" in text or not _CONDITION.search(text)):
+        elif kind == "questions" and not _RESOLVED.search(text) and not _conditional(text):
             _add(result, "question", text, tasks=ids)
         elif facts.dated_event(text) or re.match(r"^срок(?: выполнения)?\s*[:—–-]", text, re.I):
             fields = {"text": text}
@@ -130,8 +161,15 @@ class LiveMeeting:
         last = _seconds(span[1] - self.origin) if span else None
         turn = {"id": ":".join(map(str, key)), "source": key[1], "at": at, "end": last, "quote": quote,
                 "charEnd": end}
-        group = [{**item, "id": _event_id(item["kind"], item["text"], quote, turn["id"]), "ref": turn}
-                 for item in extract(quote, self.prefixes)]
+        candidates = [(item, turn) for item in extract(quote, self.prefixes)]
+        previous = next((value[1] for origin, value in reversed(self.turns.items()) if origin[:2] == key[:2]), None)
+        if previous and (_adjacent(previous, turn, 1.5) or (
+                previous["at"] == at and previous["end"] == last and at is not None)):
+            linked = {**turn, "at": previous["at"], "quote": previous["quote"]+" "+quote,
+                      "previous": previous["id"]}
+            candidates.extend((event, linked) for event in _linked_candidates(previous, turn, self.prefixes))
+        group = [{**item, "id": _event_id(item["kind"], item["text"], ref["quote"], turn["id"]), "ref": ref}
+                 for item, ref in candidates]
         self.turns[key] = (end, turn, group)
         if len(self.turns) > MAX_TURNS:
             _, (_, _, earlier) = self.turns.popitem(last=False)
@@ -174,8 +212,13 @@ class LiveMeeting:
         if self._view is not None:
             return self._view
         grouped = OrderedDict()
-        for row in (*self.digest, *(r for _, _, group in self.turns.values() for r in group)):
+        rows = (*self.digest, *(r for _, _, group in self.turns.values() for r in group))
+        linked_proposals = {row["ref"]["previous"] for row in rows
+                            if row["kind"] == "proposal" and "previous" in row["ref"]}
+        for row in rows:
             ref = row["ref"]
+            if row["kind"] == "proposal" and ref["id"] in linked_proposals:
+                continue
             signature = (row["kind"], _key(row["text"]))
             old = grouped.get(signature)
             if old and row["id"] not in self.confirmed:
@@ -255,17 +298,31 @@ class LiveMeeting:
 def archived_events(meta, prefixes=()):
     grouped = OrderedDict()
     approvals = set(meta.get("intelligence_approved", ()))
-    for index, row in enumerate(meta["segments"]):
+    segments = meta["segments"]
+    for index, row in enumerate(segments):
         quote = row["text"]
-        for event in extract(quote, prefixes):
-            event_id = _event_id(event["kind"], event["text"], quote)
+        at = _seconds(row.get("start"))
+        if at is not None and at >= meta["duration"]:
+            at = None
+        ref = {"id": str(index + 1), "index": index, "at": at, "quote": quote,
+               "speaker": row.get("speaker") if row.get("speaker_manual") else ""}
+        candidates = [(event, ref) for event in extract(quote, prefixes)]
+        if index+1 < len(segments):
+            following = segments[index+1]
+            start_next, end = _seconds(following.get("start")), _seconds(row.get("end"))
+            speaker = row.get("speaker")
+            if (speaker == following.get("speaker") and not (row.get("overlap") or following.get("overlap"))
+                    and _adjacent({"end": end}, {"at": start_next}, 1.25 if speaker else .6)):
+                continued = _linked_candidates(ref, {"quote": following["text"]}, prefixes)
+                if continued:
+                    full = {**ref, "quote": quote+" "+following["text"], "indices": [index,index+1]}
+                    candidates = [(event, source) for event, source in candidates
+                                  if not any(item["kind"] == event["kind"] for item in continued)]
+                    candidates.extend((event, full) for event in continued)
+        for event, source in candidates:
+            event_id = _event_id(event["kind"], event["text"], source["quote"])
             signature = (event["kind"], _key(event["text"]))
             if signature in grouped and event_id not in approvals:
                 continue
-            at = _seconds(row.get("start"))
-            if at is not None and at >= meta["duration"]:
-                at = None
-            grouped[signature] = {**event, "id": event_id, "confirmed": event_id in approvals,
-                                  "ref": {"id": str(index + 1), "index": index, "at": at, "quote": quote,
-                                          "speaker": row.get("speaker") if row.get("speaker_manual") else ""}}
+            grouped[signature] = {**event, "id": event_id, "confirmed": event_id in approvals, "ref": source}
     return list(grouped.values())

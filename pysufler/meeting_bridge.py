@@ -768,6 +768,8 @@ class MeetingBridge(QObject):
         self._ticket += 1
         serial, owner = self._ticket, weakref.ref(self)
         self.error, self.job, self.message = "", kind, label
+        if kind == "assistantMemory":
+            self.backend.diagnostics.start_copilot()
         token = self.token = CancellationToken()
         def send(signal, payload):
             obj = owner()
@@ -798,6 +800,8 @@ class MeetingBridge(QObject):
         self.job, self.token = "", None
         self.workflow_state = None
         self.message, self.error = result.get("message", ""), result.get("error", "")
+        if self.error and kind != "assistantMemory":
+            self.backend.diagnostics.error("meeting")
         if kind == "assistantMemory":
             for identifier, status, reason in result.get("sourceChecks", ()):
                 self.live_sources.checked(identifier, status, reason)

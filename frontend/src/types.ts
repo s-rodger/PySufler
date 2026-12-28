@@ -127,6 +127,14 @@ export interface Library {
 }
 export interface State {
   library?:Library
+  diagnostics?:{
+    version:string;commit:string;uptimeSeconds:number;profile:{scope:string;route:string}
+    services:{ai:string;stt:string;tts:string;sourcesByState:Record<string,number>}
+    capture:{assistant:boolean;meeting:boolean;paused:boolean;mic:boolean;sys:boolean;assistantSeconds:number|null;meetingSeconds:number|null}
+    queue:{running:boolean;stage:string;counts:Record<string,number>}
+    resources:{cpuThreads:number|null;audioBufferBytes:number|null;localGpu?:{freeMiB?:number;totalMiB?:number;loadPercent?:number}|null}
+    latencySeconds:Record<string,number>;recentErrors:{code:string;at:number}[]
+  }
   answerSource?:'llm'|'memory'|'mixed'|'current'|'sources'|'copilot'
   memoryAuto?:boolean
   memoryAnswer?:{status:string;sources:MemoryFact[];degraded?:boolean;details?:boolean;copilot?:boolean;
