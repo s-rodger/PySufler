@@ -427,6 +427,8 @@ class AudioCapture:
         self.settings = {}
         self.stream = self.system_stream = self.system_pa = None
         self._system_reader_thread = None
+        self._system_stop_event = threading.Event()
+        self._devices_lock = threading.RLock()
         self.stop_event = threading.Event()
         self.frames_lock = threading.Lock()
         self.system_frames_lock = threading.Lock()
@@ -489,6 +491,10 @@ class AudioCapture:
         self.stream.start()
 
     def start(self, settings, stop_event):
+        with self._devices_lock:
+            return self._start(settings, stop_event)
+
+    def _start(self, settings, stop_event):
         self.close()
         self._prepare(settings, stop_event)
         system_enabled = settings.get("system_audio_enabled", False)
@@ -554,9 +560,10 @@ class AudioCapture:
             format=pyaudio.paInt16, channels=channels, rate=source_rate,
             input=True, input_device_index=device_index, frames_per_buffer=1024,
         )
+        self._system_stop_event = threading.Event()
         self._system_reader_thread = threading.Thread(
             target=self._system_audio_reader,
-            args=(channels, source_rate, self.system_stream, self.stop_event), daemon=True,
+            args=(channels, source_rate, self.system_stream, self._system_stop_event), daemon=True,
         )
         self._system_reader_thread.start()
 
@@ -609,33 +616,49 @@ class AudioCapture:
             self._buffer_full()
 
     def _close_system_audio(self):
+        with self._devices_lock:
+            self._release_system_audio()
+
+    def _release_system_audio(self):
+        self._system_stop_event.set()
+        self.system_audio_active = False
         reader = self._system_reader_thread
         if reader is not None:
-            reader.join(timeout=3)
-            if reader.is_alive():
-                raise RuntimeError("системный аудиопоток ещё завершается; повторите остановку")
+            if reader.ident is not None:
+                reader.join(timeout=3)
+                if reader.is_alive():
+                    raise RuntimeError("системный аудиопоток ещё завершается; повторите остановку")
             self._system_reader_thread = None
-        if self.system_stream is not None:
-            self.system_stream.stop_stream()
-            self.system_stream.close()
-            self.system_stream = None
-        if self.system_pa is not None:
-            self.system_pa.terminate()
-            self.system_pa = None
-        self.system_audio_active = False
+        stream, self.system_stream = self.system_stream, None
+        driver, self.system_pa = self.system_pa, None
+        try:
+            if stream is not None:
+                stream.stop_stream()
+        finally:
+            # PyAudio owns its streams and closes them in terminate(). A direct
+            # close here would let terminate retry a failed native close.
+            if driver is not None:
+                driver.terminate()
+            elif stream is not None:
+                stream.close()
 
     def close(self):
-        self.running = False
-        self.stop_event.set()
-        # Never close or terminate PortAudio while its reader is still running.
-        self._close_system_audio()
-        self._close_mic()
+        with self._devices_lock:
+            self.running = False
+            self.stop_event.set()
+            try:
+                self._release_system_audio()
+            finally:
+                self._close_mic()
 
     def _close_mic(self):
-        if self.stream is not None:
-            self.stream.stop()
-            self.stream.close()
-            self.stream = None
+        with self._devices_lock:
+            stream, self.stream = self.stream, None
+            if stream is not None:
+                try:
+                    stream.stop()
+                finally:
+                    stream.close()
 
     def _update_audio_level(self, indata, source="mic"):
         samples = indata.astype(np.float32)

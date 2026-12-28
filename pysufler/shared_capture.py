@@ -65,7 +65,6 @@ class SharedCapture(AudioCapture):
             if new_sys:
                 if device.system_stream is not None:
                     device._close_system_audio()
-                device.stop_event = threading.Event()
                 device.start_system_audio()
                 device.system_audio_active = True
         except Exception as exc:
@@ -77,7 +76,6 @@ class SharedCapture(AudioCapture):
         if "mic" not in sources:
             device._close_mic()
         if "sys" not in sources:
-            device.stop_event.set()
             device._close_system_audio()
         return "Слушаю..."
 

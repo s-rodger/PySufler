@@ -1514,8 +1514,6 @@ class WebBackend(QObject):
 
     def interrupt(self):
         """A missing renderer must not leave unattended inputs or AI active."""
-        self.library.close()
-        self.library.reset()
         self._cancel_stt_probe()
         self.agent.cancel()
         self._end_meeting_answer("cancelled")
@@ -1523,7 +1521,11 @@ class WebBackend(QObject):
         self._meeting_flush.clear()
         self.sample_recorder.cancel()
         self.speech.stop()
-        self.session.interrupt()
+        try:
+            self.session.interrupt()
+        finally:
+            self.library.close()
+            self.library.reset()
         self._pending_answer = self._retry = None
         self._record_started = self._stt_started = self._ai_started = None
         self.state.update(status="Готов к работе",
@@ -1532,15 +1534,25 @@ class WebBackend(QObject):
                           error={"message": "Окно интерфейса перезапущено. Запись и AI остановлены.", "retry": False})
 
     def close(self):
+        if self._closed:
+            return
         self._closed = True
-        self.library.close()
         self._cancel_stt_probe()
         self.agent.cancel()
+        self.session.cancel_transcription()
+        self.session.cancel_answer(notify=False)
         self.sample_recorder.cancel()
         self.speech.stop()
-        self.tunnel.disconnect()
         self.timer.stop()
         self._job += 1
         if self._job_token:
             self._job_token.cancel()
-        self.session.close()
+        try:
+            try:
+                self.library.close()
+            finally:
+                self.session.close()
+        finally:
+            self.speech.close()
+            self.tunnel.disconnect()
+            self.session.wait_for_idle(timeout=2)

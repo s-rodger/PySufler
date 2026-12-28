@@ -557,9 +557,11 @@ def play_pcm(blocks, rate, channels, profile, token):
         token.check()
         stream.stop()
     finally:
-        if stream.active:
-            stream.abort()
-        stream.close()
+        try:
+            if stream.active:
+                stream.abort()
+        finally:
+            stream.close()
 
 
 class SpeechService:
@@ -571,6 +573,8 @@ class SpeechService:
         self._lock = threading.RLock()
         self._token = None
         self._running = False
+        self._worker = None
+        self._closed = False
         self.synthesis_seconds = None
 
     def telemetry(self):
@@ -590,26 +594,41 @@ class SpeechService:
 
     def _enqueue(self, job):
         with self._lock:
+            if self._closed:
+                return
             if len(self._jobs) >= 5:
                 raise ValueError("Очередь озвучивания заполнена.")
             self._jobs.append(job)
             if self._running:
                 return
             self._running = True
-            threading.Thread(target=self._run, daemon=True).start()
+            self._worker = threading.Thread(target=self._run, daemon=True)
+            self._worker.start()
 
     def stop(self):
         with self._lock:
             self._jobs.clear()
-            if self._token:
+            if self._token and not self._token.event.is_set():
                 self._token.cancel()
-            self.notify("idle", "Озвучивание остановлено")
+            if not self._closed:
+                self.notify("idle", "Озвучивание остановлено")
+
+    def close(self, timeout=3):
+        with self._lock:
+            self._closed = True
+            self.stop()
+            worker = self._worker
+        if worker is not None and worker is not threading.current_thread():
+            worker.join(timeout)
+            return not worker.is_alive()
+        return worker is None
 
     def _run(self):
         while True:
             with self._lock:
                 if not self._jobs:
                     self._running, self._token = False, None
+                    self._worker = None
                     return
                 text, profile, files, preview = self._jobs.popleft()
                 token = self._token = CancellationToken()

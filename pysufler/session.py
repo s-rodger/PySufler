@@ -35,6 +35,7 @@ class SessionController:
         self.stop_event = threading.Event()
         self._live_stop = threading.Event()
         self._lock = threading.RLock()
+        self._capture_lock = threading.RLock()
         self._workers = set()
         self._answer_pending = None
         self._preview = ""
@@ -66,7 +67,11 @@ class SessionController:
         self.stop_recording(_generation=generation, _limit=True)
 
     def configure(self, settings):
-        if self.audio.running:
+        with self._capture_lock:
+            return self._configure(settings)
+
+    def _configure(self, settings):
+        if self._closed or self.audio.running:
             raise RuntimeError("Остановите запись перед изменением настроек")
         with self._lock:
             self.cancel_transcription()
@@ -84,6 +89,10 @@ class SessionController:
             return connection_changed
 
     def start_recording(self, settings):
+        with self._capture_lock:
+            return self._start_recording(settings)
+
+    def _start_recording(self, settings):
         if self.audio.running:
             raise RuntimeError("Запись уже идёт")
         self.configure(settings)
@@ -99,8 +108,12 @@ class SessionController:
         return status
 
     def stop_recording(self, *, _generation=None, _limit=False):
+        with self._capture_lock:
+            self._stop_recording(_generation, _limit)
+
+    def _stop_recording(self, _generation, _limit):
         with self._lock:
-            if _generation is not None and not self.is_current(_generation):
+            if not self.is_current(self.generation if _generation is None else _generation):
                 return
             if _limit:
                 self._stt_limit_reached = True
@@ -578,7 +591,7 @@ class SessionController:
         self.diagnostic(settings.get("diagnostic_mode", False), event, **metrics)
 
     def clear(self):
-        with self._lock:
+        with self._capture_lock, self._lock:
             self.cancel_transcription()
             self.cancel_answer(notify=False)
             self.generation += 1
@@ -594,6 +607,10 @@ class SessionController:
 
     def interrupt(self):
         """Stop capture without final transcription, retaining completed turns."""
+        with self._capture_lock:
+            self._interrupt()
+
+    def _interrupt(self):
         with self._lock:
             self.cancel_transcription()
             self.cancel_answer(notify=False)
@@ -607,11 +624,14 @@ class SessionController:
             self.audio.discard_audio()
 
     def close(self):
-        with self._lock:
-            self._closed = True
-            self.on_status = self.on_transcript = self.on_answer = lambda *args: None
-            self.on_generation = None
-        self.interrupt()
+        with self._capture_lock:
+            with self._lock:
+                if self._closed:
+                    return
+                self._closed = True
+                self.on_status = self.on_transcript = self.on_answer = lambda *args: None
+                self.on_generation = self.on_source_transcript = self.on_timed_source = None
+            self._interrupt()
 
     def wait_for_idle(self, timeout=5):
         """Bounded wait for tests/shutdown; network requests retain their timeouts."""
