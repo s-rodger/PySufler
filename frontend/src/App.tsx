@@ -17,6 +17,7 @@ import { SpeechControls, Voice } from './Voice'
 import './stage3.css'
 import { useNative } from './useNative'
 import { SafeMarkdown } from './Markdown'
+import { CopilotSources } from './CopilotSources'
 import { ServiceStatus, sourceState } from './Status'
 import brandMark from '../../assets/brand/pysufler-mark.svg'
 import { AboutDialog, AboutDetails } from './About'
@@ -119,6 +120,8 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
       {source==='copilot'&&<small>Локальная память · подтверждённые записи текущего профиля</small>}
       {source!=='current'&&<small>Разрешённые подключения · {external.length?external.join(', '):'нет подходящих инструментов'}</small>}
       {source==='copilot'&&<small>Общие знания · выбранная прямая модель, когда не требуются данные встречи</small>}
+      {source!=='current'&&<CopilotSources key={state.activeProfile} sources={state.copilotAvailability?.sources||[]}
+        busy={state.generating} send={send}/>}
     </details>}
     {copilot&&!!state.preparation?.length&&<ul className="copilot-checks" aria-label="Подготовка помощника">
       {state.preparation.map(check=><li key={check}>{check}</li>)}
@@ -163,17 +166,27 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
             <summary>Подробнее и источники · {state.memoryAnswer.copilotSources.length}</summary>
             {state.memoryAnswer.copilotSources.map((row,index)=><article key={index}>
               <strong>{row.title}{row.turn?' · реплика '+row.turn:''}{row.source?' · '+row.source.toUpperCase():''}</strong>
-              {row.received&&<small>Получено {new Date(row.received).toLocaleString('ru-RU')}</small>}
+              {row.received&&<small>Получено {new Date(row.received).toLocaleString('ru-RU')}{row.viaHub?' · через Hub, свежесть источника не подтверждена':''}</small>}
               <p>{row.text}</p>
               {row.url&&<button type="button" className="time-link" title={row.url}
                 onClick={()=>void send('copilot:open',{index})}>Открыть источник <ArrowUpRight size={14}/></button>}
             </article>)}
           </details>}
           {!!state.memoryAnswer?.unavailable?.length&&<p className="copilot-unavailable" role="status">
-            Проверка недоступна · {state.memoryAnswer.unavailable.join(', ')}
+            {state.memoryAnswer.status==='ready'?'Неполный результат':'Проверка недоступна'} · {state.memoryAnswer.unavailable.join(', ')}
           </p>}
         </div>
-        <footer>{state.answer&&!state.generating&&(source==='llm'?state.ui.quickAnswers:state.memoryAnswer?.status==='ready'&&!state.memoryAnswer?.details)?
+        <footer>{copilot&&state.answer&&!state.generating?<div className="copilot-answer-actions">
+          <button type="button" className="time-link" onClick={()=>{
+            const node=answer.current?.querySelector<HTMLDetailsElement>('.copilot-evidence,.assistant-citations')
+            if(node){node.open=true;node.scrollIntoView({block:'nearest'})}
+          }} disabled={!(state.memoryAnswer?.copilotSources?.length||state.memoryAnswer?.sources.length)}>Источники</button>
+          <button type="button" className="time-link" disabled={!question.trim()} onClick={()=>request(true)}>Обновить</button>
+          <button type="button" className="time-link" onClick={()=>{
+            if(folded)void send('ui:update',{compactQuestionCollapsed:false})
+            questionArea.current?.focus();questionArea.current?.select()
+          }}>Уточнить</button>
+        </div>:state.answer&&!state.generating&&(source==='llm'?state.ui.quickAnswers:state.memoryAnswer?.status==='ready'&&!state.memoryAnswer?.details)?
           <button className="time-link" disabled={!question.trim()} onClick={()=>request(true)}>Подробнее и источники<ArrowUpRight size={14}/></button>:
           <span>{state.generating?'Можно остановить в любой момент':'Проверьте ответ перед использованием'}</span>}
           <span>{state.answer.length.toLocaleString('ru-RU')} зн.</span></footer>
@@ -218,7 +231,8 @@ function Profiles({state,send}: {state:State;send:Send}) {
     edit(value)
   }
   const viaHub = !!draft && throughHub(draft)
-  const locked = !!(draft?.gateway || original?.hasKey)
+  const pairedHub = original?.pairedHub === true
+  const locked = !!(draft?.gateway || original?.hasKey || pairedHub)
   const sameSource = original && draft && original.scope === draft.scope &&
     original.settings.llm_url === draft.settings.llm_url && original.settings.llm_api_type === draft.settings.llm_api_type &&
     (original.settings.auth_method || 'bearer') === (draft.settings.auth_method || 'bearer')
@@ -239,6 +253,8 @@ function Profiles({state,send}: {state:State;send:Send}) {
       <ProfileCard key={p.id} profile={p} provider={p.gateway ? 'ПочтаТех AI' : providerName(p.provider)}
         selected={draft?.id === p.id} active={p.id === state.activeProfile} onClick={() => edit(p)}/>)}</div>
     {!gateway&&<Button disabled={dirty} onClick={()=>void send('gateway:setup')}><ShieldCheck size={16}/>Подключить ПочтаТех AI</Button>}
+    <Button disabled={dirty||state.audio.recording||state.generating}
+      onClick={()=>void send('hub:pair')}><ShieldCheck size={16}/>Подключить AI Agent Hub</Button>
     <Button variant="ghost" onClick={create}><Plus size={16}/>Добавить подключение</Button></section>
     <div className="profile-detail">{draft?<><div className="editor-heading"><div><span className="eyebrow">ПОДКЛЮЧЕНИЕ</span><h2>{draft.id?draft.name:'Новый AI-профиль'}</h2></div>{dirty&&<span className="badge dirty">Не сохранено</span>}</div>
       <div className="form-grid"><Field label="Название"><input value={draft.name} maxLength={80} onChange={e=>patch({name:e.target.value})}/></Field><Field label="Область"><Combo label="Область профиля" disabled={locked} value={draft.scope} options={[{id:'personal',label:'Личный'},{id:'work',label:'Рабочий'}]} onChange={scope=>patch({scope:scope as Profile['scope']})}/></Field>
@@ -258,17 +274,23 @@ function Profiles({state,send}: {state:State;send:Send}) {
       <Field label="Авторизация"><Combo label="Способ авторизации" value={draft.settings.auth_method||'bearer'}
         options={authTypes} disabled={locked||viaHub} onChange={auth_method=>settings({auth_method})}/></Field>
       </div>
-      {draft.gateway ? <p className="hint profile-help">Адрес, формат API и авторизация меняются в защищённом окне.</p>
+      {pairedHub ? <div className="secret-card"><ShieldCheck size={22}/><div>
+        <strong>Локальный допуск защищён Windows DPAPI</strong>
+        <p>Профиль подключён через сопряжение. Обновите список после назначения модели в Hub.</p>
+      </div><Button disabled={dirty||state.audio.recording||state.generating}
+        onClick={()=>void send('hub:pair')}>Сопрячь повторно</Button></div> :
+      <>{draft.gateway ? <p className="hint profile-help">Адрес, формат API и авторизация меняются в защищённом окне.</p>
         : locked && <p className="hint profile-help">Ключ привязан к адресу. Для смены провайдера или адреса удалите ключ и задайте его заново.</p>}
       <div className="secret-card"><ShieldCheck size={22}/><div><strong>{(original||draft).hasKey?'Ключ защищён Windows DPAPI':'API-ключ не задан'}</strong><p>Ключ вводится в отдельном окне и доступен только вашей учётной записи Windows.</p></div><Button disabled={!draft.id||dirty} title={!draft.id?'Сначала сохраните профиль':undefined} onClick={()=>void (draft.gateway?send('gateway:setup'):send('secret:edit',{id:draft.id}))}>{draft.gateway?'Настроить шлюз':(original||draft).hasKey?'Изменить':'Задать ключ'}</Button>{(original||draft).hasKey&&<IconButton label="Удалить ключ" onClick={()=>setConfirm({title:'Удалить ключ этого профиля?',action:()=>{void send('secret:remove',{id:draft.id});setConfirm(null)}})}><Trash2 size={16}/></IconButton>}</div>
+      </>}
       <Section title="Модель" description={viaHub?'Модель назначается в Hub.':'Один ключ профиля для всех доступных моделей.'}
         action={<Button disabled={!draft.id||dirty||original?.availability==='busy'} title={dirty?'Сохраните профиль перед запросом моделей':undefined}
           onClick={()=>void send('models:refresh',{id:draft.id})}><RefreshCw size={15}/>Обновить</Button>}>
         <div className="form-grid">
           <Field label="Выбрать из списка"><Combo label="Список моделей" searchable value={draft.settings.llm_model}
             options={chatOptions(listing)} onChange={model=>settings({llm_model:model})}/></Field>
-          <Field label="Или указать model ID вручную"><input aria-label="ID модели" placeholder="Точный идентификатор модели"
-            value={draft.settings.llm_model} onChange={e=>settings({llm_model:e.target.value})}/></Field>
+          {!pairedHub&&<Field label="Или указать model ID вручную"><input aria-label="ID модели" placeholder="Точный идентификатор модели"
+            value={draft.settings.llm_model} onChange={e=>settings({llm_model:e.target.value})}/></Field>}
         </div>
         <ModelCatalog profile={listing} selected={draft.settings.llm_model} select={model=>settings({llm_model:model})}/>
       </Section>
@@ -277,7 +299,7 @@ function Profiles({state,send}: {state:State;send:Send}) {
       <button className="advanced-toggle" onClick={()=>setAdvanced(!advanced)}><SlidersHorizontal size={15}/>Расширенные настройки<ChevronRight size={15} className={advanced?'rotated':''}/></button>{advanced&&<div className="advanced"><Field label="Подключение, сек"><input type="number" min={1} max={120} value={draft.settings.connect_timeout} onChange={e=>settings({connect_timeout:Number(e.target.value)})}/></Field>{draft.settings.llm_api_type==='openwebui'&&<Field label="ID существующего чата (необязательно)"><input value={draft.settings.openwebui_chat_id||''} onChange={e=>settings({openwebui_chat_id:e.target.value})}/></Field>}{draft.settings.llm_api_type==='ollama'&&<div className="setting-row"><div><strong>Рассуждения модели</strong><p>Могут увеличить задержку и расход токенов</p></div><Toggle label="Рассуждения Ollama" checked={!!draft.settings.ollama_think} onChange={v=>settings({ollama_think:v})}/></div>}</div>}</Section>
       {draft.id&&<Section title="Проверка возможностей" action={<Button disabled={dirty||unsupported||!draft.settings.llm_model.trim()||original?.availability==='busy'} onClick={()=>void send('connection:check',{id:draft.id})}><Activity size={15}/>Проверить API</Button>}><div className="profile-probes"><Button disabled={dirty} onClick={()=>void send('connection:probe',{id:draft.id})}>Доступность</Button><span>{availabilityLabels[original?.availability||'unknown']}</span></div><Checks checks={original?.checks||{}}/></Section>}
     </>:<div className="detail-empty"><Layers3 size={36}/><h2>AI-профили</h2><p>Выберите профиль или создайте новый.<br/>Параметры и ключи хранятся независимо.</p><Button variant="primary" onClick={create}><Plus size={16}/>Создать профиль</Button></div>}</div></div></div>
-    {draft&&<div className="editor-footer">{draft.id&&<><IconButton label="Копировать профиль" onClick={()=>void send('profile:duplicate',{id:draft.id})}><Copy size={17}/></IconButton><IconButton label="Удалить профиль" disabled={state.profiles.length<2} onClick={()=>setConfirm({title:'Удалить профиль и его защищённый ключ?',action:()=>{void send('profile:delete',{id:draft.id});setDraft(null);setConfirm(null)}})}><Trash2 size={17}/></IconButton></>}<span className="spacer"/>{draft.id!==state.activeProfile&&draft.id&&<Button disabled={dirty||unsupported||state.audio.recording||!draft.settings.llm_model.trim()} onClick={()=>void send('profile:activate',{id:draft.id})}><Check size={15}/>Использовать</Button>}<Button onClick={()=>setDraft(null)}>Отмена</Button><Button variant="primary" disabled={!dirty||unsupported||!draft.name.trim()||!draft.settings.llm_url.trim()||(draft.id===state.activeProfile&&!draft.settings.llm_model.trim())} onClick={()=>void save()}>Сохранить профиль</Button></div>}
+    {draft&&<div className="editor-footer">{draft.id&&<>{!pairedHub&&<IconButton label="Копировать профиль" onClick={()=>void send('profile:duplicate',{id:draft.id})}><Copy size={17}/></IconButton>}<IconButton label="Удалить профиль" disabled={state.profiles.length<2} onClick={()=>setConfirm({title:'Удалить профиль и его защищённый ключ?',action:()=>{void send('profile:delete',{id:draft.id});setDraft(null);setConfirm(null)}})}><Trash2 size={17}/></IconButton></>}<span className="spacer"/>{draft.id!==state.activeProfile&&draft.id&&<Button disabled={dirty||unsupported||state.audio.recording||!draft.settings.llm_model.trim()} onClick={()=>void send('profile:activate',{id:draft.id})}><Check size={15}/>Использовать</Button>}<Button onClick={()=>setDraft(null)}>Отмена</Button><Button variant="primary" disabled={!dirty||unsupported||!draft.name.trim()||!draft.settings.llm_url.trim()||(draft.id===state.activeProfile&&!draft.settings.llm_model.trim())} onClick={()=>void save()}>Сохранить профиль</Button></div>}
     {confirm&&<Confirm title={confirm.title} onCancel={()=>setConfirm(null)} onConfirm={confirm.action}>Действие затронет только выбранное подключение.</Confirm>}</div>
 }
 
@@ -341,6 +363,9 @@ export function Workspace({state,send}: {state:State;send:Send}) {
     if(!text||state.generating)return
     if(!state.answerSource||state.answerSource==='llm'||state.answerSource==='current'){
       void send('answer:request',details?{question:text,details:true}:{question:text})
+    }else if((state.answerSource==='sources'||state.answerSource==='copilot')&&
+             state.copilotAvailability?.sources?.some(source=>source.tools.some(tool=>tool.granted))){
+      void send('answer:request',{question:text,details}).then(ok=>{if(!ok)setMemoryConsent({question:text,details})})
     }else setMemoryConsent({question:text,details})
   }
   useEffect(()=>{const keys=(e:KeyboardEvent)=>{if(document.querySelector('[role=dialog],.popover')||e.defaultPrevented)return;if((page==='assistant'||compact)&&e.ctrlKey&&e.key==='Enter'){e.preventDefault();request()}if(e.key==='Escape'&&state.generating){e.preventDefault();void send('answer:cancel')}if(e.ctrlKey&&e.key===','){e.preventDefault();setPage('settings')}};window.addEventListener('keydown',keys);return()=>window.removeEventListener('keydown',keys)},[state.generating,state.answerSource,send,page,compact])

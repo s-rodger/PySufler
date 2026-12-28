@@ -118,6 +118,13 @@ class ProfileStore:
             if (scope or item["scope"]) != "work":
                 raise RuntimeError("ПочтаТех AI доступен только в рабочем профиле.")
             gateway.validate_gateway(provider, url, method)
+        if item.get("template") == "agent-hub-v1":
+            if ((scope or item["scope"]) != "personal" or provider != "hub"
+                    or method != "bearer" or api_key is not None or url != item["settings"]["llm_url"]):
+                raise RuntimeError("Допуск, адрес и пространство Hub меняются только через сопряжение.")
+            if ("llm_model" in settings and settings["llm_model"] != item["settings"]["llm_model"]
+                    and settings["llm_model"] not in item.get("model_ids", [])):
+                raise RuntimeError("Обновите каталог и выберите назначенную модель Hub.")
         if (api_key is None and encrypted and
                 (url != item["settings"]["llm_url"] or provider != item["settings"]["llm_api_type"]
                  or method != item["settings"].get("auth_method", "bearer")
@@ -148,6 +155,8 @@ class ProfileStore:
 
     def duplicate(self, identifier):
         source = copy.deepcopy(self.record(identifier))
+        if source.get("template") == "agent-hub-v1":
+            raise RuntimeError("Не копируйте допуск Hub. Для другого пространства выполните сопряжение.")
         if source.get("template") == gateway.TEMPLATE:
             source.pop("template")
             source.update(api_key_dpapi="")
@@ -177,6 +186,12 @@ class ProfileStore:
         except (OSError, ValueError) as exc:
             raise OSError("Ключ профиля недоступен этому пользователю Windows") from exc
         result = dict(global_settings)
+        result.pop("_hub_link", None)
+        result.pop("_hub_space", None)
+        if item.get("template") == "agent-hub-v1":
+            if item.get("scope") != "personal" or not item.get("hub_link_dpapi") or key:
+                raise RuntimeError("Повторите сопряжение Hub в личном профиле.")
+            result.update(_hub_link=item["hub_link_dpapi"], _hub_space=item["hub_space"])
         result.update(auth_method="bearer", spoken_answers=False, _work_gateway=item.get("template") == gateway.TEMPLATE)
         result.update(copy.deepcopy(item["settings"]))
         result.update(openai_api_key=key, connection_scope=item["scope"],

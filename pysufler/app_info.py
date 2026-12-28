@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 
-VERSION='2.3.0-preview.1'
+VERSION='2.3.0-preview.2'
 APP_ID='PySufler.Modern.MeetingCopilot.Preview'
 ROOT=Path(getattr(sys,'_MEIPASS',Path(__file__).resolve().parents[1]))
 

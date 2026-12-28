@@ -72,7 +72,7 @@ def connection_identity(settings):
         ("active_profile_id", "legacy"),
         ("auth_method", "bearer"), ("spoken_answers", False),
         ("llm_url", ""), ("llm_model", ""), ("openai_api_key", ""),
-        ("openwebui_chat_id", ""), ("whisper_url", ""),
+        ("openwebui_chat_id", ""), ("whisper_url", ""), ("_hub_link", ""),
     ))
 
 
@@ -87,6 +87,11 @@ class ChatProvider:
             validate_gateway(settings["llm_api_type"], settings["llm_url"], settings.get("auth_method", "bearer"))
         self.settings["llm_url"] = completion_url(settings["llm_api_type"], settings["llm_url"])
         self.is_hub = uses_hub(self.settings)
+        self.paired = bool(settings.get("_hub_link"))
+        if self.paired and settings.get("connection_scope") == "work":
+            raise RuntimeError("Локальная интеграция Hub закрыта для рабочего профиля.")
+        if self.paired and (not self.is_hub or self.settings["llm_api_type"] != "hub"):
+            raise RuntimeError("Некорректная привязка AI Agent Hub.")
         if self.is_hub:
             validate_hub(self.settings["llm_url"], settings.get("openai_api_key") or "")
         self.transport = transport
@@ -123,6 +128,9 @@ class ChatProvider:
         return response
 
     def list_models(self):
+        if self.paired:
+            from .paired_hub import list_models
+            return safe_models(list_models(self.settings))
         token = self.settings.get("openai_api_key") or ""
         if self.is_hub:
             rows = list_hub_models(
@@ -183,7 +191,7 @@ class ChatProvider:
 
     def complete(self, question, history=()):
         self._require_chat()
-        if self.settings.get("_work_gateway"):
+        if self.settings.get("_work_gateway") or self.paired:
             return "".join(e.text for e in self.generate(question, history, stream=False) if e.kind == "text")
         payload = build_llm_request(self.wire_settings(), question, list(history))
         if payload is None:
@@ -212,6 +220,10 @@ class ChatProvider:
 
     def generate(self, question, history=(), *, token=None, stream=None, tools=(), messages=None):
         self._require_chat()
+        if self.is_hub and self.settings.get("_meeting_automatic"):
+            raise RuntimeError("Через Hub отправка вопроса требует вашего действия.")
+        if self.paired:
+            history = ()
         token = token or CancellationToken()
         stream = self.settings.get("stream_answers", True) if stream is None else stream
         if self.is_hub and self.settings.get("_hub_no_stream", False):
@@ -238,6 +250,10 @@ class ChatProvider:
             payload["max_tokens"] = int(self.settings.get("max_tokens", 300))
         if self.is_hub:
             self._prepare_hub_payload(payload)
+        if self.paired:
+            from .paired_hub import generate
+            yield from generate(self.settings, payload, stream, token)
+            return
         native = self.settings["llm_api_type"] in ("ollama", "ollama_generate")
         finished = False
         token_limit = False

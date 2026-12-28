@@ -21,6 +21,7 @@ from . import speaker_voices as voices
 from . import meeting_workflow as workflow
 from . import meeting_resources as resources
 from . import copilot
+from .copilot_access import LiveSources, ReadRoute, hub_tools
 from .meeting_queue import MeetingQueue, WORKFLOWS
 from . import meeting_memory as memory
 from .meeting_export import export
@@ -201,6 +202,9 @@ class MeetingBridge(QObject):
         self.reset()
 
     def reset(self):
+        if hasattr(self, "live_sources"):
+            self.live_sources.revoke()
+        self.live_sources = LiveSources()
         self._ticket += 1
         if self.token:
             self.token.cancel()
@@ -790,6 +794,13 @@ class MeetingBridge(QObject):
         self.workflow_state = None
         self.message, self.error = result.get("message", ""), result.get("error", "")
         if kind == "assistantMemory":
+            for identifier, status, reason in result.get("sourceChecks", ()):
+                self.live_sources.checked(identifier, status, reason)
+            if "hubTools" in result:
+                # Changed assignments require a fresh session permission.
+                if self.live_sources.hub != result["hubTools"]:
+                    self.live_sources.revoke()
+                self.live_sources.hub = result["hubTools"]
             self.backend._memory_response(result)
         if "current" in result:
             self.current = result["current"]
@@ -849,19 +860,30 @@ class MeetingBridge(QObject):
                                                  llm_allowed=authorized, details=details)}
         self._run("assistantMemory", "Ищу сведения в памяти", work)
 
-    def assistant_copilot(self, mode, question, *, details=False):
+    def copilot_tools(self, *, selected=True):
+        profile, scope = self.backend.agent.identity()
+        snapshot = self.backend.agent.service.store.snapshot(profile, scope)
+        return self.live_sources.tools(snapshot, self.backend.settings, selected=selected)
+
+    def assistant_copilot(self, mode, question, *, details=False, confirmed=False):
         settings = dict(self.backend.settings)
         if not self.lib or self.lib.key != partition(settings):
             raise RuntimeError("Выберите библиотеку профиля.")
         store = memory.MeetingMemory(self.lib)
         turns = self.backend.meeting.recent_evidence()
         vocabulary = self._dictionary() if mode == "copilot" else []
-        profile, scope = self.backend.agent.identity()
-        service = self.backend.agent.service
-        tools = [{**tool, "profile_id": profile, "scope": scope}
-                 for tool in copilot.available_tools(service.store.snapshot(profile, scope))]
+        _, scope = self.backend.agent.identity()
+        access = self.live_sources
+        route = ReadRoute(self.backend.agent.service, settings, access, confirmed=confirmed)
+        tools = self.copilot_tools()
+        focus = access.focus
+        routed, _, ambiguous = copilot.resolve(question, turns, focus)
+        tasks = [] if mode == "current" or ambiguous else copilot.plan(tools, routed, external_only=mode == "sources")
+        if mode != "current" and not ambiguous and not confirmed and not access.allows(tasks):
+            raise RuntimeError("Подтвердите выбранные источники для этого запроса.")
 
         def work(token, progress):
+            deadline = time.monotonic() + copilot.SEARCH_SECONDS
             memory_ready = True
             if mode == "copilot":
                 progress("Проверяю локальную память")
@@ -870,43 +892,56 @@ class MeetingBridge(QObject):
                 except (RuntimeError, ValueError, OSError, sqlite3.Error):
                     memory_ready = False
             return {"assistant": copilot.respond(mode, question, turns, store, vocabulary, settings,
-                                                  scope, service, tools, token, progress, details=details,
-                                                  memory_ready=memory_ready)}
+                                                  scope, route, tools, token, progress, details=details,
+                                                  memory_ready=memory_ready, focus=focus, deadline=deadline)}
         self._run("assistantMemory", "Выбираю источники", work)
 
-    def prepare_copilot(self, *, warm=False):
+    def prepare_copilot(self, *, warm=False, sources_only=False):
         profile, scope = self.backend.agent.identity()
         service = self.backend.agent.service
         settings = {**self.backend.settings, "connect_timeout": 4, "llm_timeout": 15}
         stt = self.backend.session.transcription
-        tools = copilot.available_tools(service.store.snapshot(profile, scope))
+        tools = [t for t in self.copilot_tools(selected=False) if t["connection_id"] != "paired-hub"]
 
         def work(token, progress):
             checks = []
-            progress("Проверяю распознавание")
-            health = stt.diagnostic_health(settings)
-            checks.append("STT: " + {"health_ok": "доступен по health", "cold": "модель ещё не загружена",
-                                      "not_ready": "сервер пока не готов"}.get(health.get("state"),
-                                                                             "доступность не подтверждена"))
+            source_checks, assigned = [], []
+            if not sources_only:
+                progress("Проверяю распознавание")
+                health = stt.diagnostic_health(settings)
+                checks.append("STT: " + {"health_ok": "доступен по health", "cold": "модель ещё не загружена",
+                                          "not_ready": "сервер пока не готов"}.get(health.get("state"),
+                                                                                 "доступность не подтверждена"))
             token.check()
-            progress("Проверяю модель AI")
             try:
-                provider = ProviderRegistry().create(settings)
-                models = provider.list_models()
-                visible = any(model.get("id") == settings.get("llm_model") if isinstance(model, dict)
-                              else model == settings.get("llm_model") for model in models)
-                checks.append("AI: " + ("модель в каталоге" if visible else "модель не подтверждена каталогом"))
-                if warm and copilot.direct_allowed(settings, scope):
-                    for event in provider.generate("Ответь одним словом: готов.", token=token, tools=(), stream=True):
-                        token.check()
-                        if event.kind == "text":
-                            checks.append("AI: получен первый фрагмент прогрева")
-                            break
-                elif warm:
-                    checks.append("Прогрев требует разрешённого прямого подключения")
+                if not sources_only:
+                    progress("Проверяю модель AI")
+                    provider = ProviderRegistry().create(settings)
+                    models = provider.list_models()
+                    visible = any(model.get("id") == settings.get("llm_model") if isinstance(model, dict)
+                                  else model == settings.get("llm_model") for model in models)
+                    checks.append("AI: " + ("модель в каталоге" if visible else "модель не подтверждена каталогом"))
+                    if warm and copilot.direct_allowed(settings, scope):
+                        for event in provider.generate("Ответь одним словом: готов.", token=token, tools=(), stream=True):
+                            token.check()
+                            if event.kind == "text":
+                                checks.append("AI: получен первый фрагмент прогрева")
+                                break
+                    elif warm:
+                        checks.append("Прогрев требует разрешённого прямого подключения")
             except (RuntimeError, ValueError, OSError):
                 checks.append("AI: проверка не завершилась")
             token.check()
+            if settings.get("_hub_link"):
+                progress("Проверяю назначения Hub")
+                try:
+                    assigned = hub_tools(settings, token)
+                    source_checks.append(("paired-hub", "ready", "" if assigned else "Нет назначенных поддерживаемых операций чтения"))
+                except Exception as exc:
+                    token.check()
+                    reason = _safe_error(exc)
+                    source_checks.append(("paired-hub", "error", reason))
+                    checks.append("Hub: каталог недоступен")
             routes = {tool["connection_id"]: tool["connection"] for tool in tools}
             for identifier, label in list(routes.items())[:copilot.MAX_CALLS]:
                 token.check()
@@ -919,16 +954,17 @@ class MeetingBridge(QObject):
                                   and live[t["name"]].get("annotations", {}).get("readOnlyHint") is True
                                   for t in granted)
                     checks.append(f"{label}: подтверждено инструментов чтения {matches} из {len(granted)}")
-                except (RuntimeError, ValueError, OSError):
-                    checks.append(f"{label}: каталог недоступен")
-                except Exception:
+                    source_checks.append((identifier, "ready" if matches else "blocked",
+                                          "" if matches else "Схемы или разрешения изменились"))
+                except Exception as exc:
                     token.check()
                     checks.append(f"{label}: каталог недоступен")
-            if not routes:
+                    source_checks.append((identifier, "error", _safe_error(exc)))
+            if not routes and not assigned:
                 checks.append("Подключения: нет разрешённых инструментов")
             elif len(routes) > copilot.MAX_CALLS:
                 checks.append("Проверены первые три подключения")
-            return {"preparation": checks}
+            return {"preparation": checks, "sourceChecks": source_checks, "hubTools": assigned}
         self._run("assistantMemory", "Готовлю помощника", work)
 
     def stop_preview(self):
@@ -1115,6 +1151,8 @@ class MeetingBridge(QObject):
                 return {}, proposals, not proposals
 
             def minutes():
+                if uses_hub(llm):
+                    return {}, [], "Для отправки расшифровки через Hub запустите анализ отдельно и подтвердите запрос."
                 notes = _analyze_saved(lib, meta, llm, detail, token, progress, plan["binding"])
                 return {"minutes": notes, "analysis_progress": None}, [], False
 

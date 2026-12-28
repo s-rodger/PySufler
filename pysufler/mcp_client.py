@@ -126,7 +126,7 @@ def _decode(data):
 
 class HTTPTransport:
     def __init__(self, url, api_key="", *, max_response_bytes=4 * 1024 * 1024,
-                 max_request_bytes=1024 * 1024, hub=False):
+                 max_request_bytes=1024 * 1024, hub=False, client=None):
         self.url = validate_url(url)
         if not isinstance(api_key, str) or any(not 0x21 <= ord(c) <= 0x7e for c in api_key):
             raise ValueError("Invalid MCP key")
@@ -136,7 +136,8 @@ class HTTPTransport:
         self.max_request_bytes = max_request_bytes
         self.session_id = None
         self.protocol_version = None
-        self._client = None
+        self._client = client
+        self._owns_client = client is None
 
     def reset(self):
         self.session_id = self.protocol_version = None
@@ -258,7 +259,8 @@ class HTTPTransport:
         finally:
             self.reset()
             if self._client:
-                await self._client.aclose()
+                if self._owns_client:
+                    await self._client.aclose()
                 self._client = None
 
 

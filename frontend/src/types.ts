@@ -5,7 +5,7 @@ export interface Profile {
   id: string; name: string; scope: 'personal' | 'work'; provider: string; hasKey: boolean
   settings: { llm_api_type: string; llm_url: string; llm_model: string; temperature: number; max_tokens: number;
     llm_timeout: number; connect_timeout: number; stream_answers: boolean; auth_method?: string; spoken_answers?: boolean; ollama_think?: boolean; openwebui_chat_id?: string }
-  checks: Record<string, string>; models: string[]; gateway?:boolean
+  checks: Record<string, string>; models: string[]; gateway?:boolean; pairedHub?:boolean
   availability?: Availability; route?: 'direct' | 'hub'
   catalog?: ModelEntry[]; catalogKnown?: boolean; legacyCatalog?: boolean; modelError?: number | 'generation' | null
 }
@@ -120,8 +120,8 @@ export interface State {
   memoryAuto?:boolean
   memoryAnswer?:{status:string;sources:MemoryFact[];degraded?:boolean;details?:boolean;copilot?:boolean;
     unavailable?:string[];copilotSources?:{kind:'external'|'current';title:string;text:string;
-      received?:string;url?:string;source?:string;turn?:number}[]}|null
-  copilotAvailability?:{external:string[];turns:number}
+      received?:string;url?:string;source?:string;turn?:number;viaHub?:boolean}[]}|null
+  copilotAvailability?:{external:string[];turns:number;sources?:CopilotSource[]}
   preparation?:string[]|null
   firstRun?:boolean
   voiceQuestion?:boolean
@@ -143,6 +143,10 @@ export interface State {
   devices: { inputs: {id: number; name: string}[]; loopbacks: {id: number; name: string}[] }
   history: Entry[]
   ui: { theme: 'dark' | 'light' | 'system'; collapsed: boolean; mode: 'full' | 'compact'; topmost: boolean; split: number;questionFont?:number;answerFont?:number;compactQuestionCollapsed?:boolean;quickAnswers?:boolean;onboardingDone?:boolean }
+}
+export interface CopilotSource {
+  name:string; profile:string; state:string; checked?:string|null; reason:string
+  tools:{id:string;name:string;selected:boolean;granted:boolean;canGrant:boolean}[]
 }
 export type Send = (action: string, payload?: object) => Promise<boolean>
 export type Page = 'assistant' | 'meetings' | 'profiles' | 'audio' | 'voice' | 'mcp' | 'history' | 'settings' | 'diagnostics' | 'memory'

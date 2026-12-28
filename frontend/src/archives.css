@@ -15,6 +15,10 @@
 .copilot-evidence article small{display:block;color:var(--muted);margin-top:.25rem}
 .copilot-evidence article p{margin:.35rem 0;white-space:pre-wrap}
 .copilot-unavailable{font-size:.84rem;color:var(--muted);overflow-wrap:anywhere}
+.copilot-source-list{margin-block:.45rem;display:grid;gap:.45rem;max-height:18rem;overflow:auto;overscroll-behavior:contain}
+.copilot-source-list details{padding:.35rem .55rem;border:1px solid var(--line);border-radius:8px;overflow-wrap:anywhere}
+.copilot-source-list .setting-row span{min-width:0;overflow-wrap:anywhere}
+.copilot-answer-actions{display:flex;flex-wrap:wrap;gap:.2rem .75rem;min-width:0}
 .connection-bar>.combo{min-width:0}
 .app-tooltip{overflow-wrap:anywhere;white-space:normal;max-width:min(270px,calc(100vw - 16px))}
 .modal-backdrop{z-index:1000}

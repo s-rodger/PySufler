@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 
 from pysufler import copilot
 from pysufler.meeting import MeetingContext
+from pysufler.copilot_access import LiveSources, ReadRoute
 from pysufler.integrations import IntegrationService
 from pysufler.mcp_connections import ConnectionStore
 from pysufler.streaming import CancellationToken, GenerationCancelled, GenerationEvent
@@ -97,7 +98,7 @@ class MeetingCopilotTest(unittest.TestCase):
         self.assertEqual(remote["url"], "https://demo.invalid/issue/42")
         self.assertIn("Статус: Закрыта", result["text"])
         self.assertIn("Ранее DEMO-42 была открыта", result["text"])
-        self.assertIn("на дату встречи", result["text"])
+        self.assertIn("указаны разные состояния", result["text"])
 
     def test_unavailable_source_does_not_hide_memory(self):
         store, service = Mock(), Mock()
@@ -161,3 +162,28 @@ class MeetingCopilotTest(unittest.TestCase):
         self.assertEqual(copilot.safe_link("https://a:b@demo.invalid/wiki"), "")
         self.assertEqual(copilot.safe_link("https://demo.invalid/wiki?pageId=42&token=secret"),
                          "https://demo.invalid/wiki?pageId=42")
+
+    def test_followup_uses_one_id_and_refuses_ambiguous_context(self):
+        turns = [{"text": "Ранее обсудили DEMO-42."}]
+        query, focus, ambiguous = copilot.resolve("А кто ответственный?", turns)
+        self.assertEqual(focus, "DEMO-42")
+        self.assertTrue(query.endswith("DEMO-42"))
+        self.assertFalse(ambiguous)
+        self.assertTrue(copilot.resolve("А кто ответственный?", [*turns, {"text":"Новая задача DEMO-8"}])[2])
+        self.assertEqual(copilot.resolve("MR уже принят?", [], "example/demo!4")[1], "example/demo!4")
+
+    def test_session_permission_is_tied_to_operation_scope_and_revocable(self):
+        access = LiveSources()
+        selected, = permitted(tool("jira_get_issue", ["issue_key"]))
+        selected["id"] = "test"
+        access.grant([selected], ["test"], "DEMO-42")
+        self.assertTrue(access.allows([(selected, {"issue_key": "DEMO-42"})]))
+        self.assertFalse(access.allows([(selected, {"issue_key": "DEMO-43"})]))
+        provider = Mock()
+        route = ReadRoute(provider, {}, access, confirmed=False)
+        access.revoke()
+        with self.assertRaises(PermissionError):
+            route.call(selected, {"issue_key": "DEMO-42"}, CancellationToken(), copilot=True)
+        provider.call.assert_not_called()
+        self.assertEqual(copilot.hub_operation("approved_jira.jira_get_issue"), "jira_issue")
+        self.assertIsNone(copilot.hub_operation("approved_jira.jira_delete_issue"))

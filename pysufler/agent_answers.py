@@ -10,6 +10,9 @@ class AgentAnswerService(AnswerService):
         self.integrations, self.notify, self.confirm = integrations, notify, confirm
 
     def generate(self, settings, question, history=(), *, token):
+        if settings.get("_hub_link"):
+            yield from super().generate(settings, question, (), token=token)
+            return
         notify = lambda kind, payload: self.notify(settings, token, kind, payload)
         contexts = settings.get("_agent_context", [])
         verified = (settings.get("_agent_tools_verified", False)

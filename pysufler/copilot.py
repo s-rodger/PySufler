@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from datetime import datetime, timezone
 import json
 import re
+import sqlite3
 import time
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -20,6 +21,7 @@ SEARCH_SECONDS = 12
 CURRENT = re.compile(r"\b(?:это|этот|этой|перед этим|только что|сейчас обсужда\w*|предложил\w*|сказал\w*|обсуждали|согласовали)\b", re.I)
 PAST = re.compile(r"\b(?:прошл\w*|предыдущ\w*|памят\w*|протокол\w*|договорились|решили)\b", re.I)
 MR = re.compile(r"(?<![\w/.-])([\w.-]+(?:/[\w.-]+)+)!(\d{1,9})\b")
+PAGE = re.compile(r"\b(?:page(?:\s+id)?|id\s+страницы|страниц[аыу])\s*[:#]?\s*(\d{1,16})\b", re.I)
 PROJECT = re.compile(r"(?<![\w/.-])([\w.-]+(?:/[\w.-]+)+)(?![\w/.-])")
 WORD = re.compile(r"[\w-]{3,}")
 STOP = {"какой", "какая", "какие", "когда", "пожалуйста", "скажи", "покажи", "найди", "обсуждали",
@@ -37,9 +39,13 @@ OPERATIONS = {
     "gitlab_get_merge_request": "gitlab_mr", "get_merge_request": "gitlab_mr",
     "gitlab_list_merge_requests": "gitlab_mrs", "list_merge_requests": "gitlab_mrs",
     "gitlab_list_projects": "gitlab_projects", "list_projects": "gitlab_projects",
+    "gitlab_get_project": "gitlab_project", "get_project": "gitlab_project",
     "gitlab_list_pipelines": "gitlab_pipelines", "list_pipelines": "gitlab_pipelines",
+    "gitlab_get_pipeline": "gitlab_pipeline", "get_pipeline": "gitlab_pipeline",
+    "gitlab_list_merge_request_pipelines": "gitlab_mr_pipelines", "list_merge_request_pipelines": "gitlab_mr_pipelines",
     "gitlab_list_branches": "gitlab_branches", "list_branches": "gitlab_branches",
     "gitlab_list_commits": "gitlab_commits", "list_commits": "gitlab_commits",
+    "gitlab_get_commit": "gitlab_commit", "get_commit": "gitlab_commit",
     "search": "search", "search_documents": "search", "search_knowledge": "search",
 }
 LABELS = {"current": "Текущее совещание", "memory": "Память встреч", "external": "Внешний источник"}
@@ -82,13 +88,23 @@ def _tool_name(name):
     return name
 
 
+def hub_operation(name):
+    """Hub prefixes assigned tools with a server ID; accept only canonical reads."""
+    namespace, dot, called = name.partition(".")
+    if not dot or not re.fullmatch(r"[a-z0-9_-]{1,80}", namespace):
+        return None
+    result = OPERATIONS.get(_tool_name(called))
+    return result if result != "search" else None
+
+
 def available_tools(snapshot):
     result = []
     for connection in snapshot["connections"]:
         if not connection["enabled"] or connection["kind"] not in ("http", "hub"):
             continue
         for item in connection["tools"]:
-            op = OPERATIONS.get(_tool_name(item["name"]))
+            name = item.get("name")
+            op = OPERATIONS.get(_tool_name(name)) if isinstance(name, str) else None
             if op and item.get("enabled") and item.get("readOnly") and item.get("autoRead"):
                 result.append({**item, "operation": op, "connection_id": connection["id"],
                                "connection": connection["name"], "transport": connection["kind"],
@@ -115,10 +131,10 @@ def _arguments(tool, question):
         args.update(issue_key=key, issue_id=key, issue=key, key=key)
     elif op == "jira_search" and jira and not key:
         args.update(query=phrase, jql="text ~ " + _jql_phrase(phrase))
-    elif op == "confluence_search" and wiki:
+    elif op == "confluence_search" and wiki and not PAGE.search(question):
         args.update(query=phrase, text=phrase, cql="type = page AND text ~ " + _jql_phrase(phrase))
     elif op == "confluence_page" and wiki:
-        match = re.search(r"\b(?:page(?:\s+id)?|id\s+страницы|страниц[аыу])\s*[:#]?\s*(\d{1,16})\b", question, re.I)
+        match = PAGE.search(question)
         if not match:
             return None
         args.update(page_id=match[1], id=match[1])
@@ -126,6 +142,20 @@ def _arguments(tool, question):
         args.update(project_id=project, project=project, merge_request_iid=mr[2], iid=mr[2])
     elif op == "gitlab_projects" and "gitlab" in lowered and "проект" in lowered and not project:
         args.update(search=phrase, query=phrase)
+    elif op == "gitlab_project" and project and "проект" in lowered and not mr:
+        args.update(project_id=project, project=project, id=project)
+    elif op == "gitlab_mr_pipelines" and mr and ("pipeline" in lowered or "пайплайн" in lowered):
+        args.update(project_id=project, project=project, merge_request_iid=mr[2], iid=mr[2])
+    elif op == "gitlab_commit" and project:
+        commit = re.search(r"\b(?:commit|коммит)\s+([0-9a-f]{7,40})\b", question, re.I)
+        if not commit:
+            return None
+        args.update(project_id=project, project=project, sha=commit[1], commit_sha=commit[1])
+    elif op == "gitlab_pipeline" and project:
+        pipeline = re.search(r"\b(?:pipeline|пайплайн)\s*#?\s*(\d{1,10})", question, re.I)
+        if not pipeline:
+            return None
+        args.update(project_id=project, project=project, pipeline_id=pipeline[1], id=pipeline[1])
     elif op in ("gitlab_mrs", "gitlab_pipelines", "gitlab_branches", "gitlab_commits") and gitlab and project:
         markers = {"gitlab_mrs": ("merge request", " mr"), "gitlab_pipelines": ("pipeline", "пайплайн"),
                    "gitlab_branches": ("ветк",), "gitlab_commits": ("коммит",)}
@@ -150,6 +180,11 @@ def _arguments(tool, question):
         spec = fields.get(field)
         if isinstance(spec, dict) and spec.get("type") == "integer":
             result[field] = 3
+    if op == "jira_issue":
+        if isinstance(fields.get("fields"), dict) and fields["fields"].get("type") == "string":
+            result["fields"] = "summary,status,assignee,updated,issuelinks" + (",comment" if "комментар" in lowered else "")
+        if isinstance(fields.get("comment_limit"), dict) and fields["comment_limit"].get("type") == "integer":
+            result["comment_limit"] = 3 if "комментар" in lowered else 0
     if not (result.keys() & args.keys()):
         return None
     try:
@@ -174,6 +209,37 @@ def plan(tools, question, *, external_only=False):
     return candidates
 
 
+def resolve(question, turns, focus=""):
+    """Carry one named resource, not a quoted turn or a guessed identifier."""
+    def references(text):
+        ids = {key for key in JIRA.findall(text.upper())}
+        ids.update(m[0] for m in MR.finditer(text))
+        ids.update("страница " + m[1] for m in PAGE.finditer(text))
+        return ids
+
+    named = references(question)
+    if named:
+        return question, next(iter(named)) if len(named) == 1 else "", False
+    if not re.search(r"эт\w+ задач|ответственн|MR\b|(?:где|какая).*инструкц|уже принят|статус", question, re.I):
+        return question, "", False
+    candidates = set().union(*(references(turn["text"]) for turn in turns[-5:]))
+    if re.search(r"\bMR\b|merge request", question, re.I):
+        candidates = {key for key in candidates if "!" in key}
+        focus = focus if "!" in focus else ""
+    elif re.search(r"инструкц|страниц", question, re.I):
+        candidates = {key for key in candidates if key.startswith("страница ")}
+        focus = focus if focus.startswith("страница ") else ""
+    elif re.search(r"задач|ответственн", question, re.I):
+        candidates = {key for key in candidates if JIRA.fullmatch(key)}
+        focus = focus if JIRA.fullmatch(focus) else ""
+    if focus:
+        candidates.add(focus)
+    if len(candidates) == 1:
+        key = next(iter(candidates))
+        return question + " " + key, key, False
+    return question, "", len(candidates) > 1
+
+
 def safe_link(value):
     if not isinstance(value, str) or len(value) > 1600 or re.search(r"[\s\\\x00-\x1f]", value):
         return ""
@@ -189,9 +255,9 @@ def safe_link(value):
 
 
 _TEXT_FIELDS = ("key", "title", "name", "summary", "status", "state", "assignee", "displayName",
-                "description", "text", "body", "message", "iid", "id", "updated_at")
+                "description", "text", "body", "message", "iid", "id", "updated_at", "updated", "when")
 _CONTAINERS = ("result", "data", "items", "results", "issues", "fields", "comments", "values",
-               "content", "structuredContent", "project", "merge_request", "links", "issuelinks")
+               "content", "structuredContent", "project", "merge_request", "links", "issuelinks", "version", "history")
 _URL_FIELDS = ("web_url", "html_url", "webUrl", "url")
 
 
@@ -227,16 +293,18 @@ def _evidence(value, limit=2800):
 
     walk(value, 0)
     translated = {"status": "Статус", "state": "Состояние", "assignee": "Ответственный",
-                  "updated_at": "Обновлено", "displayName": "Ответственный", "key": "Задача"}
+                  "updated_at": "Обновлено", "updated": "Обновлено", "when": "Дата версии",
+                  "displayName": "Ответственный", "key": "Задача"}
     lines = [f"{translated[field]}: {text}" if field in translated else text
              for field, text in dict.fromkeys(parts)]
     return " · ".join(lines)[:limit], next(iter(links), "")
 
 
-def _external(service, tasks, token):
+def _external(service, tasks, token, *, deadline=None):
     if not tasks:
         return [], []
     started = time.monotonic()
+    deadline = min(deadline if deadline is not None else float("inf"), started + SEARCH_SECONDS)
     workers = ThreadPoolExecutor(max_workers=MAX_CALLS, thread_name_prefix="CopilotRead")
     pending = {}
     results, unavailable = {}, []
@@ -248,7 +316,7 @@ def _external(service, tasks, token):
             pending[request] = (index, child, tool)
         while pending:
             token.check()
-            remaining = SEARCH_SECONDS - (time.monotonic() - started)
+            remaining = deadline - time.monotonic()
             if remaining <= 0:
                 unavailable.extend(row[2]["connection"] for row in pending.values())
                 break
@@ -263,6 +331,7 @@ def _external(service, tasks, token):
                     if not text:
                         raise RuntimeError("No matching evidence")
                     results[index] = {"kind": "external", "title": tool["connection"], "text": text,
+                                      "viaHub": tool.get("transport") in ("hub", "paired-hub"),
                                       "url": link, "received": datetime.now(timezone.utc).isoformat(timespec="seconds")}
                 except Exception:
                     unavailable.append(tool["connection"])
@@ -280,14 +349,13 @@ def direct_allowed(settings, scope):
 
 
 def respond(mode, question, turns, store, vocabulary, settings, scope, service, tool_snapshot,
-            token, progress, *, details=False, registry=None, memory_ready=True):
+            token, progress, *, details=False, registry=None, memory_ready=True, focus="", deadline=None):
     limit = 5 if details else 2
     current = choose_current(turns, question, limit) if mode in ("current", "copilot") else []
-    routed_question = question
-    if mode == "copilot" and not JIRA.search(question.upper()) and re.search(r"эт\w+ задач", question, re.I):
-        recent_keys = {key for turn in turns[-5:] for key in JIRA.findall(turn["text"].upper())}
-        if len(recent_keys) == 1:
-            routed_question += " " + next(iter(recent_keys))
+    routed_question, next_focus, ambiguous = resolve(question, turns, focus) if mode != "current" else (question, "", False)
+    if ambiguous:
+        return {"text": "Уточните, какую задачу, MR или страницу проверить. В разговоре упоминалось несколько объектов.",
+                "status": "clarify", "sources": [], "copilotSources": [], "unavailable": [], "copilot": True}
     tasks = plan(tool_snapshot, routed_question, external_only=mode == "sources") if mode != "current" else []
     history = mode == "copilot" and (PAST.search(question) or JIRA.search(routed_question.upper()) or not current and not tasks)
     memory = []
@@ -295,13 +363,20 @@ def respond(mode, question, turns, store, vocabulary, settings, scope, service, 
     if history and memory_ready:
         progress("Ищу в локальной памяти")
         try:
-            memory = store.candidates({}, routed_question, vocabulary)[:limit]
-        except (RuntimeError, ValueError, OSError):
+            unfinished = re.search(r"что\s+(?:ещ[её]\s+)?остал\w*\s+(?:сделать|выполнить)", question, re.I)
+            if unfinished and not JIRA.search(routed_question.upper()):
+                memory = store.search({"unfinished": True, "kind": "task"}, confirmed=True, limit=limit)["items"]
+            else:
+                memory = store.candidates({}, routed_question, vocabulary)[:limit]
+        except (RuntimeError, ValueError, OSError, sqlite3.Error):
             memory_unavailable = True
     token.check()
     if tasks:
         progress("Запрашиваю разрешённые источники")
-    external, unavailable = _external(service, tasks, token)
+    if deadline is not None and time.monotonic() >= deadline:
+        external, unavailable = [], [t["connection"] for t, _ in tasks]
+    else:
+        external, unavailable = _external(service, tasks, token, deadline=deadline)
     if memory_unavailable:
         unavailable.append("Локальная память")
     parts = []
@@ -309,8 +384,8 @@ def respond(mode, question, turns, store, vocabulary, settings, scope, service, 
     sources.extend(external)
     # Put the current status above older evidence. Never infer a live status
     # from a protocol, and keep both views visible if they might disagree.
-    if external:
-        parts.append("**Внешние сведения** — " + _literal(external[0]["text"][:360]))
+    for row in external[:(1 if current or memory else 2)]:
+        parts.append("**" + _literal(row["title"]) + "** — " + _literal(row["text"][:360]))
     if current and (details or not external or CURRENT.search(question)):
         text = current[0]["text"] if details else sentences(current[0]["text"])[0]
         parts.append("**Текущее совещание** — " + _literal(text))
@@ -320,7 +395,12 @@ def respond(mode, question, turns, store, vocabulary, settings, scope, service, 
         text = memory[0]["text"] if details else sentences(memory[0]["text"])[0]
         parts.append("**Подтверждённая запись из памяти** — " + _literal(text))
     if external and memory:
-        parts.append("Протокол описывает состояние на дату встречи. Для текущего состояния сверяйтесь с внешним источником.")
+        status = re.compile(r"\b(открыт\w*|закрыт\w*|accepted|merged|closed|opened|resolved|open)\b", re.I)
+        past, now = status.search(memory[0]["text"]), status.search(external[0]["text"])
+        if past and now and past[1].casefold()[:4] != now[1].casefold()[:4]:
+            parts.append("В протоколе и внешнем источнике указаны разные состояния. Сверьте обе ссылки.")
+        else:
+            parts.append("Протокол описывает состояние на дату встречи. Для текущего состояния сверяйтесь с внешним источником.")
     if mode == "sources" and not tasks:
         unavailable.append("Для вопроса нет подходящего разрешённого инструмента")
     if not parts and mode == "copilot" and not (tasks or CURRENT.search(question) or PAST.search(question)
@@ -343,4 +423,4 @@ def respond(mode, question, turns, store, vocabulary, settings, scope, service, 
     token.check()
     return {"text": "\n\n".join(parts) or "Подтверждённых сведений по вопросу не найдено.",
             "status": "ready" if parts else "unavailable", "details": details, "sources": memory,
-            "copilotSources": sources, "unavailable": unavailable, "copilot": True}
+            "copilotSources": sources, "unavailable": unavailable, "copilot": True, "focus": next_focus}
