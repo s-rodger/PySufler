@@ -581,16 +581,16 @@ class SpeechService:
         with self._lock:
             return {"queued": len(self._jobs), "synthesisSeconds": self.synthesis_seconds}
 
-    def enqueue(self, text, profile, files=(), *, work=False):
+    def enqueue(self, text, profile, files=(), *, work=False, echo_text=None):
         if work and profile.engine != "windows":
             raise ValueError("Для рабочего AI-профиля доступна озвучка Windows на этом ПК.")
         text = oral.prepare(text, expand=True, custom=profile.dictionary) if profile.pronounce else text.strip()
         if not text or len(text) > 8000:
             raise ValueError("Введите текст длиной от 1 до 8000 символов.")
-        self._enqueue((text, profile, files, None))
+        self._enqueue((text, profile, files, None, echo_text))
 
     def preview(self, data, profile):
-        self._enqueue(("", profile, (), data))
+        self._enqueue(("", profile, (), data, None))
 
     def _enqueue(self, job):
         with self._lock:
@@ -630,7 +630,7 @@ class SpeechService:
                     self._running, self._token = False, None
                     self._worker = None
                     return
-                text, profile, files, preview = self._jobs.popleft()
+                text, profile, files, preview, echo_text = self._jobs.popleft()
                 token = self._token = CancellationToken()
                 self.synthesis_seconds = None
                 if preview is None:
@@ -649,7 +649,8 @@ class SpeechService:
                 else:
                     rate, samples = wav_audio(b"".join(self.remote(profile, text, files, token)))
                     frames, channels = (samples,), samples.shape[1]
-                with closing(self._tracked(frames, text, token, rate, started if preview is None else None)) as tracked:
+                with closing(self._tracked(frames, echo_text or text, token, rate,
+                                           started if preview is None else None)) as tracked:
                     self.play(tracked, rate, channels, profile, token)
                 token.check()
                 with self._lock:

@@ -38,9 +38,14 @@ export interface VoiceProfile {
   temperature?:number; top_p?:number; top_k?:number; repetition_penalty?:number; stream_chunk_size?:number
   seed?:number|null; pause_ms?:number; pronounce?:boolean; dictionary?:string
 }
+export interface PronunciationRule {term:string; reading:string; context:string; stress:number; enabled:boolean}
+export interface PronunciationSettings {
+  enabled:boolean; accents:boolean; ipa:boolean; style:string; answer_style:string; rules:PronunciationRule[]
+}
 export interface SpeechState {
   active: string; profiles: VoiceProfile[]; state: string; message: string; devices: {id: string; name: string}[]
   queued?: number; synthesisSeconds?: number | null
+  pronunciation?:PronunciationSettings; pronunciationProfile?:string
   sampleIds?: string[]; recordingSample?: boolean; recordingSeconds?: number
   work?:boolean; samplePeak?:number; sampleInfo?:{id:string;seconds:number}[]
   home?:{state:string;message:string;managed:boolean;checking:boolean;pcm?:boolean;voices?:string[];device?:string;busy?:boolean;waiting?:number}

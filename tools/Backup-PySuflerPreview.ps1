@@ -2,7 +2,7 @@
 param(
     [Parameter(Mandatory)][ValidateSet('Backup','Verify','RestoreTo')][string]$Mode,
     [Parameter(Mandatory)][string]$Backup,
-    [string]$Source = "$env:APPDATA\PySufler-2.3-Preview-1\PySufler",
+    [string]$Source = "$env:APPDATA\PySufler-2.4-Preview-1\PySufler",
     [string]$Target
 )
 

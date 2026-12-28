@@ -44,3 +44,12 @@
   .home-link, .voice-entry {padding:13px}
   .phrase-box p {font-size:16px}
 }
+.pronunciation-rule {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
+  align-items: end;
+  gap: 8px 12px;
+  padding-block: 8px;
+}
+.pronunciation-tools { align-items: end; margin-block: 10px; }
+.pronunciation-tools .field { flex: 1 1 180px; }

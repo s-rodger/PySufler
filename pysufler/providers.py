@@ -14,6 +14,7 @@ from .model_catalog import CHAT_KINDS, NON_CHAT, catalog, kind_for, safe_models
 from .provider_errors import ProviderError, connection_error, http_error, timeout_error
 from .gateway import auth_headers, validate_gateway
 from .oral import SPOKEN_PROMPT
+from .pronunciation import answer_style
 from .streaming import CancellationToken, GenerationEvent, http_events, parse_tool_calls
 
 
@@ -183,11 +184,12 @@ class ChatProvider:
         if self.wire_settings()["llm_api_type"] == "openai":
             payload["max_tokens"] = int(self.settings.get("max_tokens", 300))
         if self.settings.get("spoken_answers"):
+            speech_prompt = SPOKEN_PROMPT + answer_style(self.settings)
             if "messages" in payload and payload["messages"] and payload["messages"][0]["role"] == "system":
                 first = payload["messages"][0]
-                payload["messages"][0] = {**first, "content": first["content"] + "\n" + SPOKEN_PROMPT}
+                payload["messages"][0] = {**first, "content": first["content"] + "\n" + speech_prompt}
             elif "prompt" in payload:
-                payload["system"] = (payload.get("system", "") + "\n" + SPOKEN_PROMPT).strip()
+                payload["system"] = (payload.get("system", "") + "\n" + speech_prompt).strip()
 
     def complete(self, question, history=()):
         self._require_chat()

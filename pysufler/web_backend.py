@@ -7,7 +7,7 @@ import threading
 import time
 import uuid
 import weakref
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from urllib.parse import urlsplit, urlunsplit
 from pathlib import Path
 import sys
@@ -41,7 +41,8 @@ from .echo import PlaybackEcho
 from .speech import SpeechProfile, SpeechProfiles, SpeechService, TEST_TEXT, available_voices, output_devices
 from .voice_samples import MAX_SECONDS, SampleRecorder
 from .xtts_tunnel import HomeTunnel, OWNER_URL, DEMO_URL
-from . import oral
+from . import oral, pronunciation
+from .pronunciation_store import PronunciationStore
 from . import copilot
 from .meeting_intelligence import task_prefixes
 
@@ -129,6 +130,7 @@ class WebBackend(QObject):
         self.events.speech.connect(self._speech_result)
         self.events.voice_catalog.connect(self._voice_catalog_result)
         self.speech_profiles = self._load_speech_profiles(self.settings)
+        self._pronunciation_cache = (None, None)
         self.speech_echo = PlaybackEcho()
         self.tunnel = HomeTunnel()
         self._tunnel_state = self.tunnel.snapshot()
@@ -484,6 +486,7 @@ class WebBackend(QObject):
         if self._meeting_running:
             self.meeting.finish(self._meeting_running, "running")
         runtime = self.session.settings
+        runtime["_spoken_style"] = self._pronunciation()[1]["answer_style"]
         runtime["_meeting_automatic"] = automatic
         runtime["_quick_answers"] = not details and self.ui.get("quickAnswers", False)
         runtime["_meeting_details"] = details
@@ -1354,6 +1357,7 @@ class WebBackend(QObject):
         if samples != self._sample_cache[0]:
             self._sample_cache = (samples, store.sample_info())
         return {**self._speech_state, **store.public(), **self.speech.telemetry(),
+                "pronunciation": self._pronunciation()[1], "pronunciationProfile": self.profiles.active_id,
                 "sampleIds": list(samples), "sampleInfo": self._sample_cache[1],
                 "home": self.tunnel.snapshot(), "work": self.settings.get("connection_scope") == "work",
                 "samplePeak": self.sample_recorder.peak() if self.sample_recorder.active else 0,
@@ -1405,7 +1409,14 @@ class WebBackend(QObject):
         self.speech_profiles.add_samples([data], consent=True, replace=self._replacing)
         self._speech_result("idle", "Проверка сигнала пройдена. Прослушайте запись.")
 
-    def _speak(self, text, *, answer=False, profile=None):
+    def _pronunciation(self):
+        store = PronunciationStore(self.profiles.path.parent, self.profiles.active_id,
+                                   self.settings.get("connection_scope", "personal"))
+        if self._pronunciation_cache[0] != store.path:
+            self._pronunciation_cache = (store.path, store.read())
+        return store, self._pronunciation_cache[1]
+
+    def _speak(self, text, *, answer=False, profile=None, comparison=None, pronunciation_options=None):
         if self.sample_recorder.active:
             raise ValueError("Сначала завершите запись голосового образца.")
         profile = profile or self.speech_profiles.profiles[self.speech_profiles.active]
@@ -1414,7 +1425,14 @@ class WebBackend(QObject):
         if answer and (self.state.get("memoryAnswer") or {}).get("copilot"):
             text = re.sub(r"(?:https?://|www\.)[^\s)>]+", "", text)
             text = re.sub(r"(?<!\w)(?:[\w.-]+(?:/[\w.-]+)+[!#]\d+|[A-Z][A-Z0-9_]{1,14}-[1-9]\d*)(?!\w)", "", text)
-        if answer and not profile.pronounce:
+        original = text
+        options = self._pronunciation()[1] if pronunciation_options is None else pronunciation_options
+        if comparison == "raw":
+            profile = replace(profile, pronounce=False)
+        elif options["enabled"] or comparison == "prepared":
+            text = pronunciation.prepare(text, {**options, "enabled": True}, profile.engine)
+            profile = replace(profile, pronounce=False)
+        elif answer and not profile.pronounce:
             text = oral.prepare(text, expand=self.settings.get("spoken_answers", False))
         if profile.engine == "xtts" and not profile.samples:
             raise ValueError("Добавьте образец своего голоса перед синтезом XTTS.")
@@ -1423,7 +1441,8 @@ class WebBackend(QObject):
         if profile.home:
             self.tunnel.require(profile.pcm_stream)
         self.speech.enqueue(text, profile, tuple(self.speech_profiles.sample_path(s) for s in profile.samples),
-                            work=self.settings.get("connection_scope") == "work")
+                            work=self.settings.get("connection_scope") == "work",
+                            echo_text=original if text != original else None)
 
     def _dispatch_speech(self, action, data):
         store = self.speech_profiles
@@ -1434,7 +1453,34 @@ class WebBackend(QObject):
             raise ValueError("Работа с образцами доступна только в личном профиле.")
         if self.sample_recorder.active and action not in ("speech:recordStop", "speech:recordCancel", "speech:stop"):
             raise ValueError("Сначала завершите запись голосового образца.")
-        if action in ("speech:connect", "speech:disconnect", "speech:health"):
+        if action.startswith("speech:pronunciation"):
+            target, current = self._pronunciation()
+            if action == "speech:pronunciationSave":
+                target.save(data)
+                self._pronunciation_cache = (target.path, target.read())
+            elif action == "speech:pronunciationCompare":
+                variant = data.get("variant")
+                if variant not in ("raw", "prepared"):
+                    raise ValueError("Выберите вариант произношения.")
+                self._speak(str(data.get("text") or TEST_TEXT), profile=self._speech_draft(data), comparison=variant,
+                            pronunciation_options=pronunciation.validate(data.get("options", current)))
+            elif action in ("speech:pronunciationImport", "speech:pronunciationExport"):
+                importing = action.endswith("Import")
+                choose = QFileDialog.getOpenFileName if importing else QFileDialog.getSaveFileName
+                filename, _ = choose(self.parent(), "Словарь произношения",
+                                     "" if importing else "pronunciation.json", "JSON (*.json)")
+                if filename:
+                    path = Path(filename)
+                    if path.is_symlink() or str(path).startswith(("\\\\", "//")):
+                        raise RuntimeError("Выберите обычный локальный файл.")
+                    if importing:
+                        target.save(target.load_file(path))
+                        self._pronunciation_cache = (target.path, target.read())
+                    else:
+                        atomic_json(path, current)
+            else:
+                raise ValueError("Неизвестное действие произношивания.")
+        elif action in ("speech:connect", "speech:disconnect", "speech:health"):
             if action == "speech:disconnect":
                 self.speech.stop()
                 self.tunnel.disconnect()

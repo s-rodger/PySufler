@@ -4,6 +4,7 @@ import { Button, Combo, Confirm, Field, IconButton, Section, Toggle } from './co
 import type { Send, SpeechState, VoiceProfile } from './types'
 
 import { HomeConnection, VoiceWizard, Tuning, demoURL, ownerURL, tuning, type Microphones } from './HomeVoice'
+import { Pronunciation } from './Pronunciation'
 
 const engines = [
   {id:'windows', label:'Windows TTS'},
@@ -134,6 +135,10 @@ export function Voice({speech,send,...microphones}: {speech:SpeechState;send:Sen
         <div className="speech-controls"><Button disabled={active||recording||(remote&&!draft.url.trim())||(home&&speech.home?.state!=='online')||(owner&&!draft.samples)||(remote&&speech.work)} onClick={()=>void send('speech:test',{text,profile:draft})}><Volume2 size={15}/>Прослушать</Button>
           <Button disabled={!active} onClick={()=>void send('speech:stop')}><Square size={14}/>Стоп</Button></div></div>
     </Section>
+    {speech.pronunciation&&<Pronunciation
+      key={speech.pronunciationProfile}
+      saved={speech.pronunciation} profile={draft} send={send} busy={active||recording}
+      canSpeak={!(remote&&!draft.url.trim())&&!(home&&speech.home?.state!=='online')&&!(owner&&!draft.samples)&&!(remote&&speech.work)}/>}
     </div>
     <div className="save-bar"><span>{changed?'Есть несохранённые изменения':'Профиль сохранён'}</span><div>
       <Button disabled={recording||changed||current?.id==='windows'} onClick={()=>setConfirm('delete')}><Trash2 size={16}/>Удалить профиль</Button>
