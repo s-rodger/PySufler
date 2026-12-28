@@ -368,7 +368,7 @@ function MeetingDetail({visible,item,lib,state,send,confirm,back,setDirty,initia
     ['Поручения',item.minutes.actions],['Даты событий',item.minutes.milestones||[]],
     ['Открытые вопросы',item.minutes.questions],['Задачи Jira',item.minutes.jira]]:[]
   const briefView=item.minutes?.detail==='brief'
-  const hasOutcomes=noteGroups.slice(1,4).some(([,group])=>group.length>0)
+  const hasOutcomes=noteGroups.slice(1,-1).some(([,group])=>group.length>0)
   return <section className="meeting-detail" ref={viewRef}>
     <div className="detail-caption">
       <IconButton label="К списку встреч" disabled={!!lib.busy} onClick={back}><ArrowLeft size={18}/></IconButton>
@@ -536,7 +536,8 @@ function MeetingDetail({visible,item,lib,state,send,confirm,back,setDirty,initia
             {evidenceLinks(row)}
           </div>)}</div>:brief&&!briefView?<p>{item.minutes.summary}</p>:<>
         {(!briefView||!hasOutcomes)&&!!(item.minutes.intro??item.minutes.summary)&&<p>{item.minutes.intro??item.minutes.summary}</p>}
-        {noteGroups.filter(([name,group])=>briefView?name!=='Ход обсуждения'&&group.length>0:name!=='Ход обсуждения'||group.length>0).map(([name,group])=><section key={name}><h3>{name}</h3>
+        {noteGroups.filter(([name,group])=>briefView?name!=='Ход обсуждения'&&group.length>0:
+          (name!=='Ход обсуждения'&&name!=='Даты событий')||group.length>0).map(([name,group])=><section key={name}><h3>{name}</h3>
           {!group.length&&<p className="nothing">AI не выделил сведений для этого раздела</p>}
           {group.map((row,i)=><div className="minute-line" key={i}><div>{row.text}
             {name==='Поручения'&&<small>{row.owner?'Ответственный — '+row.owner:'Ответственный не определён'}. {row.due?'Срок — '+row.due:'Срок не установлен'}.</small>}</div>
