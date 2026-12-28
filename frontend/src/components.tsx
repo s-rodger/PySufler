@@ -130,7 +130,10 @@ export function Combo({ value, options, onChange, label, searchable = false, dis
     function position() {
       if(!anchor || !node)return
       const rect=anchor.getBoundingClientRect(), gap=6, inset=10
-      const below=innerHeight-rect.bottom-gap-inset, above=rect.top-gap-inset
+      const topEdge=inset+gap, bottomEdge=innerHeight-inset-gap
+      const clampY=(y:number)=>Math.max(topEdge,Math.min(y,bottomEdge))
+      const anchorTop=clampY(rect.top), anchorBottom=clampY(rect.bottom)
+      const below=innerHeight-anchorBottom-gap-inset, above=anchorTop-gap-inset
       const desired=Math.min(node.querySelector('.options')?.scrollHeight||0,254)+(showSearch?62:14)
       const upwards=below<desired && above>below
       const width=Math.min(Math.max(rect.width,showSearch?380:280),innerWidth-2*inset)
@@ -138,8 +141,8 @@ export function Combo({ value, options, onChange, label, searchable = false, dis
       Object.assign(node.style, {
         left:left+'px', width:width+'px',
         maxHeight:Math.max(1,upwards?above:below)+'px',
-        top:upwards?'auto':(rect.bottom+gap)+'px',
-        bottom:upwards?(innerHeight-rect.top+gap)+'px':'auto',
+        top:upwards?'auto':(anchorBottom+gap)+'px',
+        bottom:upwards?(innerHeight-anchorTop+gap)+'px':'auto',
       })
       node.dataset.side=upwards?'top':'bottom'
     }
