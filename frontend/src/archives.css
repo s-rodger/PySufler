@@ -7,6 +7,15 @@
 .popover .options button:focus-visible{outline-offset:-2px}
 .popover .options strong{font-size:13px}
 .popover .options small{font-size:12px}
+.copilot-availability,.copilot-checks{margin:0 0 .45rem;font-size:.81rem;color:var(--muted);overflow-wrap:anywhere}
+.copilot-availability summary{cursor:pointer;color:var(--text);padding-block:.25rem}
+.copilot-availability small{display:block;margin-block:.25rem}
+.copilot-checks{padding-inline-start:1.2rem}
+.copilot-evidence article{padding:.5rem 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.copilot-evidence article small{display:block;color:var(--muted);margin-top:.25rem}
+.copilot-evidence article p{margin:.35rem 0;white-space:pre-wrap}
+.copilot-unavailable{font-size:.84rem;color:var(--muted);overflow-wrap:anywhere}
+.connection-bar>.combo{min-width:0}
 .app-tooltip{overflow-wrap:anywhere;white-space:normal;max-width:min(270px,calc(100vw - 16px))}
 .modal-backdrop{z-index:1000}
 .modal{max-height:calc(100dvh - 40px);overflow:auto;overflow-wrap:anywhere;min-width:0}

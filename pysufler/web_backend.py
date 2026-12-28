@@ -12,7 +12,8 @@ from urllib.parse import urlsplit, urlunsplit
 from pathlib import Path
 import sys
 
-from PySide6.QtCore import QObject, QTimer, Qt, Signal, Slot
+from PySide6.QtCore import QObject, QTimer, Qt, QUrl, Signal, Slot
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QLineEdit
 
 import config_manager as config
@@ -40,6 +41,7 @@ from .speech import SpeechProfile, SpeechProfiles, SpeechService, TEST_TEXT, ava
 from .voice_samples import MAX_SECONDS, SampleRecorder
 from .xtts_tunnel import HomeTunnel, OWNER_URL, DEMO_URL
 from . import oral
+from . import copilot
 
 GLOBAL_KEYS = {"whisper_url", "language", "input_device", "system_audio_device", "auto_system_loopback",
                "mic_enabled", "system_audio_enabled", "live_transcription", "live_chunk_seconds",
@@ -150,7 +152,8 @@ class WebBackend(QObject):
                       "devices": {"inputs": [], "loopbacks": []}}
         self.state.update(stt={"state":"idle", "message":"Не проверено", "seconds":None},
                           ai={"state":"idle", "message":"Готов", "seconds":None})
-        self.state.update(answerSource="llm", memoryAuto=False, memoryAnswer=None, voiceQuestion=False, firstRun=first_run)
+        self.state.update(answerSource="llm", memoryAuto=False, memoryAnswer=None, voiceQuestion=False,
+                          preparation=None, firstRun=first_run)
         self._voice_question_generation = None
         self._stt_serial = 0
         self._probe_token = None
@@ -200,7 +203,11 @@ class WebBackend(QObject):
         return result
 
     def snapshot(self):
-        return {**self.state, "about":build_info(), "meeting": self._public_meeting(), "integrations": self.agent.public(), "sttProfiles": self._public_stt(), "profiles": self.public_profiles(), "activeProfile": self.profiles.active_id,
+        integrations = self.agent.public()
+        routes = list(dict.fromkeys(t["connection"] for t in copilot.available_tools(integrations)))
+        return {**self.state, "about":build_info(), "meeting": self._public_meeting(), "integrations": integrations,
+                "copilotAvailability": {"external": routes, "turns": len(self.meeting.recent_evidence())},
+                "sttProfiles": self._public_stt(), "profiles": self.public_profiles(), "activeProfile": self.profiles.active_id,
                 "speech": self._public_speech(), "library": self.library.state(), "capture": self.library.meters(),
                 "config": {key: public_url(self.settings.get(key)) if key == "whisper_url" else self.settings.get(key)
                            for key in GLOBAL_KEYS}, "ui": dict(self.ui),
@@ -366,7 +373,7 @@ class WebBackend(QObject):
     def _source_transcript(self, generation, source, text, final, ranges=()):
         if generation == self._voice_question_generation:
             return
-        if self.session.is_current(generation) and self.meeting.mode != "manual":
+        if self.session.is_current(generation) and self._captures_meeting_context():
             self.meeting.ingest(text, source, final=final, ranges=ranges)
             if final:
                 self._meeting_flush.pop(source, None)
@@ -385,18 +392,23 @@ class WebBackend(QObject):
             if now < deadline:
                 continue
             self._meeting_flush.pop(source, None)
-            if self.meeting.mode != "manual" and self.session.is_current(generation):
+            if self._captures_meeting_context() and self.session.is_current(generation):
                 if self.meeting.flush(source):
                     self._emit({"meeting": self._public_meeting()})
 
+    def _captures_meeting_context(self):
+        return self.meeting.mode != "manual" or self.state["answerSource"] in ("current", "copilot")
+
     def _public_meeting(self):
         result = self.meeting.public()
+        result["turns"] = len(self.meeting.recent_evidence())
         if self._meeting_user_edit and self.meeting.mode != "manual":
             result["status"] = "paused"
         return result
 
     def _advance_meeting(self):
-        if (self._closed or self.meeting.mode == "manual" or self.session.is_generating
+        if (self._closed or self.meeting.mode == "manual" or self.state["answerSource"] in copilot.MODES
+                or self.session.is_generating
                 or self.library.job == "assistantMemory" or self.state["voiceQuestion"]
                 or self._meeting_running or self._meeting_user_edit or time.monotonic() < self._meeting_next_at):
             return
@@ -467,6 +479,9 @@ class WebBackend(QObject):
         self.state.update(question=question, answer="", memoryAnswer=None, error=None)
 
     def _memory_response(self, result):
+        if "preparation" in result:
+            self.state["preparation"] = result["preparation"]
+            return
         response = result.get("assistant")
         if not response:
             self.state["memoryAnswer"] = {"status": "error" if result.get("error") else "cancelled",
@@ -583,7 +598,7 @@ class WebBackend(QObject):
         if switched or self.library.token:
             self.library.reset()
         if switched or changed:
-            self.state.update(answerSource="llm",memoryAuto=False,memoryAnswer=None,voiceQuestion=False)
+            self.state.update(answerSource="llm",memoryAuto=False,memoryAnswer=None,voiceQuestion=False,preparation=None)
             self._voice_question_generation = None
         self._job += 1
         if self._job_token:
@@ -918,14 +933,29 @@ class WebBackend(QObject):
             self.session.cancel_answer()
             if self.library.job == "assistantMemory":
                 self.library.token.cancel()
+        elif action == "copilot:prepare":
+            if data.get("confirmed") is not True:
+                raise RuntimeError("Подтвердите проверку выбранных сервисов.")
+            if self.session.is_generating or self.library.token:
+                raise RuntimeError("Сначала завершите текущее действие.")
+            self.library.prepare_copilot(warm=data.get("warm") is True)
+            self.state["preparation"] = None
+        elif action == "copilot:open":
+            index = data.get("index")
+            sources = (self.state.get("memoryAnswer") or {}).get("copilotSources", ())
+            if type(index) is not int or not 0 <= index < len(sources):
+                raise RuntimeError("Источник ответа больше не доступен.")
+            link = copilot.safe_link(sources[index].get("url"))
+            if not link or not QDesktopServices.openUrl(QUrl(link)):
+                raise RuntimeError("Не удалось открыть ссылку в браузере.")
         elif action == "answer:source":
             mode = data.get("mode")
-            if mode not in ("llm","memory","mixed") or self.library.job == "assistantMemory" or self.session.is_generating:
+            if mode not in ("llm", "memory", "mixed", *copilot.MODES) or self.library.job == "assistantMemory" or self.session.is_generating:
                 raise RuntimeError("Остановите ответ перед изменением источника.")
             if mode != self.state["answerSource"]:
                 self.state.update(answerSource=mode,memoryAuto=False)
         elif action == "answer:memoryAuto":
-            if data.get("enabled") is True and (data.get("confirmed") is not True or self.state["answerSource"] == "llm"):
+            if data.get("enabled") is True and (data.get("confirmed") is not True or self.state["answerSource"] not in ("memory", "mixed")):
                 raise RuntimeError("Выберите память и подтвердите автоматическую передачу.")
             self.state["memoryAuto"] = data.get("enabled") is True
             if self.state["memoryAuto"]:
@@ -936,6 +966,14 @@ class WebBackend(QObject):
                 raise RuntimeError("Введите вопрос или запишите речь")
             if self.state["answerSource"] == "llm":
                 self._request_answer(question, details=data.get("details") is True)
+            elif self.state["answerSource"] in copilot.MODES:
+                if self.state["answerSource"] != "current" and data.get("confirmed") is not True:
+                    raise RuntimeError("Подтвердите поиск в разрешённых источниках.")
+                if len(question) > 1600:
+                    raise RuntimeError("Для поиска сократите вопрос до 1600 символов.")
+                self._retry = None
+                self.library.assistant_copilot(self.state["answerSource"], question, details=data.get("details") is True)
+                self.state.update(question=question, answer="", memoryAnswer=None, error=None)
             else:
                 if data.get("confirmed") is not True:
                     raise RuntimeError("Подтвердите использование памяти для этого ответа.")
@@ -958,7 +996,7 @@ class WebBackend(QObject):
             self.session.clear()
             self._voice_question_generation = None
             self.state.update(question="", answer="", transcript="", questionEdited=False, error=None,
-                              memoryAnswer=None, voiceQuestion=False)
+                              memoryAnswer=None, voiceQuestion=False, preparation=None)
             self._retry = self._pending_answer = None
             self.settings.pop("_history_session", None)
             self.state["ai"]={"state":"idle","message":"Готов","seconds":None}
@@ -980,7 +1018,7 @@ class WebBackend(QObject):
                 self.settings["_history_session"] = uuid.uuid4().hex
                 self._end_meeting_answer("cancelled")
                 self.meeting.new_capture()
-                runtime = {**self.settings, "_meeting_split_sources": self.meeting.mode != "manual"}
+                runtime = {**self.settings, "_meeting_split_sources": self._captures_meeting_context()}
                 if voice:
                     runtime.update(mic_enabled=True, system_audio_enabled=False, stt_processing_mode="final",
                                    live_transcription=False, _meeting_split_sources=False)

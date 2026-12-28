@@ -21,7 +21,7 @@ export interface MeetingQuestion {
   id: number | string; text: string; source: string; status: string
   answer?: string; sources?: (ToolSource | string)[]
 }
-export interface MeetingState { mode: MeetingMode; status: string; questions: MeetingQuestion[]; summary: string }
+export interface MeetingState { mode: MeetingMode; status: string; questions: MeetingQuestion[]; summary: string; turns?:number }
 export interface VoiceProfile {
   id: string; name: string; engine: string; url: string; model: string; voice: string; device: string
   volume: number; speed: number; auto: boolean; virtual: boolean; pcm_stream: boolean; pcm_rate: number; samples: number
@@ -116,9 +116,13 @@ export interface Library {
 }
 export interface State {
   library?:Library
-  answerSource?:'llm'|'memory'|'mixed'
+  answerSource?:'llm'|'memory'|'mixed'|'current'|'sources'|'copilot'
   memoryAuto?:boolean
-  memoryAnswer?:{status:string;sources:MemoryFact[];degraded?:boolean;details?:boolean}|null
+  memoryAnswer?:{status:string;sources:MemoryFact[];degraded?:boolean;details?:boolean;copilot?:boolean;
+    unavailable?:string[];copilotSources?:{kind:'external'|'current';title:string;text:string;
+      received?:string;url?:string;source?:string;turn?:number}[]}|null
+  copilotAvailability?:{external:string[];turns:number}
+  preparation?:string[]|null
   firstRun?:boolean
   voiceQuestion?:boolean
   capture?:Recording

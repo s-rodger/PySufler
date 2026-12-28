@@ -20,6 +20,7 @@ from . import meeting_speakers as speakers
 from . import speaker_voices as voices
 from . import meeting_workflow as workflow
 from . import meeting_resources as resources
+from . import copilot
 from .meeting_queue import MeetingQueue, WORKFLOWS
 from . import meeting_memory as memory
 from .meeting_export import export
@@ -30,7 +31,7 @@ from .optional_models import download_segmentation
 from .memory_query import issue_id
 from .meeting_processing import MeetingProcessing, entries, export_dictionary, hints, load_dictionary, suggest
 from .meeting_store import Library, Recorder, clock_text, lock_record, partition
-from .providers import uses_hub
+from .providers import ProviderRegistry, uses_hub
 from .meeting_stt import transcribe
 from .minutes import analyze, ask
 from .stt_profiles import idp_headers
@@ -848,6 +849,88 @@ class MeetingBridge(QObject):
                                                  llm_allowed=authorized, details=details)}
         self._run("assistantMemory", "Ищу сведения в памяти", work)
 
+    def assistant_copilot(self, mode, question, *, details=False):
+        settings = dict(self.backend.settings)
+        if not self.lib or self.lib.key != partition(settings):
+            raise RuntimeError("Выберите библиотеку профиля.")
+        store = memory.MeetingMemory(self.lib)
+        turns = self.backend.meeting.recent_evidence()
+        vocabulary = self._dictionary() if mode == "copilot" else []
+        profile, scope = self.backend.agent.identity()
+        service = self.backend.agent.service
+        tools = [{**tool, "profile_id": profile, "scope": scope}
+                 for tool in copilot.available_tools(service.store.snapshot(profile, scope))]
+
+        def work(token, progress):
+            memory_ready = True
+            if mode == "copilot":
+                progress("Проверяю локальную память")
+                try:
+                    store.refresh(token, [row["term"] for row in vocabulary if row["kind"] == "system"])
+                except (RuntimeError, ValueError, OSError, sqlite3.Error):
+                    memory_ready = False
+            return {"assistant": copilot.respond(mode, question, turns, store, vocabulary, settings,
+                                                  scope, service, tools, token, progress, details=details,
+                                                  memory_ready=memory_ready)}
+        self._run("assistantMemory", "Выбираю источники", work)
+
+    def prepare_copilot(self, *, warm=False):
+        profile, scope = self.backend.agent.identity()
+        service = self.backend.agent.service
+        settings = {**self.backend.settings, "connect_timeout": 4, "llm_timeout": 15}
+        stt = self.backend.session.transcription
+        tools = copilot.available_tools(service.store.snapshot(profile, scope))
+
+        def work(token, progress):
+            checks = []
+            progress("Проверяю распознавание")
+            health = stt.diagnostic_health(settings)
+            checks.append("STT: " + {"health_ok": "доступен по health", "cold": "модель ещё не загружена",
+                                      "not_ready": "сервер пока не готов"}.get(health.get("state"),
+                                                                             "доступность не подтверждена"))
+            token.check()
+            progress("Проверяю модель AI")
+            try:
+                provider = ProviderRegistry().create(settings)
+                models = provider.list_models()
+                visible = any(model.get("id") == settings.get("llm_model") if isinstance(model, dict)
+                              else model == settings.get("llm_model") for model in models)
+                checks.append("AI: " + ("модель в каталоге" if visible else "модель не подтверждена каталогом"))
+                if warm and copilot.direct_allowed(settings, scope):
+                    for event in provider.generate("Ответь одним словом: готов.", token=token, tools=(), stream=True):
+                        token.check()
+                        if event.kind == "text":
+                            checks.append("AI: получен первый фрагмент прогрева")
+                            break
+                elif warm:
+                    checks.append("Прогрев требует разрешённого прямого подключения")
+            except (RuntimeError, ValueError, OSError):
+                checks.append("AI: проверка не завершилась")
+            token.check()
+            routes = {tool["connection_id"]: tool["connection"] for tool in tools}
+            for identifier, label in list(routes.items())[:copilot.MAX_CALLS]:
+                token.check()
+                progress("Проверяю каталог инструментов")
+                try:
+                    advertised = service.discover(profile, scope, identifier, token, persist=False, copilot=True)
+                    granted = [t for t in tools if t["connection_id"] == identifier]
+                    live = {t["name"]: t for t in advertised}
+                    matches = sum(t["name"] in live and t["inputSchema"] == live[t["name"]].get("inputSchema")
+                                  and live[t["name"]].get("annotations", {}).get("readOnlyHint") is True
+                                  for t in granted)
+                    checks.append(f"{label}: подтверждено инструментов чтения {matches} из {len(granted)}")
+                except (RuntimeError, ValueError, OSError):
+                    checks.append(f"{label}: каталог недоступен")
+                except Exception:
+                    token.check()
+                    checks.append(f"{label}: каталог недоступен")
+            if not routes:
+                checks.append("Подключения: нет разрешённых инструментов")
+            elif len(routes) > copilot.MAX_CALLS:
+                checks.append("Проверены первые три подключения")
+            return {"preparation": checks}
+        self._run("assistantMemory", "Готовлю помощника", work)
+
     def stop_preview(self):
         self._played = ""
         self._pending_start = None
@@ -939,7 +1022,7 @@ class MeetingBridge(QObject):
             if meta["status"] == "failed":
                 raise RuntimeError("Запись слишком короткая. Не удалось получить аудио.")
             lib = self.lib
-            self.message = "Встреча сохранена на этом компьютере"
+            self.message = "Встреча сохранена. После протокола проверьте решения и поручения в разделе «Память»."
             self.current = meta
             self.query = ""
             if meta["format"] == "flac":

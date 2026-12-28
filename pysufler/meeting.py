@@ -312,6 +312,11 @@ class MeetingContext:
         )
         return "\n".join(entries)[-self._max_context_chars:]
 
+    def recent_evidence(self):
+        """Only recognized turns. Generated answers and tools are excluded."""
+        return [{"source": source, "text": text, "turn": index}
+                for index, ((_, source, _), (_, text)) in enumerate(self._turns.items(), 1)][-30:]
+
     @staticmethod
     def _check_source(source):
         if source not in _SOURCES:

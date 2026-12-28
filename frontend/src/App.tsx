@@ -60,7 +60,12 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
   const compact=state.ui.mode==='compact', folded=compact&&!!state.ui.compactQuestionCollapsed
   const source=state.answerSource||'llm'
   const [approveAuto,setApproveAuto]=useState(false)
-  useEffect(()=>setApproveAuto(false),[state.activeProfile])
+  const [prepare,setPrepare]=useState(false)
+  const [warm,setWarm]=useState(false)
+  const copilot=source==='copilot'||source==='current'||source==='sources'
+  const external=state.copilotAvailability?.external||[]
+  const localTurns=state.meeting?.turns??state.copilotAvailability?.turns??0
+  useEffect(()=>{setApproveAuto(false);setPrepare(false);setWarm(false)},[state.activeProfile])
   const recordHint=state.capture?.active?(state.audio.recording?
     'Остановить только суфлёр. Записью встречи можно управлять выше.':
     'Включить суфлёр и обработку звука через активный STT.'):undefined
@@ -90,11 +95,13 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
     <AgentContext state={state}/>
     <div className="assistant-memory-controls">
       <Combo label="Источник ответа" value={source} disabled={state.generating}
-        options={[{id:'llm',label:'Обычный ответ'},{id:'memory',label:'Память встреч'},{id:'mixed',label:'Память и знания модели'}]}
+        options={[{id:'llm',label:'Обычный ответ'},{id:'memory',label:'Память встреч'},
+          {id:'current',label:'Текущее совещание'},{id:'sources',label:'Подключённые источники'},
+          {id:'copilot',label:'Copilot'},{id:'mixed',label:'Память и знания модели'}]}
         onChange={mode=>void send('answer:source',{mode})}/>
       {source!=='llm'&&<Button disabled={state.generating||(state.audio.recording&&!state.voiceQuestion)}
         onClick={()=>void send('record:voiceQuestion')}><Mic size={15}/>{state.voiceQuestion&&state.audio.recording?'Остановить вопрос':'Голосовой вопрос'}</Button>}
-      {source!=='llm'&&!compact&&<Button aria-pressed={!!state.memoryAuto} disabled={state.generating}
+      {(source==='memory'||source==='mixed')&&!compact&&<Button aria-pressed={!!state.memoryAuto} disabled={state.generating}
         onClick={()=>state.memoryAuto?void send('answer:memoryAuto',{enabled:false}):setApproveAuto(true)}>
         {state.memoryAuto?'Память по ходу встречи · вкл.':'Включить память по ходу встречи'}</Button>}
       {(state.library?.busy==='assistantMemory'||state.memoryAnswer)&&<small role="status">
@@ -103,7 +110,25 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
           state.memoryAnswer?.status==='error'?'Ошибка поиска':'Контекст недоступен'}
         {state.memoryAnswer?.degraded?' · доступен текстовый поиск':''}
       </small>}
+      {copilot&&<IconButton label="Подготовить помощника" disabled={state.generating}
+        onClick={()=>{setWarm(false);setPrepare(true)}}><RefreshCw size={16}/></IconButton>}
     </div>
+    {copilot&&<details className="copilot-availability">
+      <summary>Доступные источники</summary>
+      {source!=='sources'&&<small>Текущее совещание · {localTurns?localTurns+' реплик':'нет завершённых реплик'}</small>}
+      {source==='copilot'&&<small>Локальная память · подтверждённые записи текущего профиля</small>}
+      {source!=='current'&&<small>Разрешённые подключения · {external.length?external.join(', '):'нет подходящих инструментов'}</small>}
+      {source==='copilot'&&<small>Общие знания · выбранная прямая модель, когда не требуются данные встречи</small>}
+    </details>}
+    {copilot&&!!state.preparation?.length&&<ul className="copilot-checks" aria-label="Подготовка помощника">
+      {state.preparation.map(check=><li key={check}>{check}</li>)}
+    </ul>}
+    {prepare&&<Confirm title="Подготовить помощника к совещанию?" variant="primary"
+      onCancel={()=>setPrepare(false)} onConfirm={()=>{setPrepare(false);void send('copilot:prepare',{confirmed:true,warm})}}>
+      <p>Проверяются STT, выбранная модель и каталоги первых трёх разрешённых подключений. Инструменты не вызываются.</p>
+      <div className="setting-row"><span>Прогреть модель коротким тестовым запросом</span>
+        <Toggle label="Прогреть LLM" checked={warm} onChange={setWarm}/></div>
+    </Confirm>}
     {approveAuto&&<Confirm title="Использовать память по ходу встречи?" variant="primary"
       onCancel={()=>setApproveAuto(false)} onConfirm={()=>{setApproveAuto(false);void send('answer:memoryAuto',{enabled:true,confirmed:true})}}>
       <p>Если включено обнаружение вопросов, подтверждённые записи могут передаваться выбранному AI-профилю, а фрагменты для поиска по смыслу — настроенному сервису embeddings. Разрешение действует до смены профиля или режима ответа.</p>
@@ -134,6 +159,19 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
               {row.day.slice(0,10)} · {row.title} · {ref.at===null?'реплика '+ref.ref:clock(Math.floor(ref.at))}
             </button>)}</div>)}
           </details>}
+          {!!state.memoryAnswer?.copilotSources?.length&&<details className="assistant-citations copilot-evidence">
+            <summary>Подробнее и источники · {state.memoryAnswer.copilotSources.length}</summary>
+            {state.memoryAnswer.copilotSources.map((row,index)=><article key={index}>
+              <strong>{row.title}{row.turn?' · реплика '+row.turn:''}{row.source?' · '+row.source.toUpperCase():''}</strong>
+              {row.received&&<small>Получено {new Date(row.received).toLocaleString('ru-RU')}</small>}
+              <p>{row.text}</p>
+              {row.url&&<button type="button" className="time-link" title={row.url}
+                onClick={()=>void send('copilot:open',{index})}>Открыть источник <ArrowUpRight size={14}/></button>}
+            </article>)}
+          </details>}
+          {!!state.memoryAnswer?.unavailable?.length&&<p className="copilot-unavailable" role="status">
+            Проверка недоступна · {state.memoryAnswer.unavailable.join(', ')}
+          </p>}
         </div>
         <footer>{state.answer&&!state.generating&&(source==='llm'?state.ui.quickAnswers:state.memoryAnswer?.status==='ready'&&!state.memoryAnswer?.details)?
           <button className="time-link" disabled={!question.trim()} onClick={()=>request(true)}>Подробнее и источники<ArrowUpRight size={14}/></button>:
@@ -301,7 +339,7 @@ export function Workspace({state,send}: {state:State;send:Send}) {
   const request=(details=false)=>{
     const text=questionRef.current.trim()
     if(!text||state.generating)return
-    if(!state.answerSource||state.answerSource==='llm'){
+    if(!state.answerSource||state.answerSource==='llm'||state.answerSource==='current'){
       void send('answer:request',details?{question:text,details:true}:{question:text})
     }else setMemoryConsent({question:text,details})
   }
@@ -323,9 +361,12 @@ export function Workspace({state,send}: {state:State;send:Send}) {
         {(page==='assistant'||compact)?<Assistant state={state} send={send} question={question} setQuestion={setQuestion} request={request} openMemory={()=>{setPage('meetings');if(compact)void send('window:mode')}}/>:page==='meetings'?null:page==='memory'?<MeetingMemory key={state.activeProfile} state={state} send={send} visit={()=>setPage('meetings')}/>:page==='profiles'?<Profiles state={state} send={send}/>:page==='audio'?<Audio state={state} draft={draft} setDraft={setDraft} dirty={dirty} save={()=>void save()} send={send}/>:page==='settings'?<Settings state={state} draft={draft} setDraft={setDraft} dirty={dirty} save={()=>void save()} send={send}/>:page==='voice'&&state.speech?<Voice key={state.activeProfile} speech={state.speech} send={send} inputs={state.devices.inputs} mic={state.config.input_device} meeting={state.audio.recording||!!state.capture?.active}/>:page==='mcp'?<Integrations key={state.activeProfile} state={state} send={send}/>:page==='history'?<HistoryPanel state={state} send={send} onOpen={()=>setPage('assistant')}/>:<Diagnostics state={state} send={send}/>}
       </div><footer className="status-bar"><span className={`dot ${state.audio.recording||archive?'recording':''}`}/><span title={captureStatus}>{captureStatus}</span><div className="spacer"/><span className={state.audio.micOpen||archive?.sources.includes('mic')?'source-active':''}>MIC</span><span className={state.audio.sysOpen||archive?.sources.includes('sys')?'source-active':''}>SYS</span><span className="private-label"><LockKeyhole size={12}/>Локальный интерфейс</span></footer></main>
   </div>{firstRunOpen&&<FirstRun state={state} send={send} visit={setPage} close={done=>{setFirstRunOpen(false);if(done)void send('ui:update',{onboardingDone:true})}}/>}
-  {memoryConsent&&<Confirm title="Использовать память встреч?" variant="primary" onCancel={()=>setMemoryConsent(null)}
+  {memoryConsent&&<Confirm title={state.answerSource==='sources'||state.answerSource==='copilot'?
+      'Выполнить поиск Copilot?':'Использовать память встреч?'} variant="primary" onCancel={()=>setMemoryConsent(null)}
     onConfirm={()=>{void send('answer:request',{...memoryConsent,confirmed:true});setMemoryConsent(null)}}>
-    <p>В выбранный AI-профиль может уйти вопрос и до восьми подтверждённых записей. При включённых embeddings запрос и индексируемые фрагменты передаются настроенному сервису. Общие знания модели будут показаны отдельно.</p>
+    {state.answerSource==='sources'||state.answerSource==='copilot'?
+      <p>До трёх разрешённых подключений текущего профиля могут получить поисковую фразу или точный идентификатор из вопроса либо недавней реплики. Расшифровка и результаты инструментов остаются в приложении.</p>:
+      <p>В выбранный AI-профиль может уйти вопрос и до восьми подтверждённых записей. При включённых embeddings запрос и индексируемые фрагменты передаются настроенному сервису. Общие знания модели будут показаны отдельно.</p>}
   </Confirm>}<AgentConfirmation key={state.activeProfile} state={state} send={send}/>{aboutOpen&&<AboutDialog info={state.about} onClose={()=>setAboutOpen(false)}/>}</>
 }
 export default function App() {

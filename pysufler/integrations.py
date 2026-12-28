@@ -11,11 +11,15 @@ class IntegrationService:
     def __init__(self, store):
         self.store = store
 
-    def discover(self, profile, scope, identifier, token, *, persist=True):
+    def discover(self, profile, scope, identifier, token, *, persist=True, copilot=False):
         store = self.store
         connection = store.runtime_connection(profile, scope, identifier)
+        if copilot and (not connection["enabled"] or connection["kind"] not in ("http", "hub")
+                        or scope == "work" and not connection["url"].startswith("https://")):
+            raise PermissionError("Подключение не разрешено для диагностики Copilot")
+        limits = {"timeout": 5, "max_response_bytes": 768 * 1024, "max_pages": 8} if copilot else {}
         async def run():
-            async with MCPClient.from_connection(connection) as client:
+            async with MCPClient.from_connection(connection, **limits) as client:
                 return await client.list_tools(token=token)
         tools = asyncio.run(run())
         token.check()
@@ -57,12 +61,26 @@ class IntegrationService:
                                    "trustedRead": bool(settings.get("_meeting_automatic") and tool.get("autoRead"))})
         return result
 
-    def call(self, tool, arguments, token):
+    def call(self, tool, arguments, token, *, copilot=False):
         profile, scope, identifier = tool["profile_id"], tool["scope"], tool["connection_id"]
         self.store.assert_tool_enabled(profile, scope, identifier, tool["name"])
         connection = self.store.runtime_connection(profile, scope, identifier)
+        if copilot:
+            from .copilot import available_tools
+
+            def recheck():
+                current = available_tools(self.store.snapshot(profile, scope))
+                if not any(t["connection_id"] == identifier and
+                           all(t[key] == tool[key] for key in ("name", "inputSchema", "description", "server", "transport"))
+                           for t in current):
+                    raise PermissionError("Разрешение на чтение изменилось")
+                if scope == "work" and not connection["url"].startswith("https://"):
+                    raise PermissionError("Для рабочего поиска требуется защищённое подключение")
+
+            recheck()
+        limits = {"timeout": 8, "max_response_bytes": 768 * 1024, "max_request_bytes": 16 * 1024} if copilot else {}
         async def run():
-            async with MCPClient.from_connection(connection) as client:
+            async with MCPClient.from_connection(connection, **limits) as client:
                 # Revalidate against live schema immediately before the call.
                 definitions = await client.list_tools(token=token)
                 live = next((t for t in definitions if t["name"] == tool["name"]), None)
@@ -72,5 +90,7 @@ class IntegrationService:
                     raise RuntimeError("Свойства инструмента изменились; требуется повторное разрешение")
                 validate_arguments(live["inputSchema"], arguments)
                 self.store.assert_tool_enabled(profile, scope, identifier, tool["name"])
+                if copilot:
+                    recheck()
                 return await client.call_tool(tool["name"], arguments, token=token)
         return asyncio.run(run())
