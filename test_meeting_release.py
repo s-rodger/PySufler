@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
 from pysufler.meeting_export import export, public_document, subtitle_cues
+from pysufler.meeting_memory import _extract
 from pysufler.minutes import _sections, analyze
 from pysufler.streaming import CancellationToken, GenerationEvent
 
@@ -23,6 +24,35 @@ def generate(segments, level):
 
 
 class ReleaseExports(unittest.TestCase):
+    def test_calendar_fact_survives_model_omission_in_exports_and_memory(self):
+        segments = [
+            row("Утвердили план.", 0, 1),
+            row("Откроем регистрацию 12 февраля.", 1, 2),
+            row("Если всё готово, курс начнётся 17 марта.", 2, 3),
+            row("Встреча не состоится 20 марта.", 3, 4),
+            row("Решили сохранить резервный стенд.", 4, 5),
+            row("Анна подготовит расписание до четверга.", 5, 6),
+        ]
+        for level in ("brief", "detailed"):
+            notes = generate(segments, level)
+            self.assertEqual([r["ref"] for r in notes["milestones"]], [2])
+            self.assertEqual({r["ref"] for r in notes["decisions"]}, {1, 5})
+            meta = dict(title="Учебный протокол", date="2026-02-01", duration=6, participants=[],
+                        segments=segments, minutes=notes)
+            milestone, = [item for item in _extract(meta, []) if item[0] == "milestone"]
+            self.assertEqual(milestone[1], segments[1]["text"])
+            self.assertEqual(milestone[2][0]["at"], 1)
+            self.assertEqual(milestone[3:], ("", ""))
+            self.assertEqual(notes["actions"][0]["due"], "до четверга")
+            with tempfile.TemporaryDirectory() as folder:
+                target = Path(folder) / "protocol.docx"
+                export(meta, "minutes", "docx", target)
+                with ZipFile(target) as bundle:
+                    body = bundle.read("word/document.xml").decode("utf8")
+                self.assertIn("Даты событий", body)
+                self.assertEqual(body.count("Откроем регистрацию 12 февраля."), 1)
+                self.assertIn("реплика 2", body)
+
     def test_analysis_reuses_a_verified_block_and_retries_only_an_invalid_reply(self):
         segments = [row("Решили сохранить стенд.", 0, 1), row("Анна подготовит журнал до мая.", 2, 4)]
         batches = [[{"ref": 1, "line": 1, "text": segments[0]["text"], "speaker": ""}],

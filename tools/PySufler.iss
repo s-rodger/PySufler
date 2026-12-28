@@ -5,7 +5,7 @@
   #error Specify /DReleaseDir=destination
 #endif
 #ifndef ReleaseVersion
-  #define ReleaseVersion "2.2.0-rc.3"
+  #define ReleaseVersion "2.2.0"
 #endif
 #ifdef InstallQA
   #define ProductName "PySufler RC1 QA"
@@ -43,9 +43,9 @@ SolidCompression=yes
 OutputDir={#ReleaseDir}
 OutputBaseFilename={#ProductName}-{#ReleaseVersion}-Setup
 SetupIconFile=..\meeting_helper.ico
-VersionInfoVersion=2.2.0.6
+VersionInfoVersion=2.2.0.7
 VersionInfoProductName={#ProductName}
-VersionInfoProductVersion=2.2.0.6
+VersionInfoProductVersion=2.2.0.7
 
 [Languages]
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"

@@ -8,7 +8,7 @@ const tabs=[['overview','Обзор'],['search','Поиск'],['task','Пору�
   ['review','Проверка'],['report','Отчёт за период']] as const
 type Tab=typeof tabs[number][0]
 const statuses={pending:'Ожидает подтверждения',open:'Открыто',progress:'В работе',done:'Выполнено',cancelled:'Отменено'}
-const kinds={task:'Поручение',decision:'Решение',question:'Вопрос',jira:'Задача',system:'Система',fragment:'Фрагмент'}
+const kinds={task:'Поручение',decision:'Решение',question:'Вопрос',jira:'Задача',system:'Система',fragment:'Фрагмент',milestone:'Дата события'}
 const groups=[['open','Незавершённые поручения'],['deadlines','Ближайшие сроки'],['overdue','Просроченные поручения'],
   ['questions','Открытые вопросы'],['decisions','Последние решения'],['changes','Изменения договорённостей'],['topics','Темы для обсуждения']] as const
 const reportGroups=[['completed','Выполненные поручения'],['open','Текущие задачи'],['decisions','Принятые решения'],
@@ -17,7 +17,7 @@ const metrics=[['meetings','Совещаний'],['open','Открытых по�
   ['questions','Открытых вопросов'],['deadlines','Ближайших сроков'],['overdue','Просрочено'],['pending','К проверке']] as const
 const empty={query:'',since:'',until:'',meeting:'',project:'',owner:'',task:'',status:'',mine:false,offset:0,category:''}
 const categories=[{id:'',label:'Все категории'},{id:'decision',label:'Решения'},{id:'task',label:'Поручения'},
-  {id:'question',label:'Открытые вопросы'},{id:'support',label:'Вспомогательные сведения'}]
+  {id:'question',label:'Открытые вопросы'},{id:'milestone',label:'Даты событий'},{id:'support',label:'Вспомогательные сведения'}]
 const time=(at:number)=>[at/3600,at/60%60,at%60].map(x=>String(Math.floor(x)).padStart(2,'0')).join(':')
 
 export function MeetingMemory({state,send,visit}:{state:State;send:Send;visit:()=>void}){

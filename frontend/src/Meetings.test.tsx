@@ -66,17 +66,20 @@ describe('Локальные совещания',()=>{
     state.library={items:[entry()],current:null,error:'',message:'',busy:'',query:'',folder:'qa',
       codecs:{flac:true,mp4:false},queue:{running:true,gpu:null,
         items:[{id:'job',kind:'processMeeting',title:'Учебный вопрос',meeting:'a',status:'running',message:'',seconds:0}],
-        active:{id:'job',meeting:'a',stage:'diarize',message:'Жду свободную VRAM',seconds:12}}}
+        active:{id:'job',meeting:'a',stage:'diarize',message:'Жду свободную VRAM',seconds:12,engine:'Nemotron',waiting:true}}}
     render(<Meetings visible state={state} send={send}/>)
     press('Очередь')
     expect(screen.getByText('Жду свободную VRAM')).toBeTruthy()
-    expect(screen.getByText(/Диаризация.*12 с/)).toBeTruthy()
+    expect(screen.getByText(/Ожидание.*Диаризация.*12 с/)).toBeTruthy()
+    expect(screen.getByText('Nemotron')).toBeTruthy()
+    expect(screen.getByText('Удалённый GPU · Нет данных')).toBeTruthy()
+    expect(screen.queryByRole('progressbar')).toBeNull()
     expect(screen.queryByText(/0 МиБ/)).toBeNull()
     press('Отменить Учебный вопрос')
     expect(send).toHaveBeenLastCalledWith('library:queueCancel',{jobId:'job'})
-    press('Приостановить запуск')
+    press('Приостановить')
     expect(send).toHaveBeenLastCalledWith('library:queueRun',{enabled:false})
-    press('Поставить импорт в очередь')
+    press('Добавить импорт')
     expect(send).toHaveBeenLastCalledWith('library:queueAdd',{kind:'import',format:'wav'})
   })
 

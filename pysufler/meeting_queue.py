@@ -50,7 +50,7 @@ class MeetingQueue:
             pass
 
     def public(self):
-        fields = ("id", "kind", "title", "meeting", "status", "message", "seconds", "stage")
+        fields = ("id", "kind", "title", "meeting", "status", "message", "seconds", "stage", "engine")
         return [{key: task[key] for key in fields if key in task} for task in self.read()]
 
     def enqueue(self, kind, title, payload, binding, meeting=""):
@@ -99,7 +99,7 @@ class MeetingQueue:
         lease.__exit__(None, None, None)
         return None
 
-    def finish(self, status, message, stage="", meeting=""):
+    def finish(self, status, message, stage="", meeting="", engine=""):
         if not self._running:
             return
         active, lease, started = self._running
@@ -108,7 +108,7 @@ class MeetingQueue:
             with self._edit() as tasks:
                 for task in tasks:
                     if task["id"] == active["id"]:
-                        task.update(status=status, message=message, stage=stage,
+                        task.update(status=status, message=message, stage=stage, engine=engine,
                                     seconds=round(active["seconds"] + time.monotonic() - started, 1))
                         if meeting:
                             task["meeting"] = meeting

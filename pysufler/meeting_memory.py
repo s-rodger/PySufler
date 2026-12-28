@@ -17,7 +17,7 @@ import config_manager as config
 from .minutes import JIRA, _generate
 from .provider_errors import ProviderError
 
-KINDS = {"decision", "task", "question", "jira", "system", "fragment"}
+KINDS = {"decision", "task", "question", "jira", "system", "fragment", "milestone"}
 STATUSES = ("pending", "open", "progress", "done", "cancelled")
 NAMED_SYSTEM = re.compile(r'\b(?:систем\w*|сервис\w*|приложени\w*)\s+[«"]([^»"\r\n]{2,100})[»"]', re.I)
 SCHEMA = """
@@ -101,7 +101,8 @@ def _sources(meta, item):
 
 def _extract(meta, systems):
     notes = meta.get("minutes") or {}
-    for field, kind in (("decisions", "decision"), ("actions", "task"), ("questions", "question"), ("jira", "jira")):
+    for field, kind in (("decisions", "decision"), ("actions", "task"), ("milestones", "milestone"),
+                        ("questions", "question"), ("jira", "jira")):
         for item in notes.get(field, ()):
             text = item["text"].strip()
             refs = _sources(meta, item)
@@ -312,11 +313,11 @@ class MeetingMemory:
                 where.append("f.kind='task' AND fold(f.owner)=? AND f.owner<>''")
                 values.append(memory_query.fold(owner))
             if filters.get("queue"):
-                where.append("f.status='pending' AND f.kind IN ('decision','task','question','system','jira')")
+                where.append("f.status='pending' AND f.kind IN ('decision','task','question','system','jira','milestone')")
                 order = """CASE f.kind WHEN 'decision' THEN 0 WHEN 'task' THEN 1
                            WHEN 'question' THEN 2 ELSE 3 END, """ + order
                 category = filters.get("category")
-                if category in ("decision","task","question"):
+                if category in ("decision", "task", "question", "milestone"):
                     where.append("f.kind=?")
                     values.append(category)
                 elif category == "support":

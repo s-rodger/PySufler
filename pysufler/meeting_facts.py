@@ -55,6 +55,8 @@ _OPEN = re.compile(r"\b(?:неясно|неизвестно|открыт\w* во
                    r"пока не (?:реш\w*|определ\w*|утвержд\w*|согласова\w*)|требует уточнения)\b")
 _RESOLVED_QUERY = re.compile(r"\b(?:выяснили|уточнили|уже знаем|известно|понятно),?\s+"
                              r"(?:кто|когда|сколько|где|какой|какая|какие|какое)\b")
+_SCHEDULED = re.compile(r"\b(?:состоится|откроется|откроем|закроется|закроем|начн[её]тся|начн[её]м|завершится|стартует|"
+                        r"назначен[аоы]?|запланирован[аоы]?)\b")
 
 
 def category(source):
@@ -99,6 +101,14 @@ def task_fields(row):
 
 def dated(text):
     return bool(_CALENDAR.search(text))
+
+
+def dated_event(text):
+    """Keep stated calendar milestones distinct from decisions and assignments."""
+    normalized = text.casefold().replace("ё", "е")
+    return (dated(text) and bool(_SCHEDULED.search(normalized))
+            and not (_DOUBT.search(normalized) or "?" in text
+                     or re.search(r"\b(?:не|вряд ли|ориентировочно|ожида[ею]тся)\b", normalized)))
 
 
 def has_reference(text):

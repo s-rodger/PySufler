@@ -54,6 +54,7 @@ export interface MeetingWorkflow {
 export interface Minutes {
   summary:string; intro?:string; detail:string; model:string; discarded:number
   details:Evidence[]; decisions:Evidence[]; actions:Evidence[]; questions:Evidence[]; jira:Evidence[]; highlights?:Evidence[]
+  milestones?:Evidence[]
 }
 export interface MeetingFile extends MeetingEntry {
   participants:string[]; segments:Segment[]; minutes?:Minutes|null; warnings:string[]; diarized:boolean; selection:string
@@ -91,11 +92,13 @@ export interface MemoryView {
     related:MemoryFact[];linked:MemoryFact[];statusProposals:MemoryFact[]}
 }
 export interface BatchJob {
-  id:string; kind:string; title:string; meeting:string; status:string; message:string; seconds:number; stage?:string
+  id:string; kind:string; title:string; meeting:string; status:string; message:string; seconds:number; stage?:string; engine?:string
 }
 export interface MeetingQueueState {
   running:boolean; items:BatchJob[]
-  active:{id:string;meeting:string;stage:string;message:string;seconds:number}|null
+  waitReason?:string
+  active:{id:string;meeting:string;stage:string;message:string;seconds:number;
+    engine?:string;waiting?:boolean;progress?:number|null}|null
   gpu:{freeMiB:number;totalMiB:number;loadPercent:number}|{unavailable:true}|null
 }
 export interface Library {

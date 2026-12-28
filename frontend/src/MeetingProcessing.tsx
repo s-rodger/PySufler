@@ -5,9 +5,10 @@ import type { DictionaryEntry, Library, MeetingProcessing, Send, State } from '.
 
 const engines=[
   {id:'',label:'По профилю STT'}, {id:'off',label:'Выключена'},
-  {id:'stt',label:'Встроенная в STT'}, {id:'sherpa',label:'Sherpa-ONNX · CPU'},
-  {id:'pyannote',label:'Pyannote Community-1 · локально (экспериментально)'},
-  {id:'nemo',label:'NVIDIA Nemotron · рекомендуется для CUDA'},
+  {id:'stt',label:'Встроенная в STT',description:'Спикеров возвращает выбранный сервис распознавания.'},
+  {id:'sherpa',label:'Sherpa-ONNX · CPU',description:'Подходит, если число участников уже известно.'},
+  {id:'pyannote',label:'Pyannote Community-1 · экспериментально',description:'Нужны отдельная среда и локальные веса.'},
+  {id:'nemo',label:'NVIDIA Nemotron · CPU или CUDA',description:'Рекомендуется для длинных записей и автоматического подсчёта до восьми спикеров.'},
   {id:'endpoint',label:'Отдельный API · Pyannote / совместимый'},
 ]
 const kinds=[
@@ -18,7 +19,7 @@ const kinds=[
 const modes=[
   {id:'auto',label:'Автоматический',description:'Очередь уступает голосовому помощнику. Проверяется свободная VRAM.'},
   {id:'quality',label:'Максимальное качество',description:'Сохраняет выбранный CUDA-режим и ждёт свободную VRAM.'},
-  {id:'performance',label:'Максимальная производительность',description:'После старта следующие этапы не ждут окончания голосового сценария.'},
+  {id:'performance',label:'Максимальная производительность',description:'Больше потоков для локальной диаризации. Новые этапы ждут завершения голосового действия.'},
   {id:'economy',label:'Экономия ресурсов',description:'Локальная диаризация на CPU, до двух потоков там, где это поддерживается.'},
   {id:'manual',label:'Ручная настройка',description:'Устройство и число потоков определяет пользователь.'},
 ]
@@ -74,7 +75,7 @@ function ProcessingEditor({state,lib,action,settings}:Props&{settings:MeetingPro
           <Field label="Голос краткого содержания"><Combo label="TTS встречи" value={values.tts} options={[
             {id:'',label:'Текущий голосовой профиль'}, ...tts.map(p=>({id:p.id,label:p.name})),
           ]} onChange={tts=>assign({tts})}/></Field>
-          <Field label="Диаризация"><Combo label="Движок диаризации" value={values.engine} options={engines}
+          <Field label="Диаризация" hint={engines.find(item=>item.id===values.engine)?.description}><Combo label="Движок диаризации" value={values.engine} options={engines}
             onChange={engine=>assign({engine:engine as MeetingProcessing['engine']})}/></Field>
           <Field label="Режим ресурсов" hint={modes.find(item=>item.id===mode)?.description}>
             <Combo label="Режим ресурсов" value={mode} options={modes}

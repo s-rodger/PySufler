@@ -197,6 +197,8 @@
 .queue-rows li { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: .6rem; padding: .6rem; min-width: 0; }
 .queue-rows li > div:first-child { flex: 1 1 14rem; min-width: 0; overflow-wrap: anywhere; }
 .queue-rows p { margin: .25rem 0; }
+.queue-telemetry { display: flex; flex-wrap: wrap; column-gap: 1.25rem; row-gap: .35rem; }
+.queue-rows progress { display: block; width: min(100%, 16rem); accent-color: var(--accent); margin: .35rem 0; }
 .queue-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem; }
 .meeting-participants { min-width: 0; }
 .meeting-participants summary { cursor: pointer; }

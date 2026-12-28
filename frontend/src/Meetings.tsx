@@ -365,7 +365,8 @@ function MeetingDetail({visible,item,lib,state,send,confirm,back,setDirty,initia
   }
   const noteGroups:[string,Evidence[]][]=item.minutes?[
     ['Ход обсуждения',item.minutes.details],['Принятые решения',item.minutes.decisions],
-    ['Поручения',item.minutes.actions],['Открытые вопросы',item.minutes.questions],['Задачи Jira',item.minutes.jira]]:[]
+    ['Поручения',item.minutes.actions],['Даты событий',item.minutes.milestones||[]],
+    ['Открытые вопросы',item.minutes.questions],['Задачи Jira',item.minutes.jira]]:[]
   const briefView=item.minutes?.detail==='brief'
   const hasOutcomes=noteGroups.slice(1,4).some(([,group])=>group.length>0)
   return <section className="meeting-detail" ref={viewRef}>

@@ -10,7 +10,8 @@ from .meeting_store import clock_text
 from .meeting_facts import JIRA as JIRA_REFERENCE, dated, has_reference
 
 SECTIONS = (("details", "Ход обсуждения"), ("decisions", "Принятые решения"),
-            ("actions", "Поручения"), ("questions", "Открытые вопросы"), ("jira", "Задачи Jira"))
+            ("actions", "Поручения"), ("milestones", "Даты событий"),
+            ("questions", "Открытые вопросы"), ("jira", "Задачи Jira"))
 
 
 
@@ -63,13 +64,13 @@ def _lines(meta, kind):
         yield "Heading1", "Краткое содержание"
         yield "Normal", intro
     for key, title in SECTIONS:
-        items = notes[key]
+        items = notes.get(key, [])
         if short and key == "details":
             printed = {item["text"] for item in notes.get("highlights", []) if item["text"] in intro}
             items = [item for item in items if item["text"] not in printed
                      and (has_reference(item["text"]) or dated(item["text"]) or JIRA_REFERENCE.search(item["text"]))]
             title = "Даты и обозначения"
-        if not items and (short or key == "details"):
+        if not items and (short or key in ("details", "milestones")):
             continue
         yield "Heading1", title
         if not items:

@@ -212,6 +212,7 @@ class MeetingBridge(QObject):
         self.batch_active = None
         self.batch_rows = []
         self.batch_checked = 0
+        self.batch_wait = ""
         self.gpu_telemetry = None
         self.stop_preview()
         self.rows, self.current, self.answer = [], None, None
@@ -499,7 +500,9 @@ class MeetingBridge(QObject):
     def _batch_state(self):
         active = self.batch_active
         return {"running": self.batch_running, "items": self.batch_rows, "gpu": self.gpu_telemetry,
-                "active": ({k: active[k] for k in ("id", "meeting", "stage", "message", "seconds")}
+                "waitReason": self.batch_wait,
+                "active": ({k: active[k] for k in ("id", "meeting", "stage", "message", "seconds",
+                                                    "engine", "waiting", "progress")}
                            if active else None)}
 
     def _batch_emit(self):
@@ -521,6 +524,13 @@ class MeetingBridge(QObject):
         if now < self.batch_checked:
             return
         self.batch_checked = now + .8
+        pending = any(row["status"] == "queued" for row in self.batch_rows)
+        wait = ("Возобновите очередь." if not self.batch_running else
+                "Приоритет у записи и голосового помощника." if not idle else "")
+        wait = wait if pending and not self.batch_active else ""
+        if wait != self.batch_wait:
+            self.batch_wait = wait
+            self._batch_emit()
         if self.batch_active:
             self.batch_active["seconds"] = round(now - self.batch_active["since"], 1)
             self._batch_emit()
@@ -605,7 +615,8 @@ class MeetingBridge(QObject):
     def _start_batch(self, task):
         queue = self.batch
         active = self.batch_active = {"id": task["id"], "meeting": task["meeting"],
-                                      "since": time.monotonic(), "seconds": 0, "stage": "", "message": "Готовлю задачу"}
+                                      "since": time.monotonic(), "seconds": 0, "stage": "", "message": "Готовлю задачу",
+                                      "engine": "", "waiting": False, "progress": None}
         lib, config, kind, query = self.lib, dict(self.backend.settings), task["kind"], self.query
         data = task["payload"]
         token = self.batch_token = CancellationToken()
@@ -621,15 +632,31 @@ class MeetingBridge(QObject):
                 except RuntimeError:
                     pass
 
+        stage_name = ""
+        engines = {"import": "Декодирование аудио", "memory": "SQLite"}
+
         def before(stage):
-            send(stage=stage, message=workflow.LABELS[stage])
-            if available.get("resource_mode") == "performance":
-                return
+            nonlocal stage_name
+            stage_name = stage
+            send(stage=stage, message=workflow.LABELS[stage], engine=engines.get(stage, ""),
+                 waiting=False, progress=None)
+            announced = False
             while not ready.wait(.15):
                 token.check()
-                send(stage=stage, message="Жду, пока освободится голосовой помощник")
-                ready.wait(.65)
+                if not announced:
+                    send(message="Приоритет у записи и голосового помощника.", waiting=True)
+                    announced = True
             token.check()
+            if announced:
+                send(message=workflow.LABELS[stage], waiting=False)
+
+        def batch_progress(message):
+            wait = message.startswith(("Сервис занят.", "Жду свободную VRAM"))
+            changes = {"message": message, "waiting": wait}
+            match = re.fullmatch(r"Распознаю речь · (\d{1,3})%", message)
+            if stage_name == "transcribe" and match:
+                changes["progress"] = min(100, int(match[1]))
+            send(**changes)
 
         try:
             available = self.options.public()
@@ -642,6 +669,10 @@ class MeetingBridge(QObject):
                                               data["detail"], available)
                 if current != task["binding"]:
                     raise RuntimeError("Профили обработки изменились. Подтвердите новый запуск.")
+                stt = self._prepare_stt(config, available["engine"], with_terms=data["withTerms"])
+                engines.update(transcribe=stt.get("stt_model", ""), analyze=self._llm_config(config).get("llm_model", ""),
+                               diarize={"nemo": "Nemotron", "sherpa": "Sherpa-ONNX", "pyannote": "Pyannote",
+                                        "stt": "STT", "endpoint": available["model"]}.get(available["engine"], ""))
                 prepare = self._workflow(kind, data, lib, meta, config, data["track"], queued=True)
             else:
                 prepare = None
@@ -652,13 +683,15 @@ class MeetingBridge(QObject):
             return
 
         def work():
+            nonlocal stage_name
             result = {}
             try:
                 token.check()
                 if prepare:
-                    result = prepare(token, lambda text: send(message=text), lambda state: send(workflow=state), before)
+                    result = prepare(token, batch_progress, lambda state: send(workflow=state), before)
                 elif kind == "import":
-                    send(stage="import", message="Извлекаю аудио и сохраняю копию")
+                    stage_name = "import"
+                    send(stage=stage_name, engine=engines[stage_name], message="Извлекаю аудио и сохраняю копию")
                     source = Path(data["file"])
                     # Completion is idempotent. An already committed copy needs no source.
                     if not (lib.path(task["id"]) / "meeting.json").is_file() or lib.read(task["id"])["status"] != "ready":
@@ -668,7 +701,8 @@ class MeetingBridge(QObject):
                     saved = _import(lib, task["title"], source, data["format"], token, key=task["id"])
                     result = {"current": saved, "items": lib.search(query), "message": "Аудио импортировано локально"}
                 else:
-                    send(stage="memory", message="Обновляю индекс памяти")
+                    stage_name = "memory"
+                    send(stage=stage_name, engine=engines[stage_name], message="Обновляю индекс памяти")
                     count = memory.MeetingMemory(lib).refresh(token, vocabulary)
                     result = {"message": f"Индекс обновлён. Встреч обработано: {count}"}
                 if result.get("error"):
@@ -685,10 +719,10 @@ class MeetingBridge(QObject):
                 status, result = "error", {"error": _safe_error(exc)}
             steps = (result.get("current", {}).get("workflow") or {}).get("steps", {})
             stage = next((name for name, item in steps.items()
-                          if item["status"] in ("error", "cancelled", "review")), "")
+                          if item["status"] in ("error", "cancelled", "review")), stage_name)
             try:
                 queue.finish(status, result.get("error", result.get("message", "")),
-                             stage, meeting=result.get("current", {}).get("id", ""))
+                             stage, meeting=result.get("current", {}).get("id", ""), engine=engines.get(stage, ""))
             except (OSError, RuntimeError) as exc:
                 result["error"] = _safe_error(exc)
             send(done=True, result=result, query=query)
