@@ -9,11 +9,12 @@ import config_manager as config
 from .providers import completion_url, uses_hub
 from .model_catalog import profile_catalog, selected_kind
 from . import gateway
+from .meeting_intelligence import task_prefixes
 
 PROFILE_KEYS = {
     "llm_api_type", "llm_url", "llm_model", "openwebui_chat_id",
     "temperature", "max_tokens", "llm_timeout", "connect_timeout", "stream_answers", "ollama_think",
-    "auth_method", "spoken_answers",
+    "auth_method", "spoken_answers", "meeting_owner", "meeting_role", "meeting_task_prefixes",
 }
 PROVIDER_TYPES = ("corporate", "ollama", "openwebui", "rustingstrata", "openai", "ollama_generate", "hub")
 TEMPLATES = {
@@ -100,6 +101,15 @@ class ProfileStore:
 
     def update(self, identifier, settings, *, name=None, scope=None, api_key=None):
         item = self.record(identifier)
+        settings = dict(settings)
+        for field in ("meeting_owner", "meeting_role"):
+            if field in settings:
+                value = settings[field]
+                if not isinstance(value, str) or len(value) > 100 or any(ord(char) < 32 for char in value):
+                    raise ValueError("Invalid meeting profile")
+                settings[field] = " ".join(value.split())
+        if "meeting_task_prefixes" in settings:
+            settings["meeting_task_prefixes"] = ", ".join(task_prefixes(settings["meeting_task_prefixes"]))
         # Encrypt first. A DPAPI failure must not partially change the draft.
         encrypted = item.get("api_key_dpapi", "")
         if api_key is not None:
@@ -192,7 +202,8 @@ class ProfileStore:
             if item.get("scope") != "personal" or not item.get("hub_link_dpapi") or key:
                 raise RuntimeError("Повторите сопряжение Hub в личном профиле.")
             result.update(_hub_link=item["hub_link_dpapi"], _hub_space=item["hub_space"])
-        result.update(auth_method="bearer", spoken_answers=False, _work_gateway=item.get("template") == gateway.TEMPLATE)
+        result.update(auth_method="bearer", spoken_answers=False, meeting_owner="", meeting_role="",
+                      meeting_task_prefixes="", _work_gateway=item.get("template") == gateway.TEMPLATE)
         result.update(copy.deepcopy(item["settings"]))
         result.update(openai_api_key=key, connection_scope=item["scope"],
                       active_profile_id=item["id"], profile_name=item["name"])

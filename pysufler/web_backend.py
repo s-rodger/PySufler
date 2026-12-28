@@ -42,6 +42,7 @@ from .voice_samples import MAX_SECONDS, SampleRecorder
 from .xtts_tunnel import HomeTunnel, OWNER_URL, DEMO_URL
 from . import oral
 from . import copilot
+from .meeting_intelligence import task_prefixes
 
 GLOBAL_KEYS = {"whisper_url", "language", "input_device", "system_audio_device", "auto_system_loopback",
                "mic_enabled", "system_audio_enabled", "live_transcription", "live_chunk_seconds",
@@ -164,7 +165,8 @@ class WebBackend(QObject):
         self._record_started = None
         self._closed = False
         self._pending_answer = None
-        self.meeting = MeetingContext()
+        self.meeting = self._meeting_context()
+        self._intelligence_followup = ""
         self._meeting_selected = self._meeting_running = None
         self._meeting_next_at = 0.0
         self._meeting_user_edit = False
@@ -396,15 +398,18 @@ class WebBackend(QObject):
                 continue
             self._meeting_flush.pop(source, None)
             if self._captures_meeting_context() and self.session.is_current(generation):
-                if self.meeting.flush(source):
+                revision = self.meeting.intelligence.revision
+                if self.meeting.flush(source) or self.meeting.intelligence.revision != revision:
                     self._emit({"meeting": self._public_meeting()})
 
     def _captures_meeting_context(self):
-        return self.meeting.mode != "manual" or self.state["answerSource"] in ("current", "copilot")
+        return (self.meeting.intelligence.origin is not None or self.meeting.mode != "manual"
+                or self.state["answerSource"] in ("current", "copilot"))
 
     def _public_meeting(self):
         result = self.meeting.public()
         result["turns"] = len(self.meeting.recent_evidence())
+        result["intelligence"] = self.meeting.intelligence.view()
         if self._meeting_user_edit and self.meeting.mode != "manual":
             result["status"] = "paused"
         return result
@@ -514,8 +519,12 @@ class WebBackend(QObject):
             self._meeting_running = None
             self._meeting_next_at = time.monotonic() + 2
 
+    def _meeting_context(self):
+        return MeetingContext(task_prefixes=task_prefixes(self.settings.get("meeting_task_prefixes", "")))
+
     def _new_meeting(self):
-        self.meeting = MeetingContext()
+        self.meeting = self._meeting_context()
+        self._intelligence_followup = ""
         self._meeting_selected = self._meeting_running = None
         self._meeting_next_at = 0.0
         self._meeting_user_edit = False
@@ -523,6 +532,39 @@ class WebBackend(QObject):
         if hasattr(self, "library"):
             self.library.live_sources.revoke()
             self.library.live_sources.focus = ""
+
+    def _quick_meeting_answer(self, question, *, details=False, explicit=False):
+        live = self.meeting.intelligence
+        if not explicit and live.origin is None:
+            return False
+        answer = live.quick(question, self.settings.get("meeting_owner", ""), self._intelligence_followup, details,
+                            role=self.settings.get("meeting_role", ""))
+        if answer is None:
+            self._intelligence_followup = ""
+            return False
+        if self.session.is_generating or self.library.job == "assistantMemory":
+            raise RuntimeError("Остановите текущий ответ перед новым вопросом.")
+        kind, rows, empty = answer
+        self._intelligence_followup = kind
+        sources = []
+        lines = []
+        for row in rows:
+            ref = row["ref"]
+            status = "Подтверждено" if row["confirmed"] else "По расшифровке · требует проверки"
+            note = ref.get("speaker") or ""
+            if kind == "proposal":
+                note = ("В реплике упомянут автор: " + row["owner"]) if row.get("owner") else "Автор не подтверждён"
+            suffix = f" ({copilot._literal(note)})" if note else ""
+            lines.append(f"- **{status}** · {copilot._literal(row['text'])}{suffix}")
+            at = ref["at"]
+            sources.append({"kind": "current", "title": status, "text": ref["quote"], "source": ref["source"],
+                            "at": at, "ref": ref["id"]})
+        text = "\n".join(lines) or empty
+        self.state.update(question=question, questionEdited=True, answer=text, error=None, status="Готов к работе",
+                          memoryAnswer={"status": "ready" if rows else "unavailable", "sources": [],
+                                        "copilot": True, "copilotSources": sources})
+        self._retry = None
+        return True
 
     def _generation(self, generation, serial, kind, text):
         if not self.session.answer_is_current(generation, serial):
@@ -608,6 +650,7 @@ class WebBackend(QObject):
             self.state["stt"]={"state":"idle","message":"Не проверено","seconds":None}
         switched = (settings.get("active_profile_id"), settings.get("connection_scope")) != (
             self.settings.get("active_profile_id"), self.settings.get("connection_scope"))
+        prefix_changed = settings.get("meeting_task_prefixes", "") != self.settings.get("meeting_task_prefixes", "")
         self.settings = settings
         if switched or self.library.token:
             self.library.reset()
@@ -621,11 +664,13 @@ class WebBackend(QObject):
             self.state["status"] = "Готов к работе"
         self.state.update(error=None, connection=connection_state(self.profiles.record(self.profiles.active_id)))
         self.state["ai"]={"state":"idle","message":"Готов","seconds":None}
-        if changed:
+        if changed or switched:
             self._new_meeting()
             self.settings["_history_session"] = uuid.uuid4().hex
             self.session.settings["_history_session"] = self.settings["_history_session"]
             self.state.update(question="", answer="", transcript="", questionEdited=False)
+        elif prefix_changed:
+            self.meeting.intelligence.prefixes = task_prefixes(settings.get("meeting_task_prefixes", ""))
         self._pending_answer = self._retry = None
 
     def _background(self, kind, identifier=None):
@@ -975,6 +1020,44 @@ class WebBackend(QObject):
             self.session.cancel_answer()
             if self.library.job == "assistantMemory":
                 self.library.token.cancel()
+        elif action.startswith("intelligence:"):
+            live = self.meeting.intelligence
+            if action == "intelligence:confirm":
+                if type(data.get("confirmed")) is not bool:
+                    raise ValueError("Invalid review state")
+                live.confirm(data.get("id"), data["confirmed"])
+            elif action == "intelligence:select":
+                live.select(data.get("task"))
+            elif action == "intelligence:mic":
+                if not self.session.audio.running:
+                    raise RuntimeError("Включите суфлёр, чтобы взять последнюю реплику MIC.")
+                turn = next((turn for _, turn, _ in reversed(live.turns.values()) if turn["source"] == "mic"), None)
+                if not turn:
+                    raise RuntimeError("Дождитесь завершённой реплики микрофона.")
+                self.state.update(question=turn["quote"], questionEdited=True)
+            elif action == "intelligence:ask":
+                question = data.get("question")
+                if not isinstance(question, str) or not 1 <= len(question.strip()) <= 1600:
+                    raise ValueError("Invalid question")
+                if not self._quick_meeting_answer(question.strip(), details=data.get("details") is True, explicit=True):
+                    raise RuntimeError("Выберите быстрый вопрос или обычный поиск Copilot.")
+            elif action in ("intelligence:history", "intelligence:status"):
+                task = live.view()["selected"]
+                if not task:
+                    raise RuntimeError("Выберите задачу в сводке.")
+                if self.session.is_generating or self.library.job == "assistantMemory":
+                    raise RuntimeError("Дождитесь ответа или остановите генерацию.")
+                question = ("Что обсуждали раньше по задаче " if action == "intelligence:history"
+                            else "Какой текущий статус задачи ") + task + "?"
+                if action == "intelligence:history":
+                    self.library.assistant_memory("memory", question, local_only=True, details=True)
+                else:
+                    self.library.assistant_copilot("sources", question, details=True,
+                                                   confirmed=data.get("confirmed") is True, exact_resource=True)
+                self._intelligence_followup = ""
+                self.state.update(question=question, questionEdited=True, answer="", memoryAnswer=None, error=None)
+            else:
+                raise ValueError("Unknown meeting intelligence action")
         elif action in ("copilot:prepare", "copilot:check"):
             if data.get("confirmed") is not True:
                 raise RuntimeError("Подтвердите проверку выбранных сервисов.")
@@ -1020,6 +1103,9 @@ class WebBackend(QObject):
             question = str(data.get("question", self.state["question"])).strip()
             if not question:
                 raise RuntimeError("Введите вопрос или запишите речь")
+            if self.state["answerSource"] != "sources" and self._quick_meeting_answer(
+                    question, details=data.get("details") is True):
+                return
             if self.state["answerSource"] == "llm":
                 self._request_answer(question, details=data.get("details") is True)
             elif self.state["answerSource"] in copilot.MODES:
@@ -1072,12 +1158,14 @@ class WebBackend(QObject):
                 self._cancel_stt_probe()
                 self.settings["_history_session"] = uuid.uuid4().hex
                 self._end_meeting_answer("cancelled")
-                self.meeting.new_capture()
-                runtime = {**self.settings, "_meeting_split_sources": self._captures_meeting_context()}
+                capture_start = time.monotonic()
+                runtime = {**self.settings, "_meeting_split_sources": not voice}
                 if voice:
                     runtime.update(mic_enabled=True, system_audio_enabled=False, stt_processing_mode="final",
                                    live_transcription=False, _meeting_split_sources=False)
                 self.session.start_recording(runtime)
+                if not voice:
+                    self.meeting.new_capture(capture_start)
                 self._voice_question_generation = self.session.generation if voice else None
                 self.state["voiceQuestion"] = voice
                 if voice:
@@ -1281,7 +1369,7 @@ class WebBackend(QObject):
             raise ValueError("Рабочий ответ можно озвучить только через Windows на этом ПК.")
         if answer and (self.state.get("memoryAnswer") or {}).get("copilot"):
             text = re.sub(r"(?:https?://|www\.)[^\s)>]+", "", text)
-            text = re.sub(r"(?<!\w)(?:[\w.-]+(?:/[\w.-]+)+!\d+|[A-Z][A-Z0-9_]{1,14}-[1-9]\d*)(?!\w)", "", text)
+            text = re.sub(r"(?<!\w)(?:[\w.-]+(?:/[\w.-]+)+[!#]\d+|[A-Z][A-Z0-9_]{1,14}-[1-9]\d*)(?!\w)", "", text)
         if answer and not profile.pronounce:
             text = oral.prepare(text, expand=self.settings.get("spoken_answers", False))
         if profile.engine == "xtts" and not profile.samples:

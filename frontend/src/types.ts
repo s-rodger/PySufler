@@ -4,7 +4,8 @@ export interface ModelEntry { id: string; kind: ModelKind; stream?: boolean }
 export interface Profile {
   id: string; name: string; scope: 'personal' | 'work'; provider: string; hasKey: boolean
   settings: { llm_api_type: string; llm_url: string; llm_model: string; temperature: number; max_tokens: number;
-    llm_timeout: number; connect_timeout: number; stream_answers: boolean; auth_method?: string; spoken_answers?: boolean; ollama_think?: boolean; openwebui_chat_id?: string }
+    llm_timeout: number; connect_timeout: number; stream_answers: boolean; auth_method?: string; spoken_answers?: boolean; ollama_think?: boolean; openwebui_chat_id?: string
+    meeting_owner?:string; meeting_role?:string; meeting_task_prefixes?:string }
   checks: Record<string, string>; models: string[]; gateway?:boolean; pairedHub?:boolean
   availability?: Availability; route?: 'direct' | 'hub'
   catalog?: ModelEntry[]; catalogKnown?: boolean; legacyCatalog?: boolean; modelError?: number | 'generation' | null
@@ -21,7 +22,16 @@ export interface MeetingQuestion {
   id: number | string; text: string; source: string; status: string
   answer?: string; sources?: (ToolSource | string)[]
 }
-export interface MeetingState { mode: MeetingMode; status: string; questions: MeetingQuestion[]; summary: string; turns?:number }
+export interface MeetingReference { id:string; quote:string; at:number|null; index?:number; source?:string; speaker?:string }
+export interface MeetingEvent {
+  id:string; kind:string; text:string; confirmed:boolean; ref:MeetingReference
+  owner?:string; due?:string; tasks?:string[]
+}
+export interface MeetingIntelligence {
+  events:MeetingEvent[]; tasks:string[]; selected:string; mentions?:MeetingReference[]
+  topic?:MeetingEvent|null; highlights:MeetingEvent[]; turns:number
+}
+export interface MeetingState { mode: MeetingMode; status: string; questions: MeetingQuestion[]; summary: string; turns?:number; intelligence?:MeetingIntelligence }
 export interface VoiceProfile {
   id: string; name: string; engine: string; url: string; model: string; voice: string; device: string
   volume: number; speed: number; auto: boolean; virtual: boolean; pcm_stream: boolean; pcm_rate: number; samples: number
@@ -61,6 +71,7 @@ export interface MeetingFile extends MeetingEntry {
   hasOriginal?:boolean; speakerCounts?:{speaker:string; first:number; intervals:number; seconds?:number|null}[]
   diarization_engine?:string; canUndoSpeaker?:boolean
   workflow?:MeetingWorkflow|null
+  intelligence?:MeetingEvent[]
 }
 export interface MeetingProcessing {
   engine:''|'off'|'stt'|'sherpa'|'endpoint'|'pyannote'|'nemo'; speakers:number; threads:number; timeout:number
@@ -120,7 +131,7 @@ export interface State {
   memoryAuto?:boolean
   memoryAnswer?:{status:string;sources:MemoryFact[];degraded?:boolean;details?:boolean;copilot?:boolean;
     unavailable?:string[];copilotSources?:{kind:'external'|'current';title:string;text:string;
-      received?:string;url?:string;source?:string;turn?:number;viaHub?:boolean}[]}|null
+      received?:string;url?:string;source?:string;turn?:number;viaHub?:boolean;at?:number|null;ref?:string}[]}|null
   copilotAvailability?:{external:string[];turns:number;sources?:CopilotSource[]}
   preparation?:string[]|null
   firstRun?:boolean

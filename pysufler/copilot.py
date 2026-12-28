@@ -21,6 +21,7 @@ SEARCH_SECONDS = 12
 CURRENT = re.compile(r"\b(?:это|этот|этой|перед этим|только что|сейчас обсужда\w*|предложил\w*|сказал\w*|обсуждали|согласовали)\b", re.I)
 PAST = re.compile(r"\b(?:прошл\w*|предыдущ\w*|памят\w*|протокол\w*|договорились|решили)\b", re.I)
 MR = re.compile(r"(?<![\w/.-])([\w.-]+(?:/[\w.-]+)+)!(\d{1,9})\b")
+ISSUE = re.compile(r"(?<![\w/.-])([\w.-]+(?:/[\w.-]+)+)#(\d{1,9})\b")
 PAGE = re.compile(r"\b(?:page(?:\s+id)?|id\s+страницы|страниц[аыу])\s*[:#]?\s*(\d{1,16})\b", re.I)
 PROJECT = re.compile(r"(?<![\w/.-])([\w.-]+(?:/[\w.-]+)+)(?![\w/.-])")
 WORD = re.compile(r"[\w-]{3,}")
@@ -37,6 +38,7 @@ OPERATIONS = {
     "search_pages": "confluence_search", "confluence_get_page": "confluence_page",
     "get_page": "confluence_page",
     "gitlab_get_merge_request": "gitlab_mr", "get_merge_request": "gitlab_mr",
+    "gitlab_get_issue": "gitlab_issue",
     "gitlab_list_merge_requests": "gitlab_mrs", "list_merge_requests": "gitlab_mrs",
     "gitlab_list_projects": "gitlab_projects", "list_projects": "gitlab_projects",
     "gitlab_get_project": "gitlab_project", "get_project": "gitlab_project",
@@ -116,8 +118,8 @@ def _arguments(tool, question):
     op = tool["operation"]
     keys = list(dict.fromkeys(JIRA.findall(question.upper())))
     key = keys[0] if keys else None
-    mr, project_match = MR.search(question), PROJECT.search(question)
-    project = (mr or project_match)[1] if mr or project_match else None
+    mr, issue, project_match = MR.search(question), ISSUE.search(question), PROJECT.search(question)
+    project = (mr or issue or project_match)[1] if mr or issue or project_match else None
     lowered = question.casefold()
     jira = key or "jira" in lowered or "задач" in lowered
     wiki = any(word in lowered for word in ("confluence", "инструкц", "документац", "страниц"))
@@ -140,6 +142,8 @@ def _arguments(tool, question):
         args.update(page_id=match[1], id=match[1])
     elif op == "gitlab_mr" and mr:
         args.update(project_id=project, project=project, merge_request_iid=mr[2], iid=mr[2])
+    elif op == "gitlab_issue" and issue:
+        args.update(project_id=issue[1], project=issue[1], issue_iid=issue[2], iid=issue[2])
     elif op == "gitlab_projects" and "gitlab" in lowered and "проект" in lowered and not project:
         args.update(search=phrase, query=phrase)
     elif op == "gitlab_project" and project and "проект" in lowered and not mr:
@@ -214,6 +218,7 @@ def resolve(question, turns, focus=""):
     def references(text):
         ids = {key for key in JIRA.findall(text.upper())}
         ids.update(m[0] for m in MR.finditer(text))
+        ids.update(m[0] for m in ISSUE.finditer(text))
         ids.update("страница " + m[1] for m in PAGE.finditer(text))
         return ids
 
@@ -230,8 +235,8 @@ def resolve(question, turns, focus=""):
         candidates = {key for key in candidates if key.startswith("страница ")}
         focus = focus if focus.startswith("страница ") else ""
     elif re.search(r"задач|ответственн", question, re.I):
-        candidates = {key for key in candidates if JIRA.fullmatch(key)}
-        focus = focus if JIRA.fullmatch(focus) else ""
+        candidates = {key for key in candidates if JIRA.fullmatch(key) or ISSUE.fullmatch(key)}
+        focus = focus if JIRA.fullmatch(focus) or ISSUE.fullmatch(focus) else ""
     if focus:
         candidates.add(focus)
     if len(candidates) == 1:

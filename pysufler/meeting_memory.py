@@ -16,6 +16,7 @@ from .memory_embeddings import VectorCache, embedding_settings
 import config_manager as config
 from .minutes import JIRA, _generate
 from .provider_errors import ProviderError
+from .meeting_intelligence import MEMORY_KINDS, archived_events
 
 KINDS = {"decision", "task", "question", "jira", "system", "fragment", "milestone"}
 STATUSES = ("pending", "open", "progress", "done", "cancelled")
@@ -126,6 +127,32 @@ def _extract(meta, systems):
             yield "system", term, refs, "", ""
 
 
+def _with_approved(meta, systems):
+    """Keep normal indexing keys for minutes already representing reviewed evidence."""
+    if not meta.get("intelligence_approved"):
+        yield from ((*row, False) for row in _extract(meta, systems))
+        return
+    reviewed = {}
+    for row in archived_events(meta):
+        if row["confirmed"] and row["kind"] in MEMORY_KINDS:
+            evidence = _sources(meta, {"ref": row["ref"]["index"] + 1})
+            if evidence:
+                reviewed[(MEMORY_KINDS[row["kind"]], _norm(row["text"]))] = (row, evidence)
+    remaining = set(reviewed)
+    for kind, text, refs, owner, due in _extract(meta, systems):
+        signature = (kind, _norm(text))
+        match = reviewed.get(signature)
+        # A same-text row from a different part of the recording is not approved.
+        approved = bool(match and signature in remaining and any(
+            _norm(ref["quote"]) == _norm(match[1][0]["quote"]) for ref in refs))
+        if approved:
+            remaining.discard(signature)
+        yield kind, text, refs, owner, due, approved
+    for signature in sorted(remaining):
+        row, refs = reviewed[signature]
+        yield signature[0], row["text"], refs, row.get("owner", ""), row.get("due", ""), True
+
+
 class MeetingMemory:
     def __init__(self, library):
         self.library = library
@@ -222,7 +249,7 @@ class MeetingMemory:
                 db.execute("INSERT INTO meetings VALUES (?,?) ON CONFLICT(id) DO UPDATE SET stamp=excluded.stamp", (mid, stamp))
                 old = {r["id"]: r for r in db.execute("SELECT * FROM facts WHERE meeting=?", (mid,))}
                 current = set()
-                for kind, text, refs, owner, due in _extract(meta, systems):
+                for kind, text, refs, owner, due, approved in _with_approved(meta, systems):
                     token.check()
                     source = [r["quote"] for r in refs]
                     # Preserve a confirmation only when the extracted wording and
@@ -242,18 +269,22 @@ class MeetingMemory:
                         record.update(title=meta["title"], day=meta["date"], active=1, refs=_json(refs))
                         if not prior["active"]:
                             record.update(confirmed=0, status="pending", revision=prior["revision"]+1)
+                        if approved and not record["confirmed"] and prior["revision"] == 1:
+                            record.update(confirmed=1, status="open",
+                                          revision=max(record["revision"], prior["revision"]+1))
                         record["due_date"] = exact_due(record["due"])
                         db.execute("""UPDATE facts SET title=:title, day=:day, active=:active, refs=:refs,
                                    confirmed=:confirmed,status=:status,revision=:revision,due_date=:due_date WHERE id=:id""", record)
                     else:
                         record = dict(id=key, meeting=mid, kind=kind, title=meta["title"], day=meta["date"],
                                       text=text, owner=owner, due=due, due_date=exact_due(due), task=value,
-                                      project=value.split("-")[0], status="pending", confirmed=0, active=1,
+                                      project=value.split("-")[0], status="open" if approved else "pending",
+                                      confirmed=int(approved), active=1,
                                       refs=_json(refs), quotes=_json(source), revision=1)
                         db.execute("""INSERT INTO facts VALUES (:id,:meeting,:kind,:title,:day,:text,:owner,:due,
                                    :due_date,:task,:project,:status,:confirmed,:active,:refs,:quotes,:revision)""", record)
                     self._index(db, record)
-                    if kind != "fragment" and (not prior or not prior["active"]):
+                    if kind != "fragment" and (not prior or record["revision"] != prior["revision"]):
                         self._history(db, record)
                 for key, old_row in old.items():
                     if key in current or not old_row["active"]:

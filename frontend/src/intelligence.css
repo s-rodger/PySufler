@@ -1,0 +1,15 @@
+.intelligence-bar,.intelligence-actions,.intelligence-labels{display:flex;align-items:center;gap:.45rem .7rem;flex-wrap:wrap;min-width:0}
+.intelligence-bar{padding:.1rem 0}
+.intelligence-bar-topic{color:var(--muted);font-size:.85rem;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.intelligence-dialog,.intelligence-event,.intelligence-source,.intelligence-archive{min-width:0;overflow-wrap:anywhere}
+.intelligence-dialog{display:grid;gap:.8rem;margin-block:.1rem}
+.intelligence-dialog section h3{margin:.35rem 0 .45rem;font-size:1rem}
+.intelligence-dialog section ul{margin:.25rem 0;padding-inline-start:1.2rem}
+.intelligence-event{padding:.65rem 0;border-bottom:1px solid var(--line);display:grid;gap:.3rem}
+.intelligence-event p,.intelligence-source blockquote{margin:0;white-space:pre-wrap}
+.intelligence-source blockquote{padding:.4rem .65rem;background:var(--surface-alt,var(--surface));border-radius:8px}
+.intelligence-labels span,.intelligence-source summary,.intelligence-archive small,.intelligence-dialog small{color:var(--muted);font-size:.83rem}
+.intelligence-labels .intelligence-confirmed{color:var(--text);font-weight:600}
+.intelligence-source summary,.intelligence-archive>summary{cursor:pointer;padding:.35rem 0}
+.intelligence-actions button{white-space:normal;text-align:start;max-width:100%;min-width:0;overflow-wrap:anywhere}
+.intelligence-archive .intelligence-actions{margin-top:.4rem}

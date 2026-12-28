@@ -19,7 +19,8 @@ export function CopilotSources({sources,busy,send}:{sources:CopilotSource[];busy
       {scoped.length>0&&<Button disabled={busy} onClick={()=>{setPicked([]);setResource('');setGrant(true)}}>Разрешить на встречу</Button>}
       {hasGrant&&<Button variant="danger" onClick={()=>void send('copilot:revoke')}>Отозвать разрешение</Button>}
     </div>
-    {!sources.length&&<small>Подключения настраиваются в разделе «MCP и Agent Hub».</small>}
+    {!sources.some(source=>source.tools.length)&&<small>Нет назначенных операций чтения. В «MCP и Agent Hub»
+      добавьте разрешённое подключение Jira, Confluence или GitLab либо выполните сопряжение и обновите каталог.</small>}
     {sources.map((source,index)=><details key={source.name+index}>
       <summary>{source.name} · {states[source.state]||source.state}</summary>
       <small>Профиль {source.profile}{source.checked?' · проверка '+new Date(source.checked).toLocaleString('ru-RU'):''}</small>

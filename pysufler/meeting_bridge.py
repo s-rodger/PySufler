@@ -37,6 +37,7 @@ from .meeting_stt import transcribe
 from .minutes import analyze, ask
 from .stt_profiles import idp_headers
 from .streaming import CancellationToken, GenerationCancelled
+from .meeting_intelligence import MEMORY_KINDS, archived_events
 
 
 def _safe_error(exc):
@@ -202,6 +203,7 @@ class MeetingBridge(QObject):
         self.reset()
 
     def reset(self):
+        self._intelligence_review = None
         if hasattr(self, "live_sources"):
             self.live_sources.revoke()
         self.live_sources = LiveSources()
@@ -263,6 +265,9 @@ class MeetingBridge(QObject):
                            canUndoSpeaker=bool(self.current.get("speaker_undo")),
                            workflow=view_workflow,
                            diarization_engine=self.current.get("diarization_engine", ""))
+            review = getattr(self, "_intelligence_review", None)
+            if review and review[0] is self.current:
+                current["intelligence"] = review[1]
         return dict(items=self.rows, current=current, answer=self.answer, busy=self.job,
                     message=self.message, error=self.error, query=self.query, codecs=self.codecs,
                     processing=self.options.public() if self.options else None,
@@ -807,6 +812,8 @@ class MeetingBridge(QObject):
             self.answer = None
             self.suggestions = []
             self.voice_suggestion = None
+        if "intelligenceReview" in result:
+            self._intelligence_review = (self.current, result["intelligenceReview"])
         if "suggestions" in result:
             self.suggestions = result["suggestions"]
         if "voiceSuggestion" in result:
@@ -865,7 +872,7 @@ class MeetingBridge(QObject):
         snapshot = self.backend.agent.service.store.snapshot(profile, scope)
         return self.live_sources.tools(snapshot, self.backend.settings, selected=selected)
 
-    def assistant_copilot(self, mode, question, *, details=False, confirmed=False):
+    def assistant_copilot(self, mode, question, *, details=False, confirmed=False, exact_resource=False):
         settings = dict(self.backend.settings)
         if not self.lib or self.lib.key != partition(settings):
             raise RuntimeError("Выберите библиотеку профиля.")
@@ -876,9 +883,15 @@ class MeetingBridge(QObject):
         access = self.live_sources
         route = ReadRoute(self.backend.agent.service, settings, access, confirmed=confirmed)
         tools = self.copilot_tools()
+        if exact_resource:
+            operation = "gitlab_issue" if copilot.ISSUE.search(question) else "jira_issue"
+            tools = [tool for tool in tools if tool["operation"] == operation]
         focus = access.focus
         routed, _, ambiguous = copilot.resolve(question, turns, focus)
         tasks = [] if mode == "current" or ambiguous else copilot.plan(tools, routed, external_only=mode == "sources")
+        if exact_resource and not tasks:
+            raise RuntimeError("Для статуса задачи нет разрешённой операции чтения. "
+                               "Добавьте подключение в «MCP и Agent Hub» и проверьте доступные инструменты.")
         if mode != "current" and not ambiguous and not confirmed and not access.allows(tasks):
             raise RuntimeError("Подтвердите выбранные источники для этого запроса.")
 
@@ -1509,6 +1522,34 @@ class MeetingBridge(QObject):
             return
         if not self.current or self.current["id"] != key:
             raise RuntimeError("Снова откройте выбранную встречу.")
+        if action in ("intelligenceReview", "intelligencePublish"):
+            if not meta["segments"]:
+                raise RuntimeError("Для итоговой сводки сначала получите расшифровку.")
+            if action == "intelligencePublish" and data.get("confirmed") is not True:
+                raise RuntimeError("Подтвердите добавление выбранных сведений в память.")
+            vocabulary = [row["term"] for row in self._dictionary() if row["kind"] == "system"]
+
+            def review(token, _):
+                token.check()
+                if action == "intelligencePublish":
+                    with lock_record(lib.path(key)):
+                        current = lib.read(key)
+                        selected = data.get("ids")
+                        choices = {row["id"] for row in archived_events(current) if row["kind"] in MEMORY_KINDS}
+                        if not isinstance(selected, list) or not 1 <= len(selected) <= 320 or any(
+                                not isinstance(item, str) or item not in choices for item in selected):
+                            raise RuntimeError("Сведения изменились. Обновите сводку и проверьте реплики.")
+                        current["intelligence_approved"] = sorted(set(current.get("intelligence_approved", ())) | set(selected))
+                        token.check()
+                        lib.save(current)
+                    memory.MeetingMemory(lib).refresh(token, vocabulary)
+                else:
+                    current = meta
+                return {"current": current, "intelligenceReview": archived_events(current),
+                        "message": "Выбранные сведения добавлены в память" if action == "intelligencePublish" else ""}
+
+            self._run("intelligenceReview", "Проверяю исходные реплики", review)
+            return
         track = data.get("track", "mix")
         if track != "mix" and track not in meta["tracks"]:
             raise ValueError()

@@ -18,6 +18,7 @@ import './stage3.css'
 import { useNative } from './useNative'
 import { SafeMarkdown } from './Markdown'
 import { CopilotSources } from './CopilotSources'
+import { evidenceTime, LiveIntelligence } from './MeetingIntelligence'
 import { ServiceStatus, sourceState } from './Status'
 import brandMark from '../../assets/brand/pysufler-mark.svg'
 import { AboutDialog, AboutDetails } from './About'
@@ -94,6 +95,12 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
     <div className="assistant-body">
     <ServiceStatus state={state} send={send}/>
     <AgentContext state={state}/>
+    {state.meeting?.intelligence&&<LiveIntelligence key={state.activeProfile} digest={state.meeting.intelligence}
+      send={send} recording={state.audio.recording} processing={state.stt?.state==='processing'}
+      busy={state.generating} compact={compact}
+      owner={state.profiles.find(p=>p.id===state.activeProfile)?.settings.meeting_owner}
+      role={state.profiles.find(p=>p.id===state.activeProfile)?.settings.meeting_role}
+      onMic={async()=>{if(await send('intelligence:mic')&&folded)void send('ui:update',{compactQuestionCollapsed:false})}}/>}
     <div className="assistant-memory-controls">
       <Combo label="Источник ответа" value={source} disabled={state.generating}
         options={[{id:'llm',label:'Обычный ответ'},{id:'memory',label:'Память встреч'},
@@ -165,7 +172,8 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
           {!!state.memoryAnswer?.copilotSources?.length&&<details className="assistant-citations copilot-evidence">
             <summary>Подробнее и источники · {state.memoryAnswer.copilotSources.length}</summary>
             {state.memoryAnswer.copilotSources.map((row,index)=><article key={index}>
-              <strong>{row.title}{row.turn?' · реплика '+row.turn:''}{row.source?' · '+row.source.toUpperCase():''}</strong>
+              <strong>{row.title}{row.turn?' · реплика '+row.turn:''}{row.source?' · '+row.source.toUpperCase():''}
+                {row.ref?' · '+(row.at==null?'':'≈ ')+evidenceTime(row.at):''}</strong>
               {row.received&&<small>Получено {new Date(row.received).toLocaleString('ru-RU')}{row.viaHub?' · через Hub, свежесть источника не подтверждена':''}</small>}
               <p>{row.text}</p>
               {row.url&&<button type="button" className="time-link" title={row.url}
@@ -176,7 +184,7 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
             {state.memoryAnswer.status==='ready'?'Неполный результат':'Проверка недоступна'} · {state.memoryAnswer.unavailable.join(', ')}
           </p>}
         </div>
-        <footer>{copilot&&state.answer&&!state.generating?<div className="copilot-answer-actions">
+        <footer>{(copilot||state.memoryAnswer?.copilot)&&state.answer&&!state.generating?<div className="copilot-answer-actions">
           <button type="button" className="time-link" onClick={()=>{
             const node=answer.current?.querySelector<HTMLDetailsElement>('.copilot-evidence,.assistant-citations')
             if(node){node.open=true;node.scrollIntoView({block:'nearest'})}
@@ -296,6 +304,15 @@ function Profiles({state,send}: {state:State;send:Send}) {
       </Section>
       <Section title="Параметры ответа"><div className="form-grid three"><Field label="Температура"><input type="number" min={0} max={2} step={0.1} value={draft.settings.temperature} onChange={e=>settings({temperature:Number(e.target.value)})}/></Field><Field label="Лимит токенов"><input type="number" min={1} max={32768} value={draft.settings.max_tokens} onChange={e=>settings({max_tokens:Number(e.target.value)})}/></Field><Field label="Ожидание данных, сек"><input type="number" min={5} max={1200} value={draft.settings.llm_timeout} onChange={e=>settings({llm_timeout:Number(e.target.value)})}/></Field></div><div className="setting-row"><div><strong>Потоковый ответ</strong><p>Показывать текст по мере генерации</p></div><Toggle label="Потоковая генерация" checked={draft.settings.stream_answers} onChange={v=>settings({stream_answers:v})}/></div>
       <div className="setting-row"><div><strong>Ответ для устной речи</strong><p>Короткие фразы без сложной разметки. Озвучивание включается отдельно.</p></div><Toggle label="Ответ для устной речи" checked={!!draft.settings.spoken_answers} onChange={spoken_answers=>settings({spoken_answers})}/></div>
+      <details className="processing-card"><summary>Профиль участника встречи</summary><div className="form-grid">
+        <Field label="Имя для «Что поручили мне?»"><input maxLength={100} value={draft.settings.meeting_owner||''}
+          onChange={e=>settings({meeting_owner:e.target.value})}/></Field>
+        <Field label="Роль на встрече"><input maxLength={100} value={draft.settings.meeting_role||''}
+          onChange={e=>settings({meeting_role:e.target.value})}/></Field>
+        <Field label="Префиксы задач" hint="Например, DEMO, TEST. Пустое поле принимает все префиксы; ссылки вида group/project#12 поддерживаются отдельно."><input
+          maxLength={400} value={draft.settings.meeting_task_prefixes||''}
+          onChange={e=>settings({meeting_task_prefixes:e.target.value})}/></Field>
+      </div></details>
       <button className="advanced-toggle" onClick={()=>setAdvanced(!advanced)}><SlidersHorizontal size={15}/>Расширенные настройки<ChevronRight size={15} className={advanced?'rotated':''}/></button>{advanced&&<div className="advanced"><Field label="Подключение, сек"><input type="number" min={1} max={120} value={draft.settings.connect_timeout} onChange={e=>settings({connect_timeout:Number(e.target.value)})}/></Field>{draft.settings.llm_api_type==='openwebui'&&<Field label="ID существующего чата (необязательно)"><input value={draft.settings.openwebui_chat_id||''} onChange={e=>settings({openwebui_chat_id:e.target.value})}/></Field>}{draft.settings.llm_api_type==='ollama'&&<div className="setting-row"><div><strong>Рассуждения модели</strong><p>Могут увеличить задержку и расход токенов</p></div><Toggle label="Рассуждения Ollama" checked={!!draft.settings.ollama_think} onChange={v=>settings({ollama_think:v})}/></div>}</div>}</Section>
       {draft.id&&<Section title="Проверка возможностей" action={<Button disabled={dirty||unsupported||!draft.settings.llm_model.trim()||original?.availability==='busy'} onClick={()=>void send('connection:check',{id:draft.id})}><Activity size={15}/>Проверить API</Button>}><div className="profile-probes"><Button disabled={dirty} onClick={()=>void send('connection:probe',{id:draft.id})}>Доступность</Button><span>{availabilityLabels[original?.availability||'unknown']}</span></div><Checks checks={original?.checks||{}}/></Section>}
     </>:<div className="detail-empty"><Layers3 size={36}/><h2>AI-профили</h2><p>Выберите профиль или создайте новый.<br/>Параметры и ключи хранятся независимо.</p><Button variant="primary" onClick={create}><Plus size={16}/>Создать профиль</Button></div>}</div></div></div>

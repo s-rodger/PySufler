@@ -9,6 +9,7 @@ import { MeetingDictionary, ProcessingOptions } from './MeetingProcessing'
 import { MeetingSpeakers, SpeakerBadge } from './MeetingSpeakers'
 import { MeetingVoices } from './MeetingVoices'
 import { MeetingQueue } from './MeetingQueue'
+import { ArchivedIntelligence } from './MeetingIntelligence'
 
 type Props = {state:State; send:Send}
 type Tab = 'record'|'library'|'ask'|'queue'
@@ -411,6 +412,8 @@ function MeetingDetail({visible,item,lib,state,send,confirm,back,setDirty,initia
         <button key={id} disabled={edit||!!lib.busy} aria-pressed={page===id} onClick={()=>changeTab(id)}><Icon size={16}/>{label}</button>)}
     </div>
     {page==='transcript'&&<>
+      {!edit&&<ArchivedIntelligence key={item.id} item={item} busy={busy} canPlay={canPlay} action={action}
+        play={index=>reference({ref:index+1,text:item.segments[index].text})}/>}
       {!edit&&config&&<section className="processing-card meeting-workflow" aria-label="Обработка совещания">
         <div className="rec-buttons">
           <Button variant="primary" disabled={busy||!stt} onClick={()=>confirmProcessing('processMeeting')}>

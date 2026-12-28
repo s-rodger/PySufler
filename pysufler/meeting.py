@@ -6,6 +6,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from itertools import islice
 from .echo import matching, overlaps, words as echo_words
+from .meeting_intelligence import LiveMeeting
 
 
 _SOURCES = frozenset(("mic", "sys", "mixed"))
@@ -181,7 +182,7 @@ class MeetingContext:
 
     def __init__(
         self, *, max_turns=16, max_questions=24, max_answers=12, max_tool_results=12,
-        max_summary_chars=1200, max_text_chars=12000, max_context_chars=18000,
+        max_summary_chars=1200, max_text_chars=12000, max_context_chars=18000, task_prefixes=(),
     ):
         limits = (max_turns, max_questions, max_answers, max_tool_results,
                   max_summary_chars, max_text_chars, max_context_chars)
@@ -203,11 +204,14 @@ class MeetingContext:
         self._timed = deque(maxlen=max_questions * 4)
         self._next_id = 1
         self._summary = ""
+        self.intelligence = LiveMeeting(task_prefixes)
 
-    def new_capture(self):
+    def new_capture(self, now=None):
         """Discard unfinished STT for the old recording and preserve meeting history."""
         self._streams.clear()
         self._capture += 1
+        if now is not None:
+            self.intelligence.start(now)
 
     def ingest(self, text, source, final=False, ranges=()):
         """Replace one source's cumulative STT snapshot and return newly detected questions."""
@@ -236,6 +240,7 @@ class MeetingContext:
             for key, (end, _) in list(self._turns.items()):
                 if key[:2] == (self._capture, source) and end > stream.settled_until:
                     del self._turns[key]
+            self.intelligence.correct(self._capture, source, stream.settled_until)
 
         stream.text, stream.offset = latest, offset
         stream.ranges = ranges
@@ -366,6 +371,7 @@ class MeetingContext:
                                  .strip()[-self._max_summary_chars:])
             intervals = [span for lo, hi, span in stream.ranges if lo < end and start < hi]
             span = (min(v[0] for v in intervals), max(v[1] for v in intervals)) if intervals else None
+            self.intelligence.add((self._capture, source, start), end, sentence[:self._item_chars], span)
             if row := self._detect(sentence, source, span):
                 found.append(deepcopy(row))
         return found
