@@ -43,10 +43,12 @@ export interface PronunciationSettings {
   enabled:boolean; accents:boolean; ipa:boolean; style:string; answer_style:string; ruaccent_url?:string; rules:PronunciationRule[]
   pause_style?:'preserve'|'deliberate'; silero_marks?:boolean
 }
+export type VoiceMode = 'brief'|'natural'|'owner'|'custom'
 export interface SpeechState {
   active: string; profiles: VoiceProfile[]; state: string; message: string; devices: {id: string; name: string}[]
   queued?: number; synthesisSeconds?: number | null
   pronunciation?:PronunciationSettings; pronunciationProfile?:string
+  modes?:{active:VoiceMode;voices:Partial<Record<VoiceMode,string>>}
   sampleIds?: string[]; recordingSample?: boolean; recordingSeconds?: number
   work?:boolean; samplePeak?:number; sampleInfo?:{id:string;seconds:number}[]
   home?:{state:string;message:string;managed:boolean;checking:boolean;pcm?:boolean;voices?:string[];device?:string;busy?:boolean;waiting?:number}
@@ -132,6 +134,7 @@ export interface Library {
   answer?:{text:string;partial:boolean;sources:{id:string;title:string;at:number;ref:string;time:string;text:string}[];titles:{title:string;number:number;date:string}[]}|null
 }
 export interface State {
+  lookupStatus?:string
   dialogue?: boolean
   dialoguePhase?: string
   sttCorrection?: {raw:string; corrected:string}|null

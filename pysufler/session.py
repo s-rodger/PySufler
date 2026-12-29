@@ -10,7 +10,7 @@ from meeting_helper import ConversationHistory, save_history_entry
 from .answers import AnswerService
 from .audio import AudioCapture, SAMPLE_RATE, speech_tracks, _align_playback_packets, _has_speech_signal, _subtract_spill
 from .continuous import ContinuousTranscript
-from .barge import SpeechOnset
+from .barge import SpeechOnset, interruption_samples
 from .stt_corrections import correct
 from .providers import connection_identity
 from .provider_errors import ProviderError
@@ -148,17 +148,17 @@ class SessionController:
             if ticket is None or ticket is handled or samples is None:
                 continue
             if context is not None and abs(span[0] - context_end) <= 1 / SAMPLE_RATE:
-                context = np.concatenate((context, samples))[-SAMPLE_RATE // 3:]
+                context = np.concatenate((context, samples))[-SAMPLE_RATE // 2:]
             else:
                 context = samples
             context_end = span[1]
-            # Projection needs about 250 ms to distinguish room echo from an
-            # independent speaker. Feed the detector one copy of each sample.
-            if len(context) < SAMPLE_RATE * 26 // 100:
+            # Use enough signal to resolve the room delay before testing the
+            # newest microphone samples. The STT buffer remains untouched.
+            if len(context) < SAMPLE_RATE * 34 // 100:
                 continue
             interval = (context_end - len(context) / SAMPLE_RATE, context_end)
             residual = self._remove_playback_audio(context, {"mic": interval}, "mic")
-            fresh = samples * 0 if residual is None else residual[-len(samples):]
+            fresh = interruption_samples(samples, None if residual is None else residual[-len(samples):])
             if detector.feed(fresh):
                 handled = ticket
                 self.on_barge(generation, ticket)

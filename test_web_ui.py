@@ -59,6 +59,15 @@ class WebBridgeTest(unittest.TestCase):
         }}}])
         self.assertNotIn("sttDictionary", self.bridge.snapshot())
 
+    def test_voice_modes_reference_existing_profiles_and_respect_scope(self):
+        self.assertTrue(self.send("speech:voiceModes", active="brief", voices={"brief": "windows"}))
+        self.assertEqual(self.bridge.snapshot()["speech"]["modes"]["active"], "brief")
+        self.assertFalse(self.send("speech:voiceModes", active="owner", voices={"owner": "windows"}))
+        self.assertFalse(self.send("speech:voiceModes", active="natural", voices={"natural": "missing"}))
+        other = self.store.create("Other", "ollama", "work")
+        self.assertTrue(self.send("profile:activate", id=other))
+        self.assertEqual(self.bridge.snapshot()["speech"]["modes"], {"active": "custom", "voices": {}})
+
     def test_mic_sys_flags_independent_and_no_sources_rejected(self):
         for mic, sys in ((True, False), (False, True), (True, True), (False, False)):
             self.assertTrue(self.send("settings:save", mic_enabled=mic, system_audio_enabled=sys))

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { AudioLines, Mic, Plus, RefreshCw, Square, Trash2, Volume2 } from 'lucide-react'
 import { Button, Combo, Confirm, Field, IconButton, Section, Toggle } from './components'
-import type { Send, SpeechState, VoiceProfile } from './types'
+import type { Send, SpeechState, VoiceMode, VoiceProfile } from './types'
 
 import { HomeConnection, VoiceWizard, Tuning, demoURL, ownerURL, tuning, type Microphones } from './HomeVoice'
 import { Pronunciation } from './Pronunciation'
@@ -23,6 +23,10 @@ const phrases = [
   'В четверг в девять утра я подготовлю короткий отчёт. Если появятся вопросы, отвечу после встречи.',
   'Подскажите, пожалуйста, кто отвечает за следующий этап? Нам нужно учесть замечания и выбрать удобное время.',
   'За окном тихо шумит дождь. В комнате тепло, и можно спокойно прочитать несколько предложений.',
+]
+const voiceModes: {id:VoiceMode;label:string}[] = [
+  {id:'brief',label:'Оперативный'},{id:'natural',label:'Живое общение'},
+  {id:'owner',label:'Мой голос'},{id:'custom',label:'Пользовательский'},
 ]
 
 export function SpeechControls({speech, send, disabled, compact=false}: {speech?:SpeechState;send:Send;disabled:boolean;compact?:boolean}) {
@@ -74,6 +78,29 @@ export function Voice({speech,send,...microphones}: {speech:SpeechState;send:Sen
   return <div className="settings-frame">
     <div className="settings-scroll">
     <HomeConnection speech={speech} send={send}/>
+    {speech.modes&&<Section title="Голосовой режим">
+      <Field label="Режим ответов" hint="Модель берётся из текущего AI-профиля. Голос назначается из сохранённых профилей TTS.">
+        <Combo label="Режим ответов" disabled={active||recording} value={speech.modes.active}
+          options={voiceModes.filter(x=>x.id!=='owner'||(!speech.work&&!!speech.modes?.voices.owner))}
+          onChange={id=>void send('speech:voiceModes',{...speech.modes,active:id})}/>
+      </Field>
+      <details>
+        <summary>Назначить голоса режимам</summary>
+        <div className="form-grid">
+          {voiceModes.filter(mode=>mode.id!=='owner'||!speech.work).map(mode=><Field key={mode.id} label={mode.label}>
+            <Combo label={'Голос · '+mode.label} searchable value={speech.modes?.voices[mode.id]||''} disabled={active||recording}
+              options={[...(mode.id==='owner'?[]:[{id:'',label:'Активный профиль TTS'}]),
+                ...speech.profiles.filter(p=>mode.id!=='owner'||(p.engine==='xtts'&&p.samples>0&&p.url===ownerURL))
+                  .map(p=>({id:p.id,label:p.name}))]}
+              onChange={voice=>{
+                const voices={...speech.modes?.voices}
+                if(voice)voices[mode.id]=voice; else delete voices[mode.id]
+                void send('speech:voiceModes',{active:speech.modes?.active||'custom',voices})
+              }}/>
+          </Field>)}
+        </div>
+      </details>
+    </Section>}
     {!speech.work&&<div className="voice-entry"><div><strong>Личный голос</strong><p>Запишите 2–3 короткие фразы или послушайте готовый голос.</p></div>
       <div className="voice-actions"><Button disabled={recording||active} onClick={demo}><Volume2 size={16}/>Демо XTTS</Button>
         <Button disabled={recording||active} variant="primary" onClick={()=>setWizard(true)}><AudioLines size={16}/>Мастер голоса</Button></div></div>}

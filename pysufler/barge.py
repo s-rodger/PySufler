@@ -2,6 +2,17 @@
 import numpy as np
 
 
+def interruption_samples(original, residual):
+    """Reject weak playback residue for the detector only. STT keeps its audio."""
+    if residual is None:
+        return np.zeros_like(original)
+    original_power = np.mean(np.square(original, dtype=np.float32))
+    residual_power = np.mean(np.square(residual, dtype=np.float32))
+    if residual_power < .08 * original_power:
+        return np.zeros_like(original)
+    return residual
+
+
 class SpeechOnset:
     def __init__(self, sample_rate=16000):
         self.frame = sample_rate // 50

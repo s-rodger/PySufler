@@ -139,6 +139,7 @@ class WebBackend(QObject):
         self.events.voice_catalog.connect(self._voice_catalog_result)
         self.speech_profiles = self._load_speech_profiles(self.settings)
         self._pronunciation_cache = (None, None)
+        self._voice_modes_cache = (None, None)
         self.speech_echo = PlaybackEcho()
         self.tunnel = HomeTunnel()
         self._tunnel_state = self.tunnel.snapshot()
@@ -170,6 +171,7 @@ class WebBackend(QObject):
                           preparation=None, firstRun=first_run)
         self.state["dialogue"] = False
         self._dialogue_previous = ""
+        self._dialogue_last_answer = ""
         self._dialogue_context = dialogue.DialogueContext()
         self._dialogue_utterance = dialogue.Utterance()
         self._dialogue_speech = dialogue.ReplySpeech()
@@ -233,6 +235,7 @@ class WebBackend(QObject):
         access = self.library.live_sources
         routes = list(dict.fromkeys(t["connection"] for t in self.library.copilot_tools()))
         return {**self.state, "about":build_info(), "meeting": self._public_meeting(), "integrations": integrations,
+                "lookupStatus": self.library.message if self.library.job == "assistantMemory" else "",
                 "diagnostics": self._diagnostic_summary(),
                 "copilotAvailability": {"external": routes, "turns": len(self.meeting.recent_evidence()),
                                         "sources": access.public(integrations, self.settings)},
@@ -559,9 +562,13 @@ class WebBackend(QObject):
             self._emit({"sttCorrection": self.state["sttCorrection"]})
         if decision:
             try:
-                if decision == "repeat" and self.state["answer"] and not self.session.is_generating:
-                    self._speak(self.state["answer"], answer=True)
-                elif decision != "repeat":
+                if decision in ("repeat", "repeat-last"):
+                    text = self._dialogue_last_answer
+                    if decision == "repeat-last":
+                        text = dialogue.last_sentence(text)
+                    if text and not self.session.is_generating:
+                        self._speak(text, answer=True)
+                else:
                     prompt = {"continue": "Продолжи предыдущую мысль.", "detail": "Объясни предыдущий ответ подробнее."}
                     if decision in prompt and not self.state["answer"]:
                         return
@@ -646,9 +653,12 @@ class WebBackend(QObject):
         if self._meeting_running:
             self.meeting.finish(self._meeting_running, "running")
         runtime = self.session.settings
-        runtime["_spoken_style"] = self._pronunciation()[1]["answer_style"]
+        mode = self._voice_modes()["active"]
+        runtime["_spoken_style"] = {
+            "brief": "brief", "natural": "natural",
+        }.get(mode, self._pronunciation()[1]["answer_style"])
         runtime["_meeting_automatic"] = automatic
-        runtime["_quick_answers"] = not details and (dialogue_turn or self.ui.get("quickAnswers", False))
+        runtime["_quick_answers"] = not details and (mode == "brief" or dialogue_turn or self.ui.get("quickAnswers", False))
         runtime["_dialogue_answer"] = dialogue_turn
         runtime["_stt_raw_question"] = raw_question
         runtime["_dialogue_context"] = self._dialogue_context.prompt() if dialogue_turn else ""
@@ -781,6 +791,7 @@ class WebBackend(QObject):
             self._end_meeting_answer("answered", text)
             self.state.update(answer=text, status="Ответ готов")
             if dialogue_reply:
+                self._dialogue_last_answer = text
                 self._dialogue_context.add("assistant", text)
                 self._dialogue_speech.feed(key, text, final=True)
                 self._pump_dialogue_speech()
@@ -1414,12 +1425,15 @@ class WebBackend(QObject):
                 dialog = data.get("dialogue") is _DIALOGUE_START
                 runtime = {**self.settings, "_meeting_split_sources": not voice, "_dialogue": dialog,
                            "_dialogue_barge": dialog and self.ui.get("dialogueBarge", False)}
+                if dialog:
+                    runtime["system_audio_enabled"] = False
                 if voice:
                     runtime.update(mic_enabled=True, system_audio_enabled=False, stt_processing_mode="final",
                                    live_transcription=False, _meeting_split_sources=False)
                 self.session.start_recording(runtime)
                 self.state["dialogue"] = dialog
                 self._dialogue_previous = ""
+                self._dialogue_last_answer = ""
                 self._dialogue_context.clear()
                 self._dialogue_utterance = dialogue.Utterance()
                 self._dialogue_speech.cancel()
@@ -1587,6 +1601,7 @@ class WebBackend(QObject):
             self._sample_cache = (samples, store.sample_info())
         return {**self._speech_state, **store.public(), **self.speech.telemetry(),
                 "pronunciation": self._pronunciation()[1], "pronunciationProfile": self.profiles.active_id,
+                "modes": self._voice_modes(),
                 "sampleIds": list(samples), "sampleInfo": self._sample_cache[1],
                 "home": self.tunnel.snapshot(), "work": self.settings.get("connection_scope") == "work",
                 "samplePeak": self.sample_recorder.peak() if self.sample_recorder.active else 0,
@@ -1646,10 +1661,31 @@ class WebBackend(QObject):
             self._pronunciation_cache = (store.path, store.read())
         return store, self._pronunciation_cache[1]
 
+    def _voice_modes(self):
+        store, _ = self._pronunciation()
+        if self._voice_modes_cache[0] != store.path:
+            self._voice_modes_cache = (store.path, store.voice_modes())
+        modes = self._voice_modes_cache[1]
+        voices = self.speech_profiles.profiles
+        references = {mode: voice for mode, voice in modes["voices"].items()
+                      if voice in voices and (mode != "owner" or (
+                          voices[voice].engine == "xtts" and voices[voice].samples and voices[voice].home))}
+        return {"active": modes["active"], "voices": references}
+
+    def _answer_voice(self):
+        store = self.speech_profiles
+        modes = self._voice_modes()
+        mode = modes["active"]
+        voice = modes["voices"].get(mode)
+        if mode == "owner" and not voice:
+            raise ValueError("Назначьте сохранённый собственный голос режиму «Мой голос».")
+        return store.profiles[voice or store.active]
+
     def _speak(self, text, *, answer=False, profile=None, comparison=None, pronunciation_options=None):
         if self.sample_recorder.active:
             raise ValueError("Сначала завершите запись голосового образца.")
-        profile = profile or self.speech_profiles.profiles[self.speech_profiles.active]
+        profile = profile or (self._answer_voice() if answer else
+                              self.speech_profiles.profiles[self.speech_profiles.active])
         if self.settings.get("connection_scope") == "work" and profile.engine != "windows":
             raise ValueError("Рабочий ответ можно озвучить только через Windows на этом ПК.")
         if answer and (self.state.get("memoryAnswer") or {}).get("copilot"):
@@ -1658,6 +1694,10 @@ class WebBackend(QObject):
         original = text
         prepare = None
         options = self._pronunciation()[1] if pronunciation_options is None else pronunciation_options
+        if answer:
+            style = {"brief": "brief", "natural": "natural"}.get(self._voice_modes()["active"])
+            if style:
+                options = {**options, "enabled": True, "style": style}
         if comparison == "raw":
             profile = replace(profile, pronounce=False)
         elif options["enabled"] or comparison == "prepared":
@@ -1698,6 +1738,21 @@ class WebBackend(QObject):
             raise ValueError("Работа с образцами доступна только в личном профиле.")
         if self.sample_recorder.active and action not in ("speech:recordStop", "speech:recordCancel", "speech:stop"):
             raise ValueError("Сначала завершите запись голосового образца.")
+        if action == "speech:voiceModes":
+            if self.speech.busy() or self.session.is_generating or self.library.job == "assistantMemory":
+                raise ValueError("Дождитесь окончания ответа перед сменой голосового режима.")
+            target, _ = self._pronunciation()
+            modes = target.validate_modes(data)
+            for mode, voice in modes["voices"].items():
+                profile = store.profiles.get(voice)
+                if not profile or (mode == "owner" and
+                                   (profile.engine != "xtts" or not profile.samples or not profile.home)):
+                    raise ValueError("Выберите доступный голос в текущем контуре.")
+            if modes["active"] == "owner" and "owner" not in modes["voices"]:
+                raise ValueError("Сначала назначьте собственный голос.")
+            target.save_modes(modes)
+            self._voice_modes_cache = (target.path, modes)
+            return
         if action.startswith("speech:pronunciation"):
             target, current = self._pronunciation()
             if action == "speech:pronunciationSave":

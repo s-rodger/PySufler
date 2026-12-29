@@ -76,6 +76,14 @@ export function Pronunciation({saved,profile,send,busy,canSpeak,work}: {
           <Field label="Номер ударной гласной"><input type="number" min={0} max={96} disabled={!editable} value={rule.stress} onChange={e=>edit(index,{stress:Number(e.target.value)})}/></Field>
           <div className="voice-actions">
             <Toggle label={'Включить правило '+(rule.term||index+1)} checked={rule.enabled} disabled={!editable} onChange={enabled=>edit(index,{enabled})}/>
+            <IconButton label="Прослушать слово с правилом" disabled={!editable||!ready||!canSpeak||!rule.term.trim()}
+              onClick={()=>void run('speech:pronunciationCompare',{variant:'prepared',text:rule.term,profile,options:{
+                ...draft,rules:draft.rules.map((entry,i)=>i===index?{...entry,context:''}:entry)
+              }})}><Volume2 size={16}/></IconButton>
+            <Button disabled={!editable||!rule.term.trim()} onClick={()=>setText(
+              rule.context.toLowerCase().includes(rule.term.toLowerCase())?rule.context:
+                [rule.context,rule.term].filter(Boolean).join(' ')
+            )}>В пример A/B</Button>
             <IconButton label="Удалить правило" disabled={!editable} onClick={()=>patch({rules:draft.rules.filter((_,i)=>i!==index)})}><Trash2 size={16}/></IconButton>
           </div>
         </div>)}

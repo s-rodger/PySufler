@@ -11,6 +11,9 @@ COMMANDS = {
     "продолжай помощник": "continue",
     "объясни подробнее": "detail",
     "повтори ответ": "repeat",
+    "повтори последнее предложение": "repeat-last",
+    "повтори последнюю фразу": "repeat-last",
+    "помощник повтори последнее предложение": "repeat-last",
 }
 QUESTION = re.compile(
     r"^(?:а\s+|пожалуйста\s+)?(?:в какой|на какой|как|почему|зачем|когда|где|сколько|како[йея]|какие|кто|"
@@ -175,3 +178,13 @@ class ReplySpeech:
     def _take(self, end):
         start, self.offset = self.offset, end
         return self.text[start:end].strip()
+
+
+def last_sentence(text):
+    reply = ReplySpeech()
+    reply.start("completed")
+    reply.feed("completed", text, final=True)
+    last = ""
+    while piece := reply.take():
+        last = piece
+    return last

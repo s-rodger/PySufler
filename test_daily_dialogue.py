@@ -3,12 +3,17 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from pysufler.dialogue import DialogueContext, ReplySpeech, Utterance, intent
+from pysufler.dialogue import DialogueContext, ReplySpeech, Utterance, intent, last_sentence
 from pysufler.history import HistoryStore
 from pysufler.stt_corrections import compile_rules, correct
 
 
 class DailyDialogueTests(unittest.TestCase):
+    def test_repeat_last_keeps_abbreviations_and_dates_intact(self):
+        self.assertEqual(intent("Повтори последнее предложение."), "repeat-last")
+        self.assertEqual(last_sentence("Первый этап завершён. Начнём 11.02.2027, т. е. в четверг."),
+                         "Начнём 11.02.2027, т. е. в четверг.")
+        self.assertEqual(last_sentence("Можно начинать. Готово."), "Готово.")
     def test_long_dialogue_retains_dated_user_evidence_within_budget(self):
         context = DialogueContext()
         context.add("user", "Ответственная за Вектор Марина. Срок в среду в 10:15.")

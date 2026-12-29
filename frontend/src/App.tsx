@@ -160,6 +160,7 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
         onClick={()=>state.dialogue?void send('record:dialogue'):setDialogConfirm(true)}>
         <Headphones size={15}/>{state.dialogue?'Завершить диалог':'Живой диалог'}</Button>
       {state.dialogue&&<span role="status">{state.dialoguePhase||'Слушаю'}</span>}
+      {!state.dialogue&&state.generating&&state.lookupStatus&&<span role="status">{state.lookupStatus}</span>}
       {state.sttRetry&&!state.audio.recording&&<>
         <Button onClick={()=>void send('stt:retry')}>Повторить распознавание</Button>
         <Button onClick={()=>void send('stt:exportRetryAudio')}>Сохранить WAV</Button>

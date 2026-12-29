@@ -497,6 +497,8 @@ class MeetingBridge(QObject):
         if self._ticket == ticket and self.token:
             self.message = text
             self.emit_activity()
+            if self.job == "assistantMemory":
+                self.backend._emit({"lookupStatus": text})
 
     def _checkpoint(self, ticket, state):
         if self._ticket == ticket and self.token:
