@@ -143,6 +143,31 @@ class LiveSessionTest(unittest.TestCase):
         self.session.stop_recording()
         self.assertTrue(self.session.wait_for_idle(3))
 
+    def test_hybrid_preview_keeps_audio_and_playback_references_for_final_pass(self):
+        config = {**self.settings, "connection_scope": "personal",
+                  "stt_live_tiny_url": "http://127.0.0.1:8000/asr", "stt_api_type": "whisper"}
+        echo, sources = Mock(), Mock()
+        echo.audio_references.return_value = ()
+        echo.exclude.side_effect = lambda text, span: text
+        session = SessionController(config, transcription=self.stt, echo=echo, on_status=self.status,
+                                    on_transcript=self.transcripts, on_answer=Mock(),
+                                    on_source_transcript=sources)
+        self.addCleanup(session.close)
+        self.stt.transcribe.side_effect = lambda settings, audio: settings["stt_api_type"]
+        with patch("pysufler.audio.sd.InputStream"):
+            session.start_recording(config)
+        self.assertFalse(session.audio.continuous)
+        signal = np.concatenate((pcm(RATE * 4 // 5), pcm(RATE // 2, 0)))
+        session.audio.audio_callback(signal, len(signal), None, None)
+        self.wait(lambda: self.transcripts.call_count > 0)
+        self.assertEqual(self.transcripts.call_args.args[1:], ("tinyasr", False))
+        echo.retire_before.assert_not_called()
+        sources.assert_not_called()
+        session.stop_recording()
+        self.assertTrue(session.wait_for_idle(3))
+        self.assertEqual(self.transcripts.call_args.args[1:], ("whisper", True))
+        self.assertEqual(len(self.stt.transcribe.call_args.args[1]), len(signal))
+
     def test_live_session_rolls_and_saves_exactly_once_on_stop(self):
         self.stt.transcribe.side_effect = [f"реплика {i}" for i in range(9)]
         for i in range(8):

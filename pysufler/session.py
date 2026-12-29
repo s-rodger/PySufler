@@ -323,16 +323,15 @@ class SessionController:
                 text, sources, ranges = progress.update(window, parts)
                 # Unfinished preview text belongs in the editor only. Feeding it to
                 # the agent's pause timer creates questions out of clipped words.
-                if window.complete:
+                if window.complete and not settings.get("_preview_only"):
                     if self.echo is not None and window.spans:
                         self.echo.retire_before(max(end for _, end in window.spans.values()) - 1.)
-                    if not settings.get("_preview_only"):
-                        for source, value in sources.items():
-                            if value != progress.displayed.get(source, ""):
-                                self._publish_source(generation, source, value, False, ranges.get(source, ()))
-                        progress.displayed = sources
-                        if settings.get("_dialogue") and window.pause and self.on_utterance:
-                            self.on_utterance(generation, sources.get("mic", ""))
+                    for source, value in sources.items():
+                        if value != progress.displayed.get(source, ""):
+                            self._publish_source(generation, source, value, False, ranges.get(source, ()))
+                    progress.displayed = sources
+                    if settings.get("_dialogue") and window.pause and self.on_utterance:
+                        self.on_utterance(generation, sources.get("mic", ""))
                 if text and text != self._preview:
                     self._preview = text
                     self.on_transcript(generation, text, False)
