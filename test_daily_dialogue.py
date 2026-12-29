@@ -33,7 +33,10 @@ class DailyDialogueTests(unittest.TestCase):
         context = DialogueContext()
         context.add("user", "Проект ведёт Марина Лескова.")
         context.add("assistant", "Ответственная Марина Лескова.")
-        context.add("user", "Поправка распознавания: её имя Марина Лискова, фамилия через и.")
+        turn = Utterance()
+        correction = "Поправка распознавания: её имя Марина Лискова, фамилия через и."
+        self.assertEqual(turn.accept(correction, 1.), correction)
+        context.add("user", correction)
         self.assertIn("Марина Лескова", context.turns[0][1])
         sent = json.loads(context.prompt())
         self.assertIn("Марина Лискова", sent[0]["text"])
