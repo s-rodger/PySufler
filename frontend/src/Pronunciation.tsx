@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type CSSProperties } from 'react'
 import { Download, Plus, Trash2, Upload, Volume2 } from 'lucide-react'
 import { Button, Combo, Confirm, Field, IconButton, Section, Toggle } from './components'
 import type { PronunciationRule, PronunciationSettings, Send, VoiceProfile } from './types'
@@ -40,6 +40,15 @@ export function Pronunciation({saved,profile,send,busy,canSpeak,work}: {
           <Toggle label="Подготовка текста для озвучивания" checked={draft.enabled} disabled={!editable} onChange={enabled=>patch({enabled})}/></div>
         <div className="setting-row"><span>«Ё» и ударения по встроенному словарю</span>
           <Toggle label="Контекстные ударения" checked={draft.accents} disabled={!editable} onChange={accents=>patch({accents})}/></div>
+        <div className="setting-row"><span>Естественная речь</span>
+          <Toggle label="Естественная речь" checked={!!draft.expressive} disabled={!editable}
+            onChange={expressive=>patch({expressive})}/></div>
+        {draft.expressive&&<Field label="Выразительность" hint="Интонация выбирается по фразе автоматически. Поддержка зависит от голосового движка.">
+          <input aria-label="Выразительность" type="range" min={0} max={100} step={5}
+            style={{'--range-progress':`${draft.expressive_strength??75}%`} as CSSProperties}
+            value={draft.expressive_strength??75} disabled={!editable}
+            onChange={e=>patch({expressive_strength:Number(e.target.value)})}/>
+          <output>{draft.expressive_strength??75}%</output></Field>}
         {!work&&draft.accents&&<Field label="Локальный RUAccent" hint="Необязательно. Запустите отдельный сервис на этом ПК и укажите адрес /accent.">
           <input type="url" disabled={!editable} value={draft.ruaccent_url||''} onChange={e=>patch({ruaccent_url:e.target.value})}/></Field>}
         {profile.engine==='piper'&&<div className="setting-row"><span>Фонемы Piper</span>

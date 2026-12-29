@@ -26,7 +26,7 @@ from .streaming import CancellationToken, GenerationCancelled
 from .profiles import _atomic_json
 from .voice_samples import assess_voice
 from .xtts_tunnel import OWNER_URL, DEMO_URL
-from . import oral
+from . import expressive, oral
 
 ENGINES = ("windows", "piper", "silero", "kokoro", "xtts", "http")
 MAX_AUDIO = 24 * 1024 * 1024
@@ -326,22 +326,24 @@ $voice.Rate = [int]$env:PYSUFLER_RATE
 $output = New-Object -ComObject SAPI.SpMemoryStream
 $output.Format.Type = 22 # SAFT22kHz16BitMono
 $voice.AudioOutputStream = $output
-$null = $voice.Speak([Console]::In.ReadToEnd(), 16)
+$flags = if ($env:PYSUFLER_SAPI_XML -eq '1') { 8 } else { 16 }
+$null = $voice.Speak([Console]::In.ReadToEnd(), $flags)
 $pcm = [byte[]]$output.GetData()
 [Console]::OpenStandardOutput().Write($pcm, 0, $pcm.Length)
 """
 
 
-def windows_wav(profile, text, token):
+def windows_wav(profile, text, token, *, markup=None):
     exe = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     env = {**os.environ, "PYSUFLER_VOICE": profile.voice,
-           "PYSUFLER_RATE": str(round((profile.speed - 1) * 10))}
+           "PYSUFLER_RATE": str(round((profile.speed - 1) * 10)),
+           "PYSUFLER_SAPI_XML": "1" if markup else "0"}
     with subprocess.Popen([str(exe), "-NoProfile", "-NonInteractive", "-Command", _SAPI],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                           env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as worker:
         try:
             deadline = time.monotonic() + 40
-            data = text.encode("utf-8")
+            data = (markup or text).encode("utf-8")
             while True:
                 token.check()
                 if time.monotonic() >= deadline:
@@ -582,16 +584,16 @@ class SpeechService:
         with self._lock:
             return {"queued": len(self._jobs), "synthesisSeconds": self.synthesis_seconds}
 
-    def enqueue(self, text, profile, files=(), *, work=False, echo_text=None, prepare=None):
+    def enqueue(self, text, profile, files=(), *, work=False, echo_text=None, prepare=None, speech_style=None):
         if work and profile.engine != "windows":
             raise ValueError("Для рабочего AI-профиля доступна озвучка Windows на этом ПК.")
         text = oral.prepare(text, expand=True, custom=profile.dictionary) if profile.pronounce else text.strip()
         if not text or len(text) > 8000:
             raise ValueError("Введите текст длиной от 1 до 8000 символов.")
-        self._enqueue((text, profile, files, None, echo_text, prepare))
+        self._enqueue((text, profile, files, None, echo_text, prepare, speech_style))
 
     def preview(self, data, profile):
-        self._enqueue(("", profile, (), data, None, None))
+        self._enqueue(("", profile, (), data, None, None, None))
 
     def _enqueue(self, job):
         with self._lock:
@@ -647,7 +649,7 @@ class SpeechService:
                     self._running, self._token = False, None
                     self._worker = None
                     return
-                text, profile, files, preview, echo_text, prepare = self._jobs.popleft()
+                text, profile, files, preview, echo_text, prepare, speech_style = self._jobs.popleft()
                 token = self._token = CancellationToken()
                 self.synthesis_seconds = None
                 if preview is None:
@@ -660,7 +662,13 @@ class SpeechService:
                     if not text or len(text) > 8000:
                         raise ValueError("Подготовленный текст превышает лимит озвучивания или пуст.")
                 if preview is not None or profile.engine == "windows":
-                    rate, samples = wav_audio(preview if preview is not None else self.local(profile, text, token))
+                    if preview is not None:
+                        wav = preview
+                    elif speech_style and self.local is windows_wav:
+                        wav = self.local(profile, text, token, markup=expressive.sapi_markup(text, speech_style))
+                    else:
+                        wav = self.local(profile, text, token)
+                    rate, samples = wav_audio(wav)
                     frames, channels = (samples,), samples.shape[1]
                 elif profile.home and profile.pause_ms:
                     rate, channels = 24000, 1

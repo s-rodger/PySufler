@@ -26,6 +26,8 @@ def intent(text):
     words = " ".join(re.findall(r"[^\W_]+", text.casefold().replace("ё", "е")))
     if words in COMMANDS:
         return COMMANDS[words]
+    if words in ("привет", "здравствуйте", "доброе утро", "добрый день", "добрый вечер", "спасибо", "до встречи"):
+        return "question"
     if len(words.split()) < 2 or text.endswith(("…", "...")):
         return None
     if text.endswith("?") or QUESTION.search(words):
@@ -152,6 +154,7 @@ class ReplySpeech:
         self.text = ""
         self.offset = 0
         self.final = False
+        self.style = None
 
     def feed(self, key, text, *, final=False):
         if self.key != key or self.final:
@@ -179,6 +182,13 @@ class ReplySpeech:
     def _take(self, end):
         start, self.offset = self.offset, end
         return self.text[start:end].strip()
+
+    def peek(self):
+        offset = self.offset
+        try:
+            return self.take()
+        finally:
+            self.offset = offset
 
 
 def last_sentence(text):

@@ -69,6 +69,12 @@ export function Integrations({state, send}: {state: State; send: Send}) {
   return <div className="settings-content">
     <Section title="Agent" description="Инструменты подключаются явно. Изменения требуют подтверждения.">
       <div className="setting-row"><div><strong>Использовать Agent</strong><p>Источники и этапы работы видны в помощнике.</p></div><Toggle label="Использовать Agent" checked={data.agentEnabled} disabled={pending} onChange={enabled => void perform('agent:toggle',{enabled})}/></div>
+      <details><summary>Журнал действий</summary>
+        {data.journal?.length ? <ul>{[...data.journal].reverse().map((entry,i)=><li key={i}>
+          {new Date(entry.time).toLocaleString()} · {entry.tool} · {
+            ({submitted:'Отправлено', completed:'Выполнено', declined:'Отклонено', unknown:'Результат не подтверждён'} as Record<string,string>)[entry.state]
+          }</li>)}</ul> : <p className="hint">Действий пока нет.</p>}
+      </details>
     </Section>
     <Section title="Подключения MCP" description="HTTP, локальный stdio и Agent Hub." action={<Button disabled={pending} onClick={create}><Plus size={15}/>Добавить MCP</Button>}>
       {!connections.length && <p className="hint">Подключений пока нет. Добавьте сервер и выберите доступные инструменты.</p>}

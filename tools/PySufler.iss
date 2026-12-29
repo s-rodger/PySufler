@@ -7,16 +7,24 @@
 #ifndef ReleaseVersion
   #define ReleaseVersion "2.5.0-rc.1"
 #endif
-#ifdef InstallQA
+#ifdef Preview26
+  #define ProductName "PySufler 2.6 Preview 1"
+  #define ProductId "D9D87DBC-D7E5-4A98-BA31-407B93B8162C"
+  #define ProductFolder "PySufler 2.6 Preview 1"
+  #define DataName "PySufler-2.6\PySufler"
+  #define ProductNumeric "2.6.0.1"
+#elif defined(InstallQA)
   #define ProductName "PySufler 2.5 RC1 QA"
   #define ProductId "EF1B87EC-12E9-4BE7-AF31-BFC22A136A95"
   #define ProductFolder "PySufler 2.5 RC1 QA"
   #define DataName "PySuflerInstallQA"
+  #define ProductNumeric "2.5.0.10"
 #else
   #define ProductName "PySufler 2.5 RC1"
   #define ProductId "DB4F4010-6734-4B3A-B7C2-863E69F657DC"
   #define ProductFolder "PySufler 2.5 RC1"
   #define DataName "PySufler-2.5-RC1\PySufler"
+  #define ProductNumeric "2.5.0.10"
 #endif
 
 [Setup]
@@ -43,9 +51,9 @@ SolidCompression=yes
 OutputDir={#ReleaseDir}
 OutputBaseFilename=PySufler-{#ReleaseVersion}-Setup
 SetupIconFile=..\meeting_helper.ico
-VersionInfoVersion=2.5.0.10
+VersionInfoVersion={#ProductNumeric}
 VersionInfoProductName={#ProductName}
-VersionInfoProductVersion=2.5.0.10
+VersionInfoProductVersion={#ProductNumeric}
 
 [Languages]
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"

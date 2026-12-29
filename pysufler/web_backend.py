@@ -7,6 +7,7 @@ import threading
 import time
 import uuid
 import weakref
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, replace
 from urllib.parse import urlsplit, urlunsplit
 from pathlib import Path
@@ -36,12 +37,13 @@ from .meeting_bridge import MeetingBridge
 from .transcription import retry_status, STTBusyError
 from .agent_bridge import AgentBridge
 from .agent_answers import AgentAnswerService
+from .update_bridge import UpdateBridge
 from .meeting import MeetingContext
 from .echo import PlaybackEcho
 from .speech import SpeechProfile, SpeechProfiles, SpeechService, TEST_TEXT, available_voices, output_devices
 from .voice_samples import MAX_SECONDS, SampleRecorder
 from .xtts_tunnel import HomeTunnel, OWNER_URL, DEMO_URL
-from . import dialogue, dialogue_sources, oral, pronunciation
+from . import dialogue, dialogue_sources, expressive, oral, pronunciation
 from .stt_corrections import compile_rules, correct
 from .pronunciation_store import PronunciationStore
 from . import copilot
@@ -175,6 +177,9 @@ class WebBackend(QObject):
         self._dialogue_context = dialogue.DialogueContext()
         self._dialogue_utterance = dialogue.Utterance()
         self._dialogue_speech = dialogue.ReplySpeech()
+        self._accent_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="speech-accent")
+        self._accent_job = None
+        self._accent_key = None
         self._dialogue_heard_at = 0.
         self._dialogue_stopped_until = 0.
         self.state.update(dialoguePhase="", dialogueLookup="", sttCorrection=None)
@@ -205,6 +210,7 @@ class WebBackend(QObject):
                    "questionFont":17,"answerFont":17,"compactQuestionCollapsed":True,"quickAnswers":True,
                    "onboardingDone":False}
         self.library = MeetingBridge(self)
+        self.updates = UpdateBridge(self)
         self.timer = QTimer(self)
         self.timer.setInterval(100)
         self.timer.timeout.connect(self._tick)
@@ -237,6 +243,7 @@ class WebBackend(QObject):
         access = self.library.live_sources
         routes = list(dict.fromkeys(t["connection"] for t in self.library.copilot_tools()))
         return {**self.state, "about":build_info(), "meeting": self._public_meeting(), "integrations": integrations,
+                "updates": self.updates.public(),
                 "lookupStatus": self.library.message if self.library.job == "assistantMemory" else "",
                 "diagnostics": self._diagnostic_summary(),
                 "copilotAvailability": {"external": routes, "turns": len(self.meeting.recent_evidence()),
@@ -505,18 +512,42 @@ class WebBackend(QObject):
 
     def _pump_dialogue_speech(self):
         reply = self._dialogue_speech
-        if not self.state["dialogue"] or reply.key is None or self.speech.busy():
+        if not self.state["dialogue"] or reply.key is None:
             return
         if not self.session.answer_is_current(*reply.key):
             reply.cancel()
             return
+        if self.speech.busy():
+            self._warm_dialogue_pronunciation(reply)
+            return
         segment = reply.take()
         if segment:
             try:
-                self._speak(segment, answer=True)
+                style = expressive.parse_style(reply.style, reply.text) if reply.style is not None else None
+                self._speak(segment, answer=True, model_style=style)
             except ValueError as exc:
                 reply.cancel()
                 self._speech_result("error", str(exc))
+
+    def _warm_dialogue_pronunciation(self, reply):
+        if self._accent_job and not self._accent_job.done():
+            return
+        segment = reply.peek()
+        if not segment:
+            return
+        key = self.profiles.active_id, reply.key, reply.offset, segment
+        if key == self._accent_key:
+            return
+        try:
+            profile = self._answer_voice()
+            options = self._speech_options(answer=True)
+            call = self._accent_for(options)
+        except ValueError:
+            return
+        if call is not None:
+            self._accent_key = key
+            self._accent_job = self._accent_executor.submit(pronunciation.prepare, segment, options,
+                                                            profile.engine, accentuator=call)
 
     def _dialogue_barge(self, generation, ticket):
         if self.state["dialogue"] and self.session.is_current(generation) and self.session.audio.running:
@@ -561,6 +592,8 @@ class WebBackend(QObject):
             return
         phrase = self._correct_stt(raw)
         decision = dialogue.intent(raw)
+        if decision is None and dialogue_sources.request_kind(raw) in ("action", "clarify"):
+            decision = "question"
         if decision is None and dialogue.intent(phrase) == "question":
             decision = "question"
         if decision in (None, "question"):
@@ -677,6 +710,9 @@ class WebBackend(QObject):
         runtime["_quick_answers"] = (length == "brief" if dialogue_turn else
                                       not details and (mode == "brief" or self.ui.get("quickAnswers", False)))
         runtime["_dialogue_answer"] = dialogue_turn
+        voice_options = self._pronunciation()[1]
+        runtime["_dialogue_expressive"] = bool(dialogue_turn and voice_options.get("expressive")
+                                                and voice_options.get("expressive_strength"))
         runtime["_stt_raw_question"] = raw_question
         runtime["_dialogue_context"] = self._dialogue_context.prompt() if dialogue_turn else ""
         runtime["_meeting_details"] = details or length == "detailed"
@@ -684,6 +720,13 @@ class WebBackend(QObject):
         if automatic:
             runtime["_agent_enabled"] = not dialogue_turn and self.meeting.mode == "automatic"
             runtime["_agent_context"] = []
+        voice_action = dialogue_turn and dialogue_sources.request_kind(question) == "action"
+        runtime["_voice_action"] = voice_action
+        if voice_action:
+            runtime["_agent_enabled"] = (
+                self.agent.preferences.get(self.profiles.active_id, False)
+                and runtime.get("_agent_tools_verified") and not uses_hub(self.settings)
+            )
         self.state["question"] = question
         self.settings.setdefault("_history_session", uuid.uuid4().hex)
         runtime["_history_session"] = self.settings["_history_session"]
@@ -694,7 +737,12 @@ class WebBackend(QObject):
             previous = [{"text": text} for speaker, text in self._dialogue_context.turns if speaker == "user"]
             lookup = self.library.dialogue_lookup(previous[-8:], enabled=self._dialogue_sources_enabled,
                                                    length=length, focus=self._dialogue_focus)
-            self.session.request_answer(question, prepare=lookup)
+            if voice_action:
+                prepare = None if runtime["_agent_enabled"] else lambda *_: {
+                    "local": "Для действия нужен включённый Agent, разрешённый инструмент и проверенная поддержка вызовов моделью."}
+            else:
+                prepare = lookup
+            self.session.request_answer(question, prepare=prepare)
         else:
             self.session.request_answer(question)
 
@@ -794,6 +842,10 @@ class WebBackend(QObject):
             return
         key = generation, serial
         dialogue_reply = self.state.get("dialogue") and self.session.settings.get("_dialogue_answer")
+        if kind == "speech":
+            if dialogue_reply and self._dialogue_speech.key == key:
+                self._dialogue_speech.style = text
+            return
         if kind == "progress":
             self.state["dialogueLookup"] = text
             self._emit({"dialogueLookup": text})
@@ -1220,6 +1272,13 @@ class WebBackend(QObject):
     def _dispatch(self, action, data):
         if getattr(self, "_pairing", False):
             raise RuntimeError("Завершите сопряжение в открытом окне.")
+        if self.updates.busy == "stage" and not action.startswith(("window:", "ui:")):
+            raise RuntimeError("Дождитесь сохранения резервной копии и новой версии.")
+        try:
+            if self.updates.dispatch(action, data):
+                return
+        except ValueError as exc:
+            raise RuntimeError(str(exc)) from exc
         if action.startswith("library:"):
             self.library.dispatch(action[8:], data)
             return
@@ -1730,7 +1789,22 @@ class WebBackend(QObject):
             raise ValueError("Назначьте сохранённый собственный голос режиму «Мой голос».")
         return store.profiles[voice or store.active]
 
-    def _speak(self, text, *, answer=False, profile=None, comparison=None, pronunciation_options=None):
+    def _speech_options(self, *, answer=False, override=None):
+        options = self._pronunciation()[1] if override is None else override
+        if answer:
+            style = {"brief": "brief", "natural": "natural"}.get(self._voice_modes()["active"])
+            if style:
+                options = {**options, "enabled": True, "style": style}
+        return options
+
+    def _accent_for(self, options):
+        endpoint = options.get("ruaccent_url", "")
+        scope = self.settings.get("connection_scope")
+        if options["enabled"] and options["accents"] and endpoint and scope != "work":
+            return pronunciation.cached_accentuator(endpoint, self.profiles.active_id, scope)
+        return None
+
+    def _speak(self, text, *, answer=False, profile=None, comparison=None, pronunciation_options=None, model_style=None):
         if self.sample_recorder.active:
             raise ValueError("Сначала завершите запись голосового образца.")
         profile = profile or (self._answer_voice() if answer else
@@ -1742,18 +1816,13 @@ class WebBackend(QObject):
             text = re.sub(r"(?<!\w)(?:[\w.-]+(?:/[\w.-]+)+[!#]\d+|[A-Z][A-Z0-9_]{1,14}-[1-9]\d*)(?!\w)", "", text)
         original = text
         prepare = None
-        options = self._pronunciation()[1] if pronunciation_options is None else pronunciation_options
-        if answer:
-            style = {"brief": "brief", "natural": "natural"}.get(self._voice_modes()["active"])
-            if style:
-                options = {**options, "enabled": True, "style": style}
+        options = self._speech_options(answer=answer, override=pronunciation_options)
         if comparison == "raw":
             profile = replace(profile, pronounce=False)
         elif options["enabled"] or comparison == "prepared":
             options = {**options, "enabled": True}
-            endpoint = options.get("ruaccent_url", "")
-            if options["accents"] and endpoint and self.settings.get("connection_scope") != "work":
-                call = pronunciation.local_accentuator(endpoint)
+            call = self._accent_for(options)
+            if call is not None:
                 def prepare(value, token):
                     def accent(sentence):
                         token.check()
@@ -1768,6 +1837,17 @@ class WebBackend(QObject):
             profile = replace(profile, pronounce=False)
         elif answer and not profile.pronounce:
             text = oral.prepare(text, expand=self.settings.get("spoken_answers", False))
+        speech_style = None
+        if answer and options["expressive"] and options["expressive_strength"]:
+            selected = expressive.for_sentence(model_style, original) if model_style is not None else expressive.infer_style(original)
+            inferred = expressive.with_strength(selected, options["expressive_strength"] / 100)
+            if profile.engine in ("windows", "piper") or profile.home:
+                # Apply to this playback job only. The profile keeps the user's defaults.
+                profile = replace(profile, speed=max(.6, min(1.8, profile.speed * inferred.pace)))
+            if profile.engine == "windows":
+                speech_style = inferred
+            elif profile.home and inferred.pause_ms:
+                profile = replace(profile, pause_ms=max(profile.pause_ms, inferred.pause_ms))
         if profile.engine == "xtts" and not profile.samples:
             raise ValueError("Добавьте образец своего голоса перед синтезом XTTS.")
         if profile.engine == "xtts" and not profile.home:
@@ -1776,7 +1856,8 @@ class WebBackend(QObject):
             self.tunnel.require(profile.pcm_stream)
         self.speech.enqueue(text, profile, tuple(self.speech_profiles.sample_path(s) for s in profile.samples),
                             work=self.settings.get("connection_scope") == "work",
-                            echo_text=original if prepare or text != original else None, prepare=prepare)
+                            echo_text=original if prepare or text != original else None,
+                            prepare=prepare, speech_style=speech_style)
 
     def _dispatch_speech(self, action, data):
         store = self.speech_profiles
@@ -1942,6 +2023,7 @@ class WebBackend(QObject):
         if self._closed:
             return
         self._closed = True
+        self._accent_executor.shutdown(wait=False, cancel_futures=True)
         self._cancel_stt_probe()
         self.agent.cancel()
         self.session.cancel_transcription()

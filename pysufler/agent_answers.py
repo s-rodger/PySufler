@@ -41,6 +41,10 @@ class AgentAnswerService(AnswerService):
                     self.integrations.call, token=token, notify=notify,
                     confirm=lambda tool, args, current: self.confirm(settings, tool, args, current))
                 return
+        if settings.get("_voice_action"):
+            yield GenerationEvent("text", "Нет подходящего разрешённого инструмента для этого действия.")
+            yield GenerationEvent("completed", from_provider=False)
+            return
         question = meeting_question(settings, question)
         if contexts:
             # Explicit search flow for models without verified tool calling.

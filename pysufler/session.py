@@ -672,6 +672,8 @@ class SessionController:
                     if event.kind == "text":
                         answer += event.text
                         self.on_generation(generation, serial, "text", answer)
+                    elif event.kind == "speech":
+                        self.on_generation(generation, serial, "speech", event.speech)
                     elif event.kind == "completed":
                         completed = True
                         from_provider = event.from_provider

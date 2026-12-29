@@ -3,6 +3,7 @@ import copy
 import json
 import threading
 import uuid
+from datetime import datetime, timezone
 
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QInputDialog, QLineEdit
@@ -25,6 +26,7 @@ class AgentBridge(QObject):
         self.store = ConnectionStore(host.profiles.path.parent / "mcp_connections.json").load()
         self.service = IntegrationService(self.store)
         self.path = host.profiles.path.parent / "agent_settings.json"
+        self.audit_root = self.path.parent / "action-journal"
         self.preferences = json.loads(self.path.read_text(encoding="utf-8")) if self.path.exists() else {}
         if not isinstance(self.preferences, dict) or any(type(v) is not bool for v in self.preferences.values()):
             raise OSError("Не удалось прочитать настройки Agent; исходный файл сохранён")
@@ -58,7 +60,19 @@ class AgentBridge(QObject):
                            "message": "Свойства инструмента заявлены сервером и не гарантированы. Проверьте вызов и аргументы."})
         return {**self.store.snapshot(profile, scope), "agentEnabled": self.preferences.get(profile, False),
                 "events": events, "sources": copy.deepcopy(self.sources),
-                "confirmation": copy.deepcopy(self.pending)}
+                "confirmation": copy.deepcopy(self.pending), "journal": self._journal()}
+
+    def _audit_path(self):
+        from hashlib import sha256
+        profile, scope = self.identity()
+        return self.audit_root / (sha256((scope + ":" + profile).encode()).hexdigest() + ".json")
+
+    def _journal(self):
+        try:
+            rows = json.loads(self._audit_path().read_text(encoding="utf-8"))
+            return rows[-50:] if isinstance(rows, list) else []
+        except (OSError, ValueError):
+            return []
 
     def prepare(self):
         contexts = copy.deepcopy(self.contexts)
@@ -114,6 +128,15 @@ class AgentBridge(QObject):
                 self.events.append({"kind": "result", "tool": tool["name"], "result": result, "message": "Контекст добавлен для следующего ответа"})
         elif kind == "source":
             self.sources.append(payload)
+        elif kind == "action":
+            path = self._audit_path()
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                row = {"time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                       "tool": payload["tool"], "state": payload["state"]}
+                _atomic_json(path, (self._journal() + [row])[-50:])
+            except OSError:
+                self.host._error("Не удалось сохранить событие в журнал действий.")
         else:
             self.events.append({"kind": kind, **payload})
             self.events = self.events[-20:]

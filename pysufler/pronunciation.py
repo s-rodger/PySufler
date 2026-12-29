@@ -2,6 +2,7 @@
 import re
 import unicodedata
 from datetime import date
+from functools import lru_cache
 from urllib.parse import urlsplit
 
 import httpx
@@ -17,7 +18,8 @@ STYLES = {
 }
 DEFAULT = {"enabled": False, "accents": False, "ipa": False, "style": "neutral",
            "answer_style": "neutral", "ruaccent_url": "", "rules": [],
-           "pause_style": "preserve", "silero_marks": False}
+           "pause_style": "preserve", "silero_marks": False,
+           "expressive": False, "expressive_strength": 75}
 VOWELS = "аеёиоуыэюя"
 ACCENT = "\u0301"
 YO = {"елка": "ёлка", "елки": "ёлки", "елку": "ёлку", "зеленый": "зелёный",
@@ -113,7 +115,8 @@ def validate(value):
     if not isinstance(value, dict) or set(value) - DEFAULT.keys():
         raise ValueError("Неверный формат словаря произношения.")
     result = {**DEFAULT, **value}
-    if (any(type(result[key]) is not bool for key in ("enabled", "accents", "ipa", "silero_marks"))
+    if (any(type(result[key]) is not bool for key in ("enabled", "accents", "ipa", "silero_marks", "expressive"))
+            or type(result["expressive_strength"]) is not int or not 0 <= result["expressive_strength"] <= 100
             or any(not isinstance(result[key], str) or result[key] not in STYLES
                    for key in ("style", "answer_style"))
             or result["pause_style"] not in ("preserve", "deliberate")
@@ -155,11 +158,17 @@ def local_accentuator(endpoint):
                 return " ".join(value.casefold().replace("ё", "е").split())
             if (not isinstance(marked, str) or len(marked) > 2 * len(text)
                     or plain(re.sub(r"\+([аеёиоуыэюя])", r"\1", marked, flags=re.I)) != plain(text)):
-                return text
+                raise ValueError("RUAccent изменил исходные слова.")
             return marked
         except (httpx.HTTPError, KeyError, ValueError, TypeError):
             raise ValueError("Локальный RUAccent не ответил. Проверьте запуск или очистите его адрес.") from None
     return apply
+
+
+@lru_cache(maxsize=8)
+def cached_accentuator(endpoint, profile, scope):
+    """Cache only successful exact phrases, scoped by profile, endpoint and domain."""
+    return lru_cache(maxsize=128)(local_accentuator(endpoint))
 
 
 def _accent(word, index):

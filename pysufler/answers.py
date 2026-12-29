@@ -37,4 +37,6 @@ class AnswerService:
         # A request owns an immutable provider snapshot. Cancellation also covers
         # initial connection/header wait, so do not precede it with a sync GET.
         provider = self.registry.create(settings)
-        yield from provider.generate(question, history, token=token)
+        generate = (getattr(provider, "generate_spoken", provider.generate)
+                    if settings.get("_dialogue_expressive") else provider.generate)
+        yield from generate(question, history, token=token)

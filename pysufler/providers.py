@@ -244,7 +244,44 @@ class ChatProvider:
             # Server bodies may contain private input; never include them in errors.
             raise RuntimeError("LLM вернула пустой или некорректный ответ") from exc
 
-    def generate(self, question, history=(), *, token=None, stream=None, tools=(), messages=None):
+    def generate_spoken(self, question, history=(), *, token, messages=None, stream=None):
+        """Only native endpoints with a documented schema contract receive structured requests."""
+        if self.is_hub or self.settings["llm_api_type"] not in ("ollama", "ollama_generate"):
+            yield from self.generate(question, history, token=token, messages=messages, stream=stream)
+            return
+        parts, length, completed = [], 0, False
+        try:
+            for event in self.generate(question, history, token=token, messages=messages,
+                                       stream=stream, _speech_schema=True):
+                if event.kind == "text":
+                    length += len(event.text)
+                    if length > 16000:
+                        raise ValueError("voice envelope too large")
+                    parts.append(event.text)
+                elif event.kind == "completed":
+                    completed = not event.tools
+            data = json.loads("".join(parts))
+            if not completed or not isinstance(data, dict) or set(data) - {"text", "speech"}:
+                raise ValueError("invalid voice envelope")
+            text = data.get("text")
+            if not isinstance(text, str) or not text.strip() or len(text) > 8000:
+                raise ValueError("invalid spoken text")
+        except ProviderError as exc:
+            if exc.status not in (400, 415, 422):
+                raise
+        except (ValueError, RecursionError):
+            pass
+        else:
+            token.check()
+            yield GenerationEvent("speech", speech=data["speech"] if isinstance(data.get("speech"), dict) else {})
+            yield GenerationEvent("text", text)
+            yield GenerationEvent("completed")
+            return
+        # A plain retry stays on the selected provider and never exposes the discarded JSON.
+        token.check()
+        yield from self.generate(question, history, token=token, messages=messages, stream=stream)
+
+    def generate(self, question, history=(), *, token=None, stream=None, tools=(), messages=None, _speech_schema=False):
         self._require_chat()
         if self.is_hub and self.settings.get("_meeting_automatic"):
             raise RuntimeError("Через Hub отправка вопроса требует вашего действия.")
@@ -274,6 +311,15 @@ class ChatProvider:
             self._final_options(payload)
         elif stream and self.wire_settings()["llm_api_type"] == "openai":
             payload["max_tokens"] = int(self.settings.get("max_tokens", 300))
+        if _speech_schema:
+            from .expressive import SCHEMA, SPEECH_PROMPT
+            payload["format"] = SCHEMA
+            if "messages" in payload:
+                system = payload["messages"][0]
+                payload["messages"] = [{**system, "content": system["content"] + "\n" + SPEECH_PROMPT},
+                                       *payload["messages"][1:]]
+            else:
+                payload["system"] = (payload.get("system", "") + "\n" + SPEECH_PROMPT).strip()
         if self.is_hub:
             self._prepare_hub_payload(payload)
         if self.paired:

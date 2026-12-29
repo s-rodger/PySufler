@@ -42,6 +42,7 @@ export interface PronunciationRule {term:string; reading:string; context:string;
 export interface PronunciationSettings {
   enabled:boolean; accents:boolean; ipa:boolean; style:string; answer_style:string; ruaccent_url?:string; rules:PronunciationRule[]
   pause_style?:'preserve'|'deliberate'; silero_marks?:boolean
+  expressive?:boolean; expressive_strength?:number
 }
 export type VoiceMode = 'brief'|'natural'|'owner'|'custom'
 export interface SpeechState {
@@ -133,7 +134,12 @@ export interface Library {
   memorySeek?:{index:number;at:number|null;nonce:number}|null
   answer?:{text:string;partial:boolean;sources:{id:string;title:string;at:number;ref:string;time:string;text:string}[];titles:{title:string;number:number;date:string}[]}|null
 }
+export interface UpdateState {
+  repo:string; key:string; hasToken:boolean; local:boolean; busy:string; message:string; available:string
+  versions:string[]; history:{action:string;version:string;time:string}[]
+}
 export interface State {
+  updates?:UpdateState
   lookupStatus?:string
   dialogue?: boolean
   dialoguePhase?: string
@@ -163,7 +169,8 @@ export interface State {
   speech?: SpeechState
   meeting?: MeetingState
   sttProfiles?: {activeId: string; profiles: STTProfile[]}
-  integrations?: {connections: MCPConnection[]; agentEnabled: boolean; events: AgentEvent[]; sources: ToolSource[]}
+  integrations?: {connections: MCPConnection[]; agentEnabled: boolean; events: AgentEvent[]; sources: ToolSource[]
+    journal?:{time:string;tool:string;state:string}[]}
   about?: {version:string;commit:string;built_at:string}
   question: string; transcript: string; answer: string; questionEdited: boolean; status: string
   error: { message: string; retry: boolean } | null

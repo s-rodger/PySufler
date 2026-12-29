@@ -21,6 +21,19 @@ _DETAIL = re.compile(r"\b(?:подробно|подробнее|пошагово
 _BRIEF = re.compile(r"\b(?:кратко|коротко|в двух словах|только итог)\b", re.I)
 _TEXT_TASK = re.compile(r"\b(?:орфографи\w*|грамматик\w*|арифметик\w*|пунктуаци\w*)\b", re.I)
 _MEETING_TIME = re.compile(r"\b(?:время|дат[ауе]|начал[оа])\s+(?:этой\s+|текущей\s+)?(?:встречи|совещания)\b", re.I)
+_ACTION = re.compile(r"^(?:(?:помощник|пожалуйста)[, ]+)*(?:создай|измени|обнови|удали|назначь|переназначь|отправь|закрой|переоткрой|добавь)\b", re.I)
+
+
+def request_kind(question):
+    question = question.strip()
+    if _ACTION.search(question):
+        return "clarify" if len(question.split()) < 2 else "action"
+    if _VAGUE.fullmatch(question):
+        return "clarify"
+    source = source_intent(question)
+    if source != "conversation":
+        return source
+    return "information" if _GENERAL.search(question) or question.endswith("?") else "conversation"
 
 
 def answer_length(question, mode, details=False):

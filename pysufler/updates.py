@@ -1,0 +1,319 @@
+"""Signed, side-by-side PySufler desktop updates."""
+import base64
+import hashlib
+import json
+import os
+import re
+import shutil
+import sqlite3
+import stat
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from urllib.parse import urlsplit
+from zipfile import ZipFile
+
+import httpx
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+from .meeting_store import atomic_json
+
+MANIFEST = "pysufler-update.json"
+SIGNATURE = "pysufler-update.sig"
+MAX_PACKAGE = 1024**3
+MANIFEST_LIMIT = 16384
+_VERSION = re.compile(r"(\d{1,4})\.(\d{1,4})\.(\d{1,4})(?:-(preview|rc)\.(\d{1,4}))?")
+_REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}")
+_ASSET = re.compile(r"PySufler-[A-Za-z0-9.-]{1,90}-portable\.zip")
+_RESERVED = re.compile(r"(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\..*)?$", re.I)
+
+
+def version(value):
+    match = _VERSION.fullmatch(value) if isinstance(value, str) else None
+    if not match:
+        raise ValueError("Недопустимый номер версии обновления.")
+    a,b,c,label,step = match.groups()
+    canonical = ".".join(str(int(v)) for v in (a,b,c)) + (f"-{label}.{int(step)}" if label else "")
+    if canonical != value:
+        raise ValueError("Номер версии должен быть в канонической форме.")
+    return int(a),int(b),int(c),{"preview":0,"rc":1,None:2}[label],int(step or 0)
+
+
+def public_key(value):
+    try:
+        if not isinstance(value, str) or len(value) != 64:
+            raise ValueError()
+        return Ed25519PublicKey.from_public_bytes(bytes.fromhex(value))
+    except ValueError:
+        raise ValueError("Укажите доверенный открытый ключ Ed25519 в виде 64 шестнадцатеричных символов.") from None
+
+
+def github_repo(value):
+    if not isinstance(value,str) or not _REPO.fullmatch(value) or value.split("/")[1] in (".",".."):
+        raise ValueError("Укажите репозиторий GitHub в формате владелец/репозиторий.")
+    return value
+
+
+def signed_manifest(raw, signature, key):
+    if len(raw) > MANIFEST_LIMIT or len(signature) > 160:
+        raise ValueError("Манифест обновления превышает лимит.")
+    try:
+        key.verify(base64.b64decode(signature.strip(), validate=True), raw)
+    except (InvalidSignature, ValueError):
+        raise ValueError("Подпись обновления не соответствует доверенному ключу.") from None
+    data = json.loads(raw)
+    if not isinstance(data, dict) or set(data) != {"app","version","package","sha256","size"} or data["app"] != "PySufler":
+        raise ValueError("Неизвестный формат подписанного манифеста.")
+    version(data["version"])
+    if (not _ASSET.fullmatch(str(data["package"])) or data["package"] != f"PySufler-{data['version']}-portable.zip"
+            or not re.fullmatch(r"[a-f0-9]{64}", str(data["sha256"]))
+            or type(data["size"]) is not int or not 1 <= data["size"] <= MAX_PACKAGE):
+        raise ValueError("Некорректное описание пакета в подписанном манифесте.")
+    return data
+
+
+class PackageSource:
+    def __init__(self, *, folder=None, repo="", key="", token=""):
+        self.folder = Path(folder).resolve(strict=True) if folder else None
+        self.repo = github_repo(repo) if repo else ""
+        if self.folder is None and not self.repo:
+            raise ValueError("Выберите локальный каталог или настройте репозиторий GitHub.")
+        self.key = public_key(key)
+        self.token = token
+
+    def _api(self, path):
+        return "https://api.github.com/repos/" + self.repo + path
+
+    def _headers(self, accept):
+        headers = {"Accept": accept, "User-Agent":"PySufler-Update", "X-GitHub-Api-Version":"2022-11-28"}
+        if self.token:
+            headers["Authorization"] = "Bearer " + self.token
+        return headers
+
+    def _read_asset(self, client, assets, name, limit):
+        if self.folder is not None:
+            path = self.folder / name
+            if not path.is_file() or path.is_symlink() or path.stat().st_size > limit:
+                raise ValueError("Файл пакета отсутствует или превышает лимит.")
+            with path.open("rb") as stream:
+                yield from iter(lambda: stream.read(1024**2), b"")
+            return
+        identifier = assets.get(name)
+        if type(identifier) is not int or identifier <= 0:
+            raise ValueError("В выпуске GitHub отсутствует нужный файл.")
+        url = self._api(f"/releases/assets/{identifier}")
+        headers = self._headers("application/octet-stream")
+        for _ in range(3):
+            with client.stream("GET", url, headers=headers) as response:
+                if response.status_code in (301,302,303,307,308):
+                    url = response.headers.get("location", "")
+                    address = urlsplit(url)
+                    host = address.hostname or ""
+                    if (address.scheme != "https" or not host.endswith(".githubusercontent.com")
+                            or address.username or address.password or address.port not in (443,None)):
+                        raise ValueError("Перенаправление пакета за пределы GitHub.")
+                    headers = {}
+                    continue
+                response.raise_for_status()
+                size = 0
+                for chunk in response.iter_bytes(1024**2):
+                    size += len(chunk)
+                    if size > limit:
+                        raise ValueError("Пакет превышает подписанный лимит.")
+                    yield chunk
+                return
+        raise ValueError("Слишком много перенаправлений пакета.")
+
+    @staticmethod
+    def _client():
+        return httpx.Client(timeout=httpx.Timeout(45, connect=8), follow_redirects=False, trust_env=False)
+
+    def check(self):
+        with self._client() as client:
+            assets, tag = {}, None
+            if self.folder is None:
+                with client.stream("GET", self._api("/releases?per_page=16"),
+                                  headers=self._headers("application/vnd.github+json")) as response:
+                    response.raise_for_status()
+                    payload = bytearray()
+                    for chunk in response.iter_bytes():
+                        payload.extend(chunk)
+                        if len(payload) > 2 * 1024**2:
+                            raise ValueError("Каталог выпусков слишком большой.")
+                candidates = []
+                for release in json.loads(payload):
+                    names = {a["name"]: a["id"] for a in release.get("assets", [])}
+                    tag_name = str(release.get("tag_name", "")).removeprefix("v")
+                    if release.get("draft") or not {MANIFEST,SIGNATURE} <= names.keys() or not _VERSION.fullmatch(tag_name):
+                        continue
+                    candidates.append((version(tag_name),tag_name,names))
+                if not candidates:
+                    raise ValueError("В репозитории нет подписанных пакетов PySufler.")
+                _,tag,assets = max(candidates, key=lambda row: row[0])
+            raw = b"".join(self._read_asset(client, assets, MANIFEST, MANIFEST_LIMIT))
+            signature = b"".join(self._read_asset(client, assets, SIGNATURE, 160))
+        data = signed_manifest(raw, signature, self.key)
+        if tag is not None and tag != data["version"]:
+            raise ValueError("Версия тега не совпадает с подписанным манифестом.")
+        return data,assets
+
+    def download(self, checked, assets, file):
+        total, digest = 0,hashlib.sha256()
+        with self._client() as client, file.open("xb") as stream:
+            for chunk in self._read_asset(client, assets, checked["package"], checked["size"]):
+                total += len(chunk)
+                if total > checked["size"]:
+                    raise ValueError("Размер пакета отличается от подписанного.")
+                digest.update(chunk)
+                stream.write(chunk)
+        if total != checked["size"] or digest.hexdigest() != checked["sha256"]:
+            raise ValueError("SHA256 или размер пакета не совпадает с манифестом.")
+
+
+def _members(archive):
+    seen = set()
+    total = 0
+    if len(archive.infolist()) > 24000:
+        raise ValueError("В пакете слишком много файлов.")
+    for member in archive.infolist():
+        name = member.filename
+        path = PurePosixPath(name)
+        parts = name.rstrip("/").split("/")
+        allowed = parts[0] == "_internal" or (len(parts) == 1 and parts[0] in
+                                               ("PySufler.exe", "Start PySufler.cmd", "README.txt"))
+        if (not allowed or path.is_absolute() or "\\" in name or PureWindowsPath(name).drive
+                or any(not p or p in (".","..") or p.endswith((".", " ")) or _RESERVED.fullmatch(p)
+                       or any(ch in p for ch in '<>:"|?*') or any(ord(ch)<32 for ch in p) for p in parts)
+                or stat.S_ISLNK(member.external_attr >> 16)):
+            raise ValueError("В пакете найден недопустимый путь.")
+        key = "/".join(parts).casefold()
+        if key in seen:
+            raise ValueError("В пакете обнаружены повторяющиеся пути.")
+        seen.add(key)
+        total += member.file_size
+        if total > 2 * MAX_PACKAGE:
+            raise ValueError("Распакованный пакет превышает лимит.")
+        yield member,parts
+    if "pysufler.exe" not in seen:
+        raise ValueError("В пакете отсутствует PySufler.exe.")
+
+
+def _regular(path):
+    if path.is_symlink() or (getattr(path.stat(follow_symlinks=False), "st_file_attributes", 0) & 0x400):
+        raise ValueError("Ссылки и точки повторного анализа в каталоге обновлений не поддерживаются.")
+
+
+class UpdateStore:
+    def __init__(self, root, state):
+        self.root, self.state = Path(root),Path(state)
+        self.versions = self.root / "versions"
+        self.path = self.root / "history.json"
+
+    def history(self):
+        try:
+            rows = json.loads(self.path.read_text(encoding="utf-8"))
+            return rows[-60:] if isinstance(rows,list) else []
+        except (OSError,ValueError):
+            return []
+
+    def _note(self, action, release):
+        self.root.mkdir(parents=True,exist_ok=True)
+        _regular(self.root)
+        log = self.history() + [{"action":action,"version":release,
+                                 "time":datetime.now(timezone.utc).isoformat(timespec="seconds")}]
+        atomic_json(self.path, log[-60:])
+
+    def installed(self):
+        if not self.versions.is_dir():
+            return []
+        _regular(self.versions)
+        return sorted((p.name for p in self.versions.iterdir() if _VERSION.fullmatch(p.name)
+                       and p.is_dir() and not p.is_symlink() and (p/"PySufler.exe").is_file()), key=version, reverse=True)
+
+    def _backup(self, destination):
+        destination.mkdir()
+        _regular(self.state)
+        for folder, dirs, names in os.walk(self.state, followlinks=False):
+            folder = Path(folder)
+            dirs[:] = [name for name in dirs if folder / name != self.root]
+            for name in dirs:
+                _regular(folder / name)
+            for name in names:
+                source = folder / name
+                _regular(source)
+                if name.endswith(("-wal", "-shm", "-journal")):
+                    continue
+                target = destination / source.relative_to(self.state)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with source.open("rb") as material:
+                    sqlite = material.read(16) == b"SQLite format 3\0"
+                if sqlite:
+                    from contextlib import closing
+                    with closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True)) as db, closing(sqlite3.connect(target)) as copy:
+                        db.backup(copy, pages=128)
+                else:
+                    shutil.copy2(source,target)
+
+    def stage(self, source, information, assets, current, running=None):
+        name = information["version"]
+        if version(name) <= version(current):
+            raise ValueError("Доступна текущая или более ранняя версия. Для отката выберите сохранённую.")
+        self.root.mkdir(parents=True,exist_ok=True)
+        _regular(self.root)
+        self.versions.mkdir(exist_ok=True)
+        _regular(self.versions)
+        target = self.versions / name
+        if target.exists():
+            raise ValueError("Эта версия уже сохранена.")
+        with tempfile.TemporaryDirectory(prefix=".staging-", dir=self.root) as scratch:
+            draft = Path(scratch)
+            package = draft / "package.zip"
+            source.download(information, assets, package)
+            candidate = draft / "candidate"
+            candidate.mkdir()
+            with ZipFile(package) as archive:
+                files = list(_members(archive))
+                for member, parts in files:
+                    path = candidate.joinpath(*parts)
+                    if member.is_dir():
+                        path.mkdir(parents=True,exist_ok=True)
+                    else:
+                        path.parent.mkdir(parents=True,exist_ok=True)
+                        with archive.open(member) as original, path.open("xb") as copy:
+                            shutil.copyfileobj(original,copy,1024**2)
+            identity = candidate / "_internal" / "build-info.json"
+            if (not identity.is_file() or identity.stat().st_size > 8192
+                    or json.loads(identity.read_text(encoding="utf-8")).get("version") != name):
+                raise ValueError("Версия внутри пакета не совпадает с подписанным манифестом.")
+            backup = self.root / "backups"
+            backup.mkdir(exist_ok=True)
+            _regular(backup)
+            snapshot = backup / datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
+            self._backup(snapshot)
+            if running and not (self.versions / current).exists():
+                baseline = draft / "baseline"
+                baseline.mkdir()
+                for path in (running, running.parent / "_internal"):
+                    _regular(path)
+                    if path.is_dir():
+                        for item in path.rglob("*"):
+                            _regular(item)
+                        shutil.copytree(path, baseline / path.name)
+                    else:
+                        shutil.copy2(path, baseline / "PySufler.exe")
+                baseline.rename(self.versions / current)
+            candidate.rename(target)
+        self._note("staged",name)
+        return target / "PySufler.exe"
+
+    def select(self, release):
+        version(release)
+        if release not in self.installed():
+            raise ValueError("Выбранная версия не сохранена.")
+        target = self.versions / release / "PySufler.exe"
+        _regular(target.parent)
+        _regular(target)
+        self._note("launch",release)
+        return target
+

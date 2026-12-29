@@ -136,7 +136,7 @@ class AgentRuntime:
         call(tool, arguments, child_token) executes once. Manual native calls
         retain their existing approval policy.
         """
-        read_only = settings.get("_meeting_automatic", False)
+        read_only = settings.get("_meeting_automatic", False) and not settings.get("_voice_action")
         native = (settings.get("_agent_tools_verified", not read_only)
                   and settings.get("llm_api_type") != "ollama_generate")
         ollama = settings.get("llm_api_type") == "ollama"
@@ -203,6 +203,8 @@ class AgentRuntime:
                 if not (tool.get("readOnly") is True and tool.get("trustedRead") is True):
                     if not confirm(tool, c.arguments, token):
                         results[c.id] = {"error": "Пользователь не подтвердил операцию"}
+                        if tool.get("readOnly") is not True:
+                            notify("action", {"tool": tool["name"], "state": "declined"})
                         continue
                     if tool.get("readOnly") is True:
                         tool["trustedRead"] = True  # trust is local to this request/catalog
@@ -250,12 +252,17 @@ class AgentRuntime:
                 final_messages = [{"role": "system", "content": prompt}, *messages[1:]]
             else:
                 final_messages = _plan_messages(messages, prompt, {"observations": observations})
-            for event in provider.generate("", token=token, messages=final_messages, tools=(),
-                                           stream=settings.get("stream_answers", True)):
+            final_generate = (getattr(provider, "generate_spoken", None)
+                              if settings.get("_dialogue_expressive") else None)
+            final_events = (final_generate("", token=token, messages=final_messages,
+                                           stream=settings.get("stream_answers", True)) if final_generate else
+                            provider.generate("", token=token, messages=final_messages, tools=(),
+                                              stream=settings.get("stream_answers", True)))
+            for event in final_events:
                 token.check()
                 if event.tools:
                     raise RuntimeError("Модель запросила инструмент в финальном режиме без инструментов")
-                if event.kind == "text":
+                if event.kind in ("text", "speech"):
                     yield event
             if read_only and failed:
                 yield GenerationEvent("text", "\n\nЧасть внешних сведений не удалось подтвердить.")
@@ -304,6 +311,8 @@ class AgentRuntime:
                 children.append(child)
                 notify("tool", {"tool": tool["name"], "connection": tool.get("connection", "MCP"),
                                 "message": "Использую инструмент"})
+                if tool.get("readOnly") is not True:
+                    notify("action", {"tool": tool["name"], "state": "submitted"})
                 futures[pool.submit(invoke, tool, c.arguments, child)] = (c, tool)
             pending = set(futures)
             while pending:
@@ -325,6 +334,8 @@ class AgentRuntime:
                     except Exception:
                         result = {"error": "Вызов инструмента не завершён; автоматический повтор запрещён"}
                     results[c.id] = result
+                    if tool.get("readOnly") is not True:
+                        notify("action", {"tool": tool["name"], "state": "unknown" if "error" in result else "completed"})
                     notify("result", {"tool": tool["name"], "result": result,
                                       "message": "Получаю информацию"})
         finally:
