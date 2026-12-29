@@ -4,9 +4,11 @@ import threading
 import time
 import inspect
 
+import numpy as np
+
 from meeting_helper import ConversationHistory, save_history_entry
 from .answers import AnswerService
-from .audio import AudioCapture, speech_tracks, _align_playback_packets, _has_speech_signal, _subtract_spill
+from .audio import AudioCapture, SAMPLE_RATE, speech_tracks, _align_playback_packets, _has_speech_signal, _subtract_spill
 from .continuous import ContinuousTranscript
 from .barge import SpeechOnset
 from .providers import connection_identity
@@ -131,20 +133,30 @@ class SessionController:
         handled = None
         detector = SpeechOnset()
         last = None
+        context = None
+        context_end = None
         while not stop_event.wait(.055) and self.is_current(generation):
             ticket = self.playback_ticket()
             cursor, samples, span = self.audio.mic_slice(cursor, capture=ticket is not None)
             if ticket is not last:
                 detector = SpeechOnset()
                 last = ticket
-                continue
+                context = context_end = None
             if ticket is None or ticket is handled or samples is None:
                 continue
-            residual = self._remove_playback_audio(samples, {"mic": span}, "mic")
-            if residual is None:
-                detector.feed(samples * 0)
+            if context is not None and abs(span[0] - context_end) <= 1 / SAMPLE_RATE:
+                context = np.concatenate((context, samples))[-SAMPLE_RATE // 3:]
+            else:
+                context = samples
+            context_end = span[1]
+            # Projection needs about 250 ms to distinguish room echo from an
+            # independent speaker. Feed the detector one copy of each sample.
+            if len(context) < SAMPLE_RATE * 26 // 100:
                 continue
-            if detector.feed(residual):
+            interval = (context_end - len(context) / SAMPLE_RATE, context_end)
+            residual = self._remove_playback_audio(context, {"mic": interval}, "mic")
+            fresh = samples * 0 if residual is None else residual[-len(samples):]
+            if detector.feed(fresh):
                 handled = ticket
                 self.on_barge(generation, ticket)
 

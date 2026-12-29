@@ -6,7 +6,7 @@ class SpeechOnset:
     def __init__(self, sample_rate=16000):
         self.frame = sample_rate // 50
         self.voiced = 0
-        self.noise = 125.
+        self.noise = 66.
         self.pending = np.empty(0, dtype=np.int16)
 
     def feed(self, samples):
@@ -19,7 +19,7 @@ class SpeechOnset:
             peak = float(np.max(np.abs(centered)))
             crossings = np.count_nonzero(centered[1:] * centered[:-1] < 0) / self.frame
             # Reject narrow impulses and strongly noise-like or DC-only frames.
-            if rms > max(145., self.noise * 2.45) and peak < 7 * rms and .012 < crossings < .42:
+            if rms > max(112., self.noise * 2.45) and peak < 7 * rms and .012 < crossings < .42:
                 self.voiced += 1
             else:
                 self.voiced = max(0, self.voiced - 3)
