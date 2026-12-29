@@ -21,6 +21,7 @@ STT_DEFAULTS = {
     "stt_timeout": 120, "stt_connect_timeout": 10,
     "stt_buffer_seconds": 120,
     "stt_processing_mode": "live", "live_transcription": True,
+    "stt_live_tiny_url": "",
 }
 STT_PROFILE_KEYS = frozenset(STT_DEFAULTS)
 
@@ -28,7 +29,7 @@ STT_PROFILE_KEYS = frozenset(STT_DEFAULTS)
 def normalize_stt_settings(settings):
     result = copy.deepcopy(STT_DEFAULTS)
     result.update({k: v for k, v in settings.items() if k in STT_PROFILE_KEYS})
-    if result["stt_api_type"] not in ("whisper", "idp") or type(result["stt_diarize"]) is not bool:
+    if result["stt_api_type"] not in ("whisper", "idp", "tinyasr") or type(result["stt_diarize"]) is not bool:
         raise ValueError("Некорректный тип подключения STT")
     if "stt_processing_mode" not in settings:
         result["stt_processing_mode"] = "live" if result["live_transcription"] else "final"
@@ -38,6 +39,16 @@ def normalize_stt_settings(settings):
     parts = urlsplit(result["whisper_url"])
     if parts.scheme not in ("http", "https") or not parts.hostname:
         raise ValueError("Некорректный адрес STT")
+    live_url = result["stt_live_tiny_url"]
+    if not isinstance(live_url, str):
+        raise ValueError("Некорректный адрес TinyASR Live")
+    if result["stt_api_type"] == "tinyasr" or live_url:
+        target = urlsplit(live_url or result["whisper_url"])
+        if (target.scheme not in ("http", "https") or not target.hostname or target.username
+                or target.password or target.query or target.fragment or result["stt_api_type"] == "idp"):
+            raise ValueError("Укажите отдельный HTTP endpoint TinyASR без ключей в адресе")
+    if result["stt_api_type"] == "tinyasr":
+        result.update(stt_hint="", stt_vad=None, stt_diarize=False, stt_word_times=True)
     if not isinstance(result["stt_model"], str) or not result["stt_model"].strip():
         raise ValueError("Укажите модель STT")
     if not isinstance(result["language"], str):
@@ -186,6 +197,9 @@ class SttProfileStore:
         ai_profile_id = global_settings.get("active_profile_id")
         if ai_profile_id and item["scope"] != global_settings.get("connection_scope", "personal"):
             raise ValueError("Области профилей AI и STT должны совпадать")
+        if item["scope"] != "personal" and (item["settings"]["stt_api_type"] == "tinyasr"
+                                             or item["settings"]["stt_live_tiny_url"]):
+            raise ValueError("Экспериментальный TinyASR доступен только в личном профиле")
         result = dict(global_settings)
         result.update(copy.deepcopy(item["settings"]))
         result["active_stt_profile_id"] = identifier

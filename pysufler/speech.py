@@ -581,16 +581,16 @@ class SpeechService:
         with self._lock:
             return {"queued": len(self._jobs), "synthesisSeconds": self.synthesis_seconds}
 
-    def enqueue(self, text, profile, files=(), *, work=False, echo_text=None):
+    def enqueue(self, text, profile, files=(), *, work=False, echo_text=None, prepare=None):
         if work and profile.engine != "windows":
             raise ValueError("Для рабочего AI-профиля доступна озвучка Windows на этом ПК.")
         text = oral.prepare(text, expand=True, custom=profile.dictionary) if profile.pronounce else text.strip()
         if not text or len(text) > 8000:
             raise ValueError("Введите текст длиной от 1 до 8000 символов.")
-        self._enqueue((text, profile, files, None, echo_text))
+        self._enqueue((text, profile, files, None, echo_text, prepare))
 
     def preview(self, data, profile):
-        self._enqueue(("", profile, (), data, None))
+        self._enqueue(("", profile, (), data, None, None))
 
     def _enqueue(self, job):
         with self._lock:
@@ -630,13 +630,18 @@ class SpeechService:
                     self._running, self._token = False, None
                     self._worker = None
                     return
-                text, profile, files, preview, echo_text = self._jobs.popleft()
+                text, profile, files, preview, echo_text, prepare = self._jobs.popleft()
                 token = self._token = CancellationToken()
                 self.synthesis_seconds = None
                 if preview is None:
                     self.notify("synthesizing", "Синтез речи…")
             started = time.monotonic()
             try:
+                if prepare:
+                    text = prepare(text, token)
+                    token.check()
+                    if not text or len(text) > 8000:
+                        raise ValueError("Подготовленный текст превышает лимит озвучивания или пуст.")
                 if preview is not None or profile.engine == "windows":
                     rate, samples = wav_audio(preview if preview is not None else self.local(profile, text, token))
                     frames, channels = (samples,), samples.shape[1]

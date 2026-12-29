@@ -183,8 +183,10 @@ class ChatProvider:
     def _final_options(self, payload):
         if self.wire_settings()["llm_api_type"] == "openai":
             payload["max_tokens"] = int(self.settings.get("max_tokens", 300))
-        if self.settings.get("spoken_answers"):
+        if self.settings.get("spoken_answers") or self.settings.get("_dialogue_answer"):
             speech_prompt = SPOKEN_PROMPT + answer_style(self.settings)
+            if self.settings.get("_dialogue_answer"):
+                speech_prompt += "\nЕсли без важного уточнения ответ невозможен, задай один короткий уточняющий вопрос."
             if "messages" in payload and payload["messages"] and payload["messages"][0]["role"] == "system":
                 first = payload["messages"][0]
                 payload["messages"][0] = {**first, "content": first["content"] + "\n" + speech_prompt}

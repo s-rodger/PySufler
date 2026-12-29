@@ -10,8 +10,8 @@ const styles = [
 ]
 const emptyRule:PronunciationRule={term:'',reading:'',context:'',stress:0,enabled:true}
 
-export function Pronunciation({saved,profile,send,busy,canSpeak}: {
-  saved:PronunciationSettings; profile:VoiceProfile; send:Send; busy:boolean; canSpeak:boolean
+export function Pronunciation({saved,profile,send,busy,canSpeak,work}: {
+  saved:PronunciationSettings; profile:VoiceProfile; send:Send; busy:boolean; canSpeak:boolean; work?:boolean
 }) {
   const [draft,setDraft]=useState(saved)
   const [text,setText]=useState('Встреча в 09:05. Проверьте API и замок на двери.')
@@ -40,6 +40,8 @@ export function Pronunciation({saved,profile,send,busy,canSpeak}: {
           <Toggle label="Подготовка текста для озвучивания" checked={draft.enabled} disabled={!editable} onChange={enabled=>patch({enabled})}/></div>
         <div className="setting-row"><span>«Ё» и ударения по встроенному словарю</span>
           <Toggle label="Контекстные ударения" checked={draft.accents} disabled={!editable} onChange={accents=>patch({accents})}/></div>
+        {!work&&draft.accents&&<Field label="Локальный RUAccent" hint="Необязательно. Запустите отдельный сервис на этом ПК и укажите адрес /accent.">
+          <input type="url" disabled={!editable} value={draft.ruaccent_url||''} onChange={e=>patch({ruaccent_url:e.target.value})}/></Field>}
         {profile.engine==='piper'&&<div className="setting-row"><span>Фонемы Piper</span>
           <Toggle label="Фонемы Piper" checked={draft.ipa} disabled={!editable} onChange={ipa=>patch({ipa})}/></div>}
         <div className="field"><span className="field-label">Стиль озвучивания</span>

@@ -40,7 +40,7 @@ export interface VoiceProfile {
 }
 export interface PronunciationRule {term:string; reading:string; context:string; stress:number; enabled:boolean}
 export interface PronunciationSettings {
-  enabled:boolean; accents:boolean; ipa:boolean; style:string; answer_style:string; rules:PronunciationRule[]
+  enabled:boolean; accents:boolean; ipa:boolean; style:string; answer_style:string; ruaccent_url?:string; rules:PronunciationRule[]
 }
 export interface SpeechState {
   active: string; profiles: VoiceProfile[]; state: string; message: string; devices: {id: string; name: string}[]
@@ -131,6 +131,7 @@ export interface Library {
   answer?:{text:string;partial:boolean;sources:{id:string;title:string;at:number;ref:string;time:string;text:string}[];titles:{title:string;number:number;date:string}[]}|null
 }
 export interface State {
+  dialogue?: boolean
   library?:Library
   diagnostics?:{
     version:string;commit:string;uptimeSeconds:number;profile:{scope:string;route:string}
@@ -176,7 +177,7 @@ export type Send = (action: string, payload?: object) => Promise<boolean>
 export type Page = 'assistant' | 'meetings' | 'profiles' | 'audio' | 'voice' | 'mcp' | 'history' | 'settings' | 'diagnostics' | 'memory'
 
 export interface STTSettings {
-  stt_api_type?: 'whisper'|'idp'; stt_diarize?:boolean
+  stt_api_type?: 'whisper'|'idp'|'tinyasr'; stt_live_tiny_url?: string; stt_diarize?:boolean
   stt_hint?: ''|'prompt'|'hotwords'; stt_word_times?:boolean
   whisper_url: string; stt_model: string; language: string; stt_timeout: number
   stt_connect_timeout?: number; chunk_seconds?: number

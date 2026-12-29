@@ -19,12 +19,13 @@ class SessionController:
     def __init__(self, settings, *, on_status, on_transcript, on_answer,
                  diagnostic=lambda *args, **kwargs: None, audio=None,
                  transcription=None, answers=None, on_generation=None, history_writer=None,
-                 on_source_transcript=None, on_timed_source=None, echo=None, audio_factory=AudioCapture):
+                 on_source_transcript=None, on_timed_source=None, echo=None, audio_factory=AudioCapture, on_utterance=None):
         self.settings = dict(settings)
         self.on_status, self.on_transcript, self.on_answer = on_status, on_transcript, on_answer
         self.on_generation = on_generation
         self.on_source_transcript = on_source_transcript
         self.on_timed_source, self.echo = on_timed_source, echo
+        self.on_utterance = on_utterance
         self.history_writer = history_writer
         self.diagnostic = diagnostic
         self.audio = audio or audio_factory(self._capture_status)
@@ -101,10 +102,19 @@ class SessionController:
         self._preview = ""
         self._stt_stopping = False
         self._stt_limit_reached = False
-        status = self.audio.start(self.settings, self.stop_event)
+        live = dict(self.settings)
+        capture = self.settings
+        if self._stt_live_enabled() and live.get("stt_live_tiny_url"):
+            if live.get("connection_scope") != "personal":
+                raise ValueError("TinyASR Live доступен только в личном профиле")
+            # Retain the complete bounded PCM for a deliberate second pass. No spooling personal audio.
+            capture = {**capture, "stt_processing_mode": "final"}
+            live.update(whisper_url=live["stt_live_tiny_url"], stt_api_type="tinyasr",
+                        stt_model="tinyasr-en-ru-uk", stt_vad=None)
+        status = self.audio.start(capture, self.stop_event)
         self._reset_continuous()
         if self._stt_live_enabled():
-            self._spawn(self._live_worker, self.generation, dict(self.settings), self._live_stop)
+            self._spawn(self._live_worker, self.generation, live, self._live_stop)
         return status
 
     def stop_recording(self, *, _generation=None, _limit=False):
@@ -267,6 +277,8 @@ class SessionController:
                         if value != progress.displayed.get(source, ""):
                             self._publish_source(generation, source, value, False, ranges.get(source, ()))
                     progress.displayed = sources
+                    if settings.get("_dialogue") and window.pause and self.on_utterance:
+                        self.on_utterance(generation, sources.get("mic", ""))
                 if text and text != self._preview:
                     self._preview = text
                     self.on_transcript(generation, text, False)
@@ -302,7 +314,7 @@ class SessionController:
                 self._diagnose(settings, "whisper_live_error", error_type=type(exc).__name__)
                 if not stop_event.is_set() and self.is_current(generation):
                     self.on_status(generation, f"Ошибка: {exc}" if isinstance(exc, STTBusyError)
-                                   else "Ошибка распознавания. Проверьте Whisper.")
+                                   else "Ошибка распознавания. Проверьте выбранный STT-профиль.")
                 continue
             with self._lock:
                 if stop_event.is_set() or not self.is_current(generation):

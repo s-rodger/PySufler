@@ -137,7 +137,7 @@ export function Voice({speech,send,...microphones}: {speech:SpeechState;send:Sen
     </Section>
     {speech.pronunciation&&<Pronunciation
       key={speech.pronunciationProfile}
-      saved={speech.pronunciation} profile={draft} send={send} busy={active||recording}
+      work={speech.work} saved={speech.pronunciation} profile={draft} send={send} busy={active||recording}
       canSpeak={!(remote&&!draft.url.trim())&&!(home&&speech.home?.state!=='online')&&!(owner&&!draft.samples)&&!(remote&&speech.work)}/>}
     </div>
     <div className="save-bar"><span>{changed?'Есть несохранённые изменения':'Профиль сохранён'}</span><div>

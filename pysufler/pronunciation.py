@@ -2,6 +2,9 @@
 import re
 import unicodedata
 from datetime import date
+from urllib.parse import urlsplit
+
+import httpx
 
 from . import oral
 
@@ -13,7 +16,7 @@ STYLES = {
     "brief": "Начни с сути. Умести ответ в одно-три предложения.",
 }
 DEFAULT = {"enabled": False, "accents": False, "ipa": False, "style": "neutral",
-           "answer_style": "neutral", "rules": []}
+           "answer_style": "neutral", "ruaccent_url": "", "rules": []}
 VOWELS = "аеёиоуыэюя"
 ACCENT = "\u0301"
 YO = {"елка": "ёлка", "елки": "ёлки", "елку": "ёлку", "зеленый": "зелёный",
@@ -114,6 +117,14 @@ def validate(value):
                    for key in ("style", "answer_style"))
             or not isinstance(result["rules"], list) or len(result["rules"]) > 120):
         raise ValueError("Недопустимые параметры произношения.")
+    endpoint = result["ruaccent_url"]
+    if not isinstance(endpoint, str) or len(endpoint) > 160:
+        raise ValueError("Проверьте адрес RUAccent.")
+    if endpoint:
+        parts = urlsplit(endpoint)
+        if (parts.scheme != "http" or parts.hostname not in ("127.0.0.1", "::1")
+                or parts.username or parts.password or parts.query or parts.fragment or parts.path != "/accent"):
+            raise ValueError("RUAccent должен быть на этом ПК. Укажите адрес loopback и путь /accent.")
     rules = []
     seen = set()
     for row in result["rules"]:
@@ -129,6 +140,24 @@ def validate(value):
         seen.add(identity)
         rules.append(dict(term=term, reading=reading, context=context, stress=stress, enabled=enabled))
     return {**result, "rules": rules}
+
+
+def local_accentuator(endpoint):
+    def apply(text):
+        try:
+            with httpx.Client(timeout=3, trust_env=False, follow_redirects=False) as client:
+                response = client.post(endpoint, json={"text": text})
+                response.raise_for_status()
+                marked = response.json()["text"]
+            def plain(value):
+                return value.casefold().replace("ё", "е")
+            if (not isinstance(marked, str) or len(marked) > 2 * len(text)
+                    or plain(re.sub(r"\+([аеёиоуыэюя])", r"\1", marked, flags=re.I)) != plain(text)):
+                return text
+            return marked
+        except (httpx.HTTPError, KeyError, ValueError, TypeError):
+            raise ValueError("Локальный RUAccent не ответил. Проверьте запуск или очистите его адрес.") from None
+    return apply
 
 
 def _accent(word, index):

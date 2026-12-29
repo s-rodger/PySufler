@@ -46,6 +46,7 @@ class TranscriptionService:
     def _send(self, settings, files, token, on_retry):
         data = {"model": settings.get("stt_model", "whisper-1")}
         idp = settings.get("stt_api_type") == "idp"
+        name = "TinyASR" if settings.get("stt_api_type") == "tinyasr" else "Whisper"
         if idp:
             headers = idp_headers(settings)
             if settings.get("stt_diarize"):
@@ -97,15 +98,15 @@ class TranscriptionService:
                 reason = {401: "Проверьте ключ рабочего профиля.", 403: "Нет доступа к выбранной модели STT.",
                           413: "Размер записи превышает лимит сервиса."}.get(code, "Проверьте модель и адрес STT.")
                 raise RuntimeError(f"IDP HTTP {code}. {reason}") from exc
-            raise RuntimeError(f"Whisper HTTP {code}. Проверьте настройки сервиса распознавания.") from exc
+            raise RuntimeError(f"{name} HTTP {code}. Проверьте настройки сервиса распознавания.") from exc
         except (requests.Timeout, httpx.TimeoutException) as exc:
             if idp:
                 raise RuntimeError("Таймаут IDP. Проверьте сеть и таймаут STT.") from exc
-            raise RuntimeError("Whisper: таймаут обработки. Сервер не ответил вовремя; проверьте загрузку STT-модели.") from exc
+            raise RuntimeError(f"{name}: таймаут обработки. Сервер не ответил вовремя; проверьте загрузку STT-модели.") from exc
         except (requests.RequestException, httpx.RequestError) as exc:
             if idp:
                 raise RuntimeError("Рабочий сервис STT недоступен. Проверьте подключение и VPN.") from exc
-            raise RuntimeError("Ошибка подключения к Whisper. Проверьте доступность сервиса.") from exc
+            raise RuntimeError(f"Ошибка подключения к {name}. Проверьте доступность сервиса.") from exc
         try:
             payload = response.json()
             text = payload.get("text", "")
@@ -115,7 +116,7 @@ class TranscriptionService:
                 raise ValueError("invalid text")
             return response.text, text.strip()
         except (ValueError, AttributeError) as exc:
-            raise RuntimeError("Whisper вернул некорректный ответ") from exc
+            raise RuntimeError(f"{name} вернул некорректный ответ") from exc
 
     async def _post(self, settings, files, data, token):
         token.bind(asyncio.get_running_loop(), asyncio.current_task())

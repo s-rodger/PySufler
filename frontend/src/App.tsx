@@ -59,6 +59,7 @@ function Meter({value}: {value: number}) { return <span className="meter" aria-l
 function Assistant({state,send,question,setQuestion,request,openMemory}: {state:State;send:Send;question:string;
   setQuestion:(v:string)=>void;request:(details?:boolean)=>void;openMemory:()=>void}) {
   const panel = useRef<HTMLDivElement>(null), answer = useRef<HTMLDivElement>(null), questionArea = useRef<HTMLTextAreaElement>(null)
+  const [dialogConfirm,setDialogConfirm]=useState(false)
   const [split,setSplit] = useState(state.ui.split)
   const compact=state.ui.mode==='compact', folded=compact&&!!state.ui.compactQuestionCollapsed
   const source=state.answerSource||'llm'
@@ -154,6 +155,16 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
       <div className="source-card"><div className="source-title"><Monitor size={16}/><strong>SYS</strong><small>{sourceState(state.config.system_audio_enabled,state.audio.sysOpen,state.audio.sysLevel,state.audio.recording)}</small><Meter value={state.audio.sysLevel}/><Toggle label="Включить SYS" checked={state.config.system_audio_enabled} disabled={state.audio.recording||state.capture?.active} onChange={v=>updateSource('system_audio_enabled',v)}/></div><Combo searchable label="Устройство системного звука" value={String(state.config.system_audio_device ?? 'auto')} options={deviceOptions(true)} disabled={state.audio.recording||state.capture?.active} onChange={id=>void send('settings:save',{system_audio_device:id==='auto'?null:Number(id)})}/></div>
       <div className="record-control"><Button title={recordHint} variant={state.audio.recording?'danger':'primary'} disabled={!state.audio.recording && !state.config.mic_enabled && !state.config.system_audio_enabled} onClick={()=>void send('record:toggle')}>{state.audio.recording?<Square size={15}/>:<Mic size={17}/>}<span>{state.audio.recording?'Остановить':state.capture?.active?'Суфлёр':'Запись'}</span></Button><span className={`timer ${state.audio.recording?'active':''}`}>{state.audio.recording&&<i/>}{clock(state.audio.seconds)}</span></div>
     </div>}
+    <div className="stage3-actions dialogue-controls">
+      <Button disabled={!state.dialogue&&state.audio.recording} aria-pressed={!!state.dialogue}
+        onClick={()=>state.dialogue?void send('record:dialogue'):setDialogConfirm(true)}>
+        <Headphones size={15}/>{state.dialogue?'Завершить диалог':'Живой диалог'}</Button>
+      {state.dialogue&&<span role="status">{state.speech?.state==='playing'?'Отвечает':state.generating?'Думает':state.stt?.state==='processing'?'Распознаёт':'Слушает MIC'}</span>}
+    </div>
+    {dialogConfirm&&<Confirm title="Начать живой диалог?" onCancel={()=>setDialogConfirm(false)}
+      onConfirm={()=>{setDialogConfirm(false);void send('record:dialogue',{confirmed:true})}}>
+      <p>MIC будет записываться. Распознанные вопросы отправляются активному AI-профилю, ответы озвучиваются выбранным голосом. Команда «Стоп, помощник» отменяет ответ и озвучивание.</p>
+    </Confirm>}
     {state.meeting&&<MeetingControls key={state.activeProfile} quick={!!state.ui.quickAnswers} meeting={state.meeting} recording={state.audio.recording}
       generating={state.generating} send={send} onSelect={async id=>{
         if(await send('meeting:select',{id})&&folded)void send('ui:update',{compactQuestionCollapsed:false})

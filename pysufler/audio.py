@@ -338,6 +338,7 @@ class AudioWindow:
     earlier_system: np.ndarray | None = None
     start: int = 0
     silent: bool = False
+    pause: bool = False
 
     def settle(self, committed):
         """Prefer a shared pause to splitting a sentence at a fixed timer tick."""
@@ -356,7 +357,7 @@ class AudioWindow:
                 energy = np.mean(samples[:n*block].astype(np.float32).reshape(n, block)**2, axis=1)
                 active[:n] |= energy >= 65 ** 2
         if not active.any():
-            self.silent = self.complete = True
+            self.silent = self.complete = self.pause = True
             return
         voiced = np.flatnonzero(active)
         gaps = np.diff(np.append(voiced, count))
@@ -368,7 +369,7 @@ class AudioWindow:
             self.tracks[source] = samples[:cut - self.start]
             left = self.spans[source][0]
             self.spans[source] = (left, left + len(self.tracks[source]) / SAMPLE_RATE)
-        self.end, self.complete = cut, True
+        self.end, self.complete, self.pause = cut, True, True
 
     def speech(self, settings, remove_playback=None):
         if self.silent:
