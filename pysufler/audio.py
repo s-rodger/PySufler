@@ -1,7 +1,10 @@
 """MIC/WASAPI ownership, buffers and shutdown ordering, independent of Qt."""
 
+import tempfile
 import threading
 import time
+import wave
+from pathlib import Path
 from dataclasses import dataclass
 from math import gcd
 
@@ -676,6 +679,18 @@ class AudioCapture:
         with self.frames_lock, self.system_frames_lock:
             return _window(self._mic_buffer, self._sys_buffer, self.settings, committed, shown)
 
+    def mic_slice(self, cursor, *, capture):
+        """Return at most 240 ms of fresh MIC PCM, independently of STT."""
+        with self.frames_lock:
+            mic = self._mic_buffer
+            if mic is None:
+                return cursor, None, None
+            end = mic.samples
+            if not capture or end <= cursor:
+                return end, None, None
+            start = max(mic.first, cursor, end - SAMPLE_RATE * 24 // 100)
+            return end, mic.read(start, end - start), mic.span(start, end)
+
     def take_frames(self, final=False):
         """Legacy contract; live reads at most chunk_seconds from bounded RAM."""
         count = int(SAMPLE_RATE * max(1, min(120, self.settings.get("chunk_seconds", 8), self.settings.get("stt_buffer_seconds", 120))))
@@ -752,6 +767,21 @@ class _FinalChunks:
 
     def __iter__(self):
         return self
+
+    def save_wav(self, folder):
+        target = Path(tempfile.mkdtemp(prefix="PySufler-audio-", dir=folder))
+        for name, buffer in (("mic", self.mic), ("sys", self.system)):
+            if buffer is None or buffer.samples <= buffer.first:
+                continue
+            with wave.open(str(target / f"{name}.wav"), "wb") as file:
+                file.setparams((1, 2, SAMPLE_RATE, 0, "NONE", "not compressed"))
+                for offset in range(buffer.first, buffer.samples, 30 * SAMPLE_RATE):
+                    file.writeframes(buffer.read(offset, 30 * SAMPLE_RATE).astype("<i2", copy=False).tobytes())
+        return target
+
+    def rewind(self):
+        self.offset = 0
+        self.spans = {}
 
     def tail_window(self, committed):
         return _window(self.mic, self.system, self.settings, committed, committed, final=True)

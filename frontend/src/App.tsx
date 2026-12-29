@@ -159,11 +159,21 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
       <Button disabled={!state.dialogue&&state.audio.recording} aria-pressed={!!state.dialogue}
         onClick={()=>state.dialogue?void send('record:dialogue'):setDialogConfirm(true)}>
         <Headphones size={15}/>{state.dialogue?'Завершить диалог':'Живой диалог'}</Button>
-      {state.dialogue&&<span role="status">{state.speech?.state==='playing'?'Отвечает':state.generating?'Думает':state.stt?.state==='processing'?'Распознаёт':'Слушает MIC'}</span>}
+      {state.dialogue&&<span role="status">{state.speech?.state==='playing'?'Отвечаю':
+        state.generating||state.speech?.state==='synthesizing'?'Думаю':
+        state.stt?.state==='processing'?'Распознаю':
+        state.audio.micLevel>0.04?'Слушаю':state.answer?'Ожидаю продолжения':'Слушаю'}</span>}
+      {state.sttRetry&&!state.audio.recording&&<>
+        <Button onClick={()=>void send('stt:retry')}>Повторить распознавание</Button>
+        <Button onClick={()=>void send('stt:exportRetryAudio')}>Сохранить WAV</Button>
+      </>}
     </div>
     {dialogConfirm&&<Confirm title="Начать живой диалог?" onCancel={()=>setDialogConfirm(false)}
       onConfirm={()=>{setDialogConfirm(false);void send('record:dialogue',{confirmed:true})}}>
-      <p>MIC будет записываться. Распознанные вопросы отправляются активному AI-профилю, ответы озвучиваются выбранным голосом. Команда «Стоп, помощник» отменяет ответ и озвучивание.</p>
+      <p>MIC будет записываться. Активный AI-профиль получает вопросы и ограниченный контекст этой сессии. Ответы озвучиваются выбранным голосом.</p>
+      <div className="setting-row"><span>Перебивать ответ голосом</span>
+        <Toggle label="Перебивать ответ голосом" checked={!!state.ui.dialogueBarge}
+          onChange={dialogueBarge=>void send('ui:update',{dialogueBarge})}/></div>
     </Confirm>}
     {state.meeting&&<MeetingControls key={state.activeProfile} quick={!!state.ui.quickAnswers} meeting={state.meeting} recording={state.audio.recording}
       generating={state.generating} send={send} onSelect={async id=>{

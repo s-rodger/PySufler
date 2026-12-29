@@ -70,9 +70,9 @@ export function Pronunciation({saved,profile,send,busy,canSpeak,work}: {
         </div>)}
       <Field label="Фраза для сравнения"><input value={text} maxLength={500} disabled={!editable} onChange={e=>setText(e.target.value)}/></Field>
       <div className="voice-actions pronunciation-tools">
-        {['raw','prepared'].map((variant,i)=><Button key={variant} disabled={!editable||!ready||!canSpeak||!text.trim()}
+        {['raw','prepared','both'].map((variant,i)=><Button key={variant} disabled={!editable||!ready||!canSpeak||!text.trim()}
           onClick={()=>void run('speech:pronunciationCompare',{variant,text,profile,options:draft})}>
-          <Volume2 size={15}/>{i?'B · С подготовкой':'A · Исходный'}</Button>)}
+          <Volume2 size={15}/>{['A · Исходный','B · С подготовкой','A → B'][i]}</Button>)}
         <Button variant="primary" disabled={!editable||!ready||!changed} onClick={()=>void run('speech:pronunciationSave',draft)}>Сохранить произношение</Button>
       </div>
       {importing&&<Confirm title="Заменить словарь текущего профиля?" confirm="Выбрать JSON" onCancel={()=>setImporting(false)}

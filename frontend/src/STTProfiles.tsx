@@ -62,6 +62,11 @@ export function STTProfiles({state, send}: {state: State; send: Send}) {
         </Field>
         <Field label="Endpoint STT-профиля"><input required type="url" value={draft.settings.whisper_url} onChange={e => update({whisper_url: e.target.value})}/></Field>
         {tiny&&<p className="hint">Для TinyASR запустите отдельный сервис на этом ПК или подключите домашний API. TinyASR возвращает метки слов, диаризацию можно выполнить отдельным движком.</p>}
+        {!idp&&draft.settings.live_transcription&&<div className="setting-row">
+          <div><strong>Финальный проход по всей записи</strong><p>Запись ограничена размером буфера. Обычный Live обрабатывает после остановки только остаток.</p></div>
+          <Toggle label="Финальный проход по всей записи" checked={!!draft.settings.stt_full_repass||!!draft.settings.stt_live_tiny_url}
+            disabled={locked||!!draft.settings.stt_live_tiny_url} onChange={stt_full_repass=>update({stt_full_repass})}/>
+        </div>}
         {scope==='personal'&&draft.settings.live_transcription&&<Field label="TinyASR Live · отдельный endpoint" hint="Необязательно. Live использует этот TinyASR, а после остановки весь буфер обрабатывает основной STT-профиль. Длительность ограничена настройкой буфера. Оба адреса получают аудио.">
           <input type="url" value={draft.settings.stt_live_tiny_url||''} onChange={e=>update({stt_live_tiny_url:e.target.value})}/>
         </Field>}

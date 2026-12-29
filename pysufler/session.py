@@ -8,6 +8,7 @@ from meeting_helper import ConversationHistory, save_history_entry
 from .answers import AnswerService
 from .audio import AudioCapture, speech_tracks, _align_playback_packets, _has_speech_signal, _subtract_spill
 from .continuous import ContinuousTranscript
+from .barge import SpeechOnset
 from .providers import connection_identity
 from .provider_errors import ProviderError
 from .transcription import TranscriptionService, merge_transcription_chunks, merge_segment_text, _clean_live_transcription_text
@@ -19,13 +20,16 @@ class SessionController:
     def __init__(self, settings, *, on_status, on_transcript, on_answer,
                  diagnostic=lambda *args, **kwargs: None, audio=None,
                  transcription=None, answers=None, on_generation=None, history_writer=None,
-                 on_source_transcript=None, on_timed_source=None, echo=None, audio_factory=AudioCapture, on_utterance=None):
+                 on_source_transcript=None, on_timed_source=None, echo=None, audio_factory=AudioCapture, on_utterance=None, playback_ticket=None, on_barge=None):
         self.settings = dict(settings)
         self.on_status, self.on_transcript, self.on_answer = on_status, on_transcript, on_answer
         self.on_generation = on_generation
         self.on_source_transcript = on_source_transcript
         self.on_timed_source, self.echo = on_timed_source, echo
         self.on_utterance = on_utterance
+        self.playback_ticket = playback_ticket
+        self.on_barge = on_barge
+        self._retry_audio = None
         self.history_writer = history_writer
         self.diagnostic = diagnostic
         self.audio = audio or audio_factory(self._capture_status)
@@ -76,6 +80,7 @@ class SessionController:
             raise RuntimeError("Остановите запись перед изменением настроек")
         with self._lock:
             self.cancel_transcription()
+            self._discard_retry_audio()
             self.cancel_answer(notify=False)
             connection_changed = connection_identity(settings) != connection_identity(self.settings)
             if connection_changed:
@@ -104,18 +109,44 @@ class SessionController:
         self._stt_limit_reached = False
         live = dict(self.settings)
         capture = self.settings
+        if self._stt_live_enabled() and (live.get("stt_live_tiny_url") or live.get("stt_full_repass")):
+            capture = {**capture, "stt_processing_mode": "final"}
+            live["_preview_only"] = True
         if self._stt_live_enabled() and live.get("stt_live_tiny_url"):
             if live.get("connection_scope") != "personal":
                 raise ValueError("TinyASR Live доступен только в личном профиле")
             # Retain the complete bounded PCM for a deliberate second pass. No spooling personal audio.
-            capture = {**capture, "stt_processing_mode": "final"}
             live.update(whisper_url=live["stt_live_tiny_url"], stt_api_type="tinyasr",
                         stt_model="tinyasr-en-ru-uk", stt_vad=None)
         status = self.audio.start(capture, self.stop_event)
         self._reset_continuous()
         if self._stt_live_enabled():
             self._spawn(self._live_worker, self.generation, live, self._live_stop)
+        if settings.get("_dialogue_barge") and self.playback_ticket and self.on_barge:
+            self._spawn(self._barge_worker, self.generation, self._live_stop)
         return status
+
+    def _barge_worker(self, generation, stop_event):
+        cursor = 0
+        handled = None
+        detector = SpeechOnset()
+        last = None
+        while not stop_event.wait(.055) and self.is_current(generation):
+            ticket = self.playback_ticket()
+            cursor, samples, span = self.audio.mic_slice(cursor, capture=ticket is not None)
+            if ticket is not last:
+                detector = SpeechOnset()
+                last = ticket
+                continue
+            if ticket is None or ticket is handled or samples is None:
+                continue
+            residual = self._remove_playback_audio(samples, {"mic": span}, "mic")
+            if residual is None:
+                detector.feed(samples * 0)
+                continue
+            if detector.feed(residual):
+                handled = ticket
+                self.on_barge(generation, ticket)
 
     def stop_recording(self, *, _generation=None, _limit=False):
         with self._capture_lock:
@@ -405,12 +436,38 @@ class SessionController:
                 source_texts[source] = merged
                 timeline = ranges.setdefault(source, [])
                 self._record_range(timeline, before, merged, spans.get(source))
-                self._publish_source(generation, source, merged, False, timeline)
+                if not settings.get("_preview_only"):
+                    self._publish_source(generation, source, merged, False, timeline)
                 self._preview = merge_segment_text(self._preview, cleaned)
                 self.on_transcript(generation, self._preview, False)
 
     def _final_worker(self, generation, settings, audio):
         self._final_chunks_worker(generation, settings, iter((audio,)))
+
+    @property
+    def can_retry_transcription(self):
+        with self._lock:
+            return self._retry_audio is not None
+
+    def _discard_retry_audio(self):
+        if self._retry_audio:
+            self._retry_audio[1].close()
+            self._retry_audio = None
+
+    def export_retry_audio(self, folder):
+        with self._capture_lock, self._lock:
+            if self._retry_audio is None:
+                raise RuntimeError("Нет записи для сохранения.")
+            return self._retry_audio[1].save_wav(folder)
+
+    def retry_transcription(self):
+        with self._capture_lock, self._lock:
+            if self.audio.running or self._retry_audio is None:
+                raise RuntimeError("Нет записи для повторного распознавания.")
+            settings, chunks, progress = self._retry_audio
+            self._retry_audio = None
+            self.on_status(self.generation, "Повторяю распознавание…")
+            self._spawn(self._final_chunks_worker, self.generation, settings, chunks, progress)
 
     def _final_chunks_worker(self, generation, settings, chunks, progress=None):
         token = CancellationToken()
@@ -420,6 +477,7 @@ class SessionController:
                     chunks.close()
                 return
             self._stt_tokens.add(token)
+        retained = False
         try:
             if progress is not None:
                 while window := chunks.tail_window(progress.committed):
@@ -454,16 +512,25 @@ class SessionController:
             return
         except Exception as exc:
             self._diagnose(settings, "whisper_final_error", error_type=type(exc).__name__)
-            if self.is_current(generation):
-                if progress is not None and progress.text:
-                    self._finish_transcript(generation, settings, token, progress.text, progress.sources,
-                                            progress.ranges, True)
-                else:
-                    self.on_status(generation, f"Ошибка: {exc}" if isinstance(exc, STTBusyError)
-                                   else "Ошибка распознавания. Проверьте Whisper.")
+            with self._lock:
+                if self.is_current(generation) and not token.event.is_set():
+                    if callable(getattr(chunks, "rewind", None)):
+                        chunks.rewind()
+                        self._discard_retry_audio()
+                        self._retry_audio = (settings, chunks, progress)
+                        retained = True
+                    if progress is not None and progress.text:
+                        self._finish_transcript(generation, settings, token, progress.text, progress.sources,
+                                                progress.ranges, True)
+                    else:
+                        reason = str(exc) if isinstance(exc, (STTBusyError, RuntimeError)) else "Проверьте STT-профиль."
+                        message = f"Ошибка распознавания. {reason}"
+                        if retained:
+                            message += " Аудио удерживается в памяти. Можно повторить распознавание."
+                        self.on_status(generation, message)
             return
         finally:
-            if hasattr(chunks, "close"):
+            if not retained and hasattr(chunks, "close"):
                 chunks.close()
             with self._lock:
                 self._stt_tokens.discard(token)
@@ -507,7 +574,8 @@ class SessionController:
             serial = self.answer_serial
             token = CancellationToken()
             self._answer_token = token
-            settings, history = dict(self.settings), self.history.get_messages()
+            settings = dict(self.settings)
+            history = [] if settings.get("_dialogue_answer") else self.history.get_messages()
         if self.on_generation is None:
             self.on_status(generation, "Запрашиваю ответ...")
         else:
@@ -604,6 +672,7 @@ class SessionController:
 
     def clear(self):
         with self._capture_lock, self._lock:
+            self._discard_retry_audio()
             self.cancel_transcription()
             self.cancel_answer(notify=False)
             self.generation += 1
@@ -624,6 +693,7 @@ class SessionController:
 
     def _interrupt(self):
         with self._lock:
+            self._discard_retry_audio()
             self.cancel_transcription()
             self.cancel_answer(notify=False)
             self.generation += 1

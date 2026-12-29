@@ -605,6 +605,17 @@ class SpeechService:
             self._worker = threading.Thread(target=self._run, daemon=True)
             self._worker.start()
 
+    def playback_ticket(self):
+        with self._lock:
+            return self._token if self._token and not self._token.event.is_set() else None
+
+    def interrupt_ticket(self, ticket):
+        with self._lock:
+            if ticket is not self._token or ticket.event.is_set():
+                return False
+            self.stop()
+            return True
+
     def stop(self):
         with self._lock:
             self._jobs.clear()

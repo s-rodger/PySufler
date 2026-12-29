@@ -21,7 +21,7 @@ STT_DEFAULTS = {
     "stt_timeout": 120, "stt_connect_timeout": 10,
     "stt_buffer_seconds": 120,
     "stt_processing_mode": "live", "live_transcription": True,
-    "stt_live_tiny_url": "",
+    "stt_live_tiny_url": "", "stt_full_repass": False,
 }
 STT_PROFILE_KEYS = frozenset(STT_DEFAULTS)
 
@@ -39,6 +39,8 @@ def normalize_stt_settings(settings):
     parts = urlsplit(result["whisper_url"])
     if parts.scheme not in ("http", "https") or not parts.hostname:
         raise ValueError("Некорректный адрес STT")
+    if type(result["stt_full_repass"]) is not bool:
+        raise ValueError("Проверьте настройку второго прохода STT")
     live_url = result["stt_live_tiny_url"]
     if not isinstance(live_url, str):
         raise ValueError("Некорректный адрес TinyASR Live")
@@ -58,7 +60,7 @@ def normalize_stt_settings(settings):
     if result["stt_hint"] not in ("", "prompt", "hotwords") or type(result["stt_word_times"]) is not bool:
         raise ValueError("Проверьте параметры словаря и точности времени STT")
     if result["stt_api_type"] == "idp":
-        result.update(stt_hint="", stt_word_times=False)
+        result.update(stt_hint="", stt_word_times=False, stt_full_repass=False)
     for key, upper in (("chunk_seconds", 120), ("live_chunk_seconds", 30),
                        ("stt_timeout", 3600), ("stt_connect_timeout", 120), ("stt_buffer_seconds", 3600)):
         value = result[key]

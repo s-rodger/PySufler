@@ -132,6 +132,7 @@ export interface Library {
 }
 export interface State {
   dialogue?: boolean
+  sttRetry?: boolean
   library?:Library
   diagnostics?:{
     version:string;commit:string;uptimeSeconds:number;profile:{scope:string;route:string}
@@ -167,7 +168,7 @@ export interface State {
   audio: { recording: boolean; seconds: number; micOpen: boolean; sysOpen: boolean; micLevel: number; sysLevel: number }
   devices: { inputs: {id: number; name: string}[]; loopbacks: {id: number; name: string}[] }
   history: Entry[]
-  ui: { theme: 'dark' | 'light' | 'system'; collapsed: boolean; mode: 'full' | 'compact'; topmost: boolean; split: number;questionFont?:number;answerFont?:number;compactQuestionCollapsed?:boolean;quickAnswers?:boolean;onboardingDone?:boolean }
+  ui: { theme: 'dark' | 'light' | 'system'; collapsed: boolean; mode: 'full' | 'compact'; topmost: boolean; split: number;questionFont?:number;answerFont?:number;compactQuestionCollapsed?:boolean;quickAnswers?:boolean;onboardingDone?:boolean;dialogueBarge?:boolean }
 }
 export interface CopilotSource {
   name:string; profile:string; state:string; checked?:string|null; reason:string
@@ -177,7 +178,7 @@ export type Send = (action: string, payload?: object) => Promise<boolean>
 export type Page = 'assistant' | 'meetings' | 'profiles' | 'audio' | 'voice' | 'mcp' | 'history' | 'settings' | 'diagnostics' | 'memory'
 
 export interface STTSettings {
-  stt_api_type?: 'whisper'|'idp'|'tinyasr'; stt_live_tiny_url?: string; stt_diarize?:boolean
+  stt_api_type?: 'whisper'|'idp'|'tinyasr'; stt_live_tiny_url?: string; stt_full_repass?:boolean; stt_diarize?:boolean
   stt_hint?: ''|'prompt'|'hotwords'; stt_word_times?:boolean
   whisper_url: string; stt_model: string; language: string; stt_timeout: number
   stt_connect_timeout?: number; chunk_seconds?: number

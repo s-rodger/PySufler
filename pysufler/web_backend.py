@@ -82,6 +82,7 @@ class Events(QObject):
     transcript = Signal(int, str, bool)
     source_transcript = Signal(int, str, str, bool, object)
     utterance = Signal(int, str)
+    barge = Signal(int, object)
     speech = Signal(str, str)
     voice_catalog = Signal(int, object)
     generation = Signal(int, int, str, str)
@@ -129,6 +130,7 @@ class WebBackend(QObject):
         self.events.transcript.connect(self._transcript)
         self.events.source_transcript.connect(self._source_transcript)
         self.events.utterance.connect(self._dialogue_turn)
+        self.events.barge.connect(self._dialogue_barge)
         self.events.generation.connect(self._generation)
         self.events.task.connect(self._task_result)
         self.events.stt_result.connect(self._stt_result)
@@ -155,6 +157,7 @@ class WebBackend(QObject):
             history_writer=self.history.append, diagnostic=diagnostic_event,
             on_timed_source=weak_emit(self.events, "source_transcript"), echo=self.speech_echo,
             on_utterance=weak_emit(self.events, "utterance"),
+            playback_ticket=self.speech.playback_ticket, on_barge=weak_emit(self.events, "barge"),
         )
         self.state = {"question": "", "transcript": "", "answer": "", "questionEdited": False,
                       "status": "Готов к работе", "error": None,
@@ -166,6 +169,8 @@ class WebBackend(QObject):
                           preparation=None, firstRun=first_run)
         self.state["dialogue"] = False
         self._dialogue_previous = ""
+        self._dialogue_context = dialogue.DialogueContext()
+        self._dialogue_interrupted = False
         self.diagnostics = SessionDiagnostics()
         self._voice_question_generation = None
         self._stt_serial = 0
@@ -225,7 +230,7 @@ class WebBackend(QObject):
                 "diagnostics": self._diagnostic_summary(),
                 "copilotAvailability": {"external": routes, "turns": len(self.meeting.recent_evidence()),
                                         "sources": access.public(integrations, self.settings)},
-                "sttProfiles": self._public_stt(), "profiles": self.public_profiles(), "activeProfile": self.profiles.active_id,
+                "sttRetry": self.session.can_retry_transcription, "sttProfiles": self._public_stt(), "profiles": self.public_profiles(), "activeProfile": self.profiles.active_id,
                 "speech": self._public_speech(), "library": self.library.state(), "capture": self.library.meters(),
                 "config": {key: public_url(self.settings.get(key)) if key == "whisper_url" else self.settings.get(key)
                            for key in GLOBAL_KEYS}, "ui": dict(self.ui),
@@ -423,6 +428,12 @@ class WebBackend(QObject):
                 self._meeting_flush[source] = (generation, time.monotonic() + 2.5)
             self._emit({"meeting": self._public_meeting()})
 
+    def _dialogue_barge(self, generation, ticket):
+        if self.state["dialogue"] and self.session.is_current(generation) and self.session.audio.running:
+            if self.speech.interrupt_ticket(ticket):
+                self._dialogue_interrupted = True
+                self.session.cancel_answer()
+
     def _dialogue_turn(self, generation, text):
         if not self.state["dialogue"] or not self.session.is_current(generation) or not self.session.audio.running:
             return
@@ -431,10 +442,14 @@ class WebBackend(QObject):
             return  # A rewrite is not a new utterance.
         phrase = text[len(previous):].strip()
         decision = dialogue.intent(phrase)
+        interrupted, self._dialogue_interrupted = self._dialogue_interrupted, False
+        speaking = self._speech_state["state"] in ("playing", "synthesizing")
+        if phrase and (not speaking or interrupted) and decision in (None, "question"):
+            self._dialogue_context.add("user", phrase)
         if decision == "stop":
             self.speech.stop()
             self.session.cancel_answer()
-        elif decision and self._speech_state["state"] not in ("playing", "synthesizing"):
+        elif decision and (not speaking or interrupted):
             try:
                 if decision == "repeat" and self.state["answer"] and not self.session.is_generating:
                     self._speak(self.state["answer"], answer=True)
@@ -523,6 +538,7 @@ class WebBackend(QObject):
         runtime["_meeting_automatic"] = automatic
         runtime["_quick_answers"] = not details and (dialogue_turn or self.ui.get("quickAnswers", False))
         runtime["_dialogue_answer"] = dialogue_turn
+        runtime["_dialogue_context"] = self._dialogue_context.prompt() if dialogue_turn else ""
         runtime["_meeting_details"] = details
         runtime["_meeting_context"] = self.meeting.context() if self.meeting.mode != "manual" and not uses_hub(self.settings) else ""
         if automatic:
@@ -644,6 +660,8 @@ class WebBackend(QObject):
         elif kind == "completed":
             self._end_meeting_answer("answered", text)
             self.state.update(answer=text, status="Ответ готов")
+            if self.state["dialogue"] and self.session.settings.get("_dialogue_answer"):
+                self._dialogue_context.add("assistant", text)
             if self.session.answer_from_provider:
                 record["availability"] = "online"
                 record.pop("model_error", None)
@@ -687,7 +705,8 @@ class WebBackend(QObject):
         self.diagnostics.error(code)
         self.state["error"] = {"message": text, "retry": self._retry is not None}
         self.state["status"] = text if text.startswith("Ошибка") else "Ошибка: " + text
-        self._emit({"error": self.state["error"], "status": self.state["status"], "generating": self.session.is_generating})
+        self._emit({"error": self.state["error"], "status": self.state["status"], "generating": self.session.is_generating,
+                    "sttRetry": self.session.can_retry_transcription})
 
     def _configure(self, settings, draft=None):
         if self.library.writer:
@@ -1049,7 +1068,7 @@ class WebBackend(QObject):
                 self._speech_result("error", str(exc))
                 raise RuntimeError(str(exc)) from exc
         elif action == "ui:update":
-            patch = {key: value for key, value in data.items() if key in ("theme", "collapsed", "split", "topmost", "questionFont", "answerFont", "compactQuestionCollapsed", "quickAnswers", "onboardingDone")}
+            patch = {key: value for key, value in data.items() if key in ("theme", "collapsed", "split", "topmost", "questionFont", "answerFont", "compactQuestionCollapsed", "quickAnswers", "onboardingDone", "dialogueBarge")}
             if patch.get("theme", "dark") not in ("dark", "light", "system"):
                 raise ValueError("theme")
             if "split" in patch:
@@ -1057,7 +1076,7 @@ class WebBackend(QObject):
             for key in ("questionFont", "answerFont"):
                 if key in patch:
                     patch[key] = max(14,min(28,int(patch[key])))
-            for key in ("topmost", "collapsed", "compactQuestionCollapsed", "quickAnswers", "onboardingDone"):
+            for key in ("topmost", "collapsed", "compactQuestionCollapsed", "quickAnswers", "onboardingDone", "dialogueBarge"):
                 if key in patch and not isinstance(patch[key], bool):
                     raise ValueError("boolean preference")
             self.ui.update(patch)
@@ -1229,6 +1248,7 @@ class WebBackend(QObject):
             if (data.get("confirmed") is not True or self.session.audio.running or uses_hub(self.settings)
                     or self.settings.get("connection_scope") != "personal"
                     or not self.settings.get("live_transcription") or self.settings.get("stt_live_tiny_url")
+                    or self.settings.get("stt_full_repass")
                     or not self.settings.get("mic_enabled") or self.state["answerSource"] != "llm"):
                 raise RuntimeError("Для диалога выберите личный прямой AI-профиль, MIC, Live STT без второго прохода и источник AI")
             self._dispatch("record:toggle", {"dialogue": _DIALOGUE_START})
@@ -1255,13 +1275,16 @@ class WebBackend(QObject):
                 self._end_meeting_answer("cancelled")
                 capture_start = time.monotonic()
                 dialog = data.get("dialogue") is _DIALOGUE_START
-                runtime = {**self.settings, "_meeting_split_sources": not voice, "_dialogue": dialog}
+                runtime = {**self.settings, "_meeting_split_sources": not voice, "_dialogue": dialog,
+                           "_dialogue_barge": dialog and self.ui.get("dialogueBarge", False)}
                 if voice:
                     runtime.update(mic_enabled=True, system_audio_enabled=False, stt_processing_mode="final",
                                    live_transcription=False, _meeting_split_sources=False)
                 self.session.start_recording(runtime)
                 self.state["dialogue"] = dialog
                 self._dialogue_previous = ""
+                self._dialogue_context.clear()
+                self._dialogue_interrupted = False
                 if not voice:
                     self.meeting.new_capture(capture_start)
                 self._voice_question_generation = self.session.generation if voice else None
@@ -1361,6 +1384,15 @@ class WebBackend(QObject):
             self._secret(data["id"], action.endswith("remove"))
         elif action in ("stt:save", "stt:select", "stt:delete"):
             self._edit_stt(action, data)
+        elif action == "stt:retry":
+            self.session.retry_transcription()
+        elif action == "stt:exportRetryAudio":
+            folder = QFileDialog.getExistingDirectory(self.parent(), "Сохранить дорожки MIC и SYS")
+            if folder:
+                if str(folder).startswith(("\\", "//")):
+                    raise RuntimeError("Выберите локальный каталог.")
+                self.session.export_retry_audio(folder)
+                self.state["status"] = "Аудиодорожки сохранены в WAV"
         elif action == "stt:check":
             self._probe_stt()
         elif action in ("models:refresh", "connection:check", "connection:probe"):
@@ -1524,10 +1556,13 @@ class WebBackend(QObject):
                 self._pronunciation_cache = (target.path, target.read())
             elif action == "speech:pronunciationCompare":
                 variant = data.get("variant")
-                if variant not in ("raw", "prepared"):
+                if variant not in ("raw", "prepared", "both"):
                     raise ValueError("Выберите вариант произношения.")
-                self._speak(str(data.get("text") or TEST_TEXT), profile=self._speech_draft(data), comparison=variant,
-                            pronunciation_options=pronunciation.validate(data.get("options", current)))
+                text = str(data.get("text") or TEST_TEXT)
+                profile = self._speech_draft(data)
+                options = pronunciation.validate(data.get("options", current))
+                for item in (("raw", "prepared") if variant == "both" else (variant,)):
+                    self._speak(text, profile=profile, comparison=item, pronunciation_options=options)
             elif action in ("speech:pronunciationImport", "speech:pronunciationExport"):
                 importing = action.endswith("Import")
                 choose = QFileDialog.getOpenFileName if importing else QFileDialog.getSaveFileName
