@@ -342,6 +342,7 @@ class AudioWindow:
     start: int = 0
     silent: bool = False
     pause: bool = False
+    probe: bool = False
 
     def settle(self, committed):
         """Prefer a shared pause to splitting a sentence at a fixed timer tick."""
@@ -410,7 +411,11 @@ def _window(mic, system, settings, committed, shown, *, final=False):
     start = max(0, committed - overlap, min(b.first for b in buffers.values()))
     end = min(start + width, available)
     complete = final or idle or end == start + width
-    if end <= committed or (not complete and end - shown < step):
+    probe = not complete and end - shown < step
+    # Before the regular preview tick, only look for a complete speech pause.
+    # Keep the same overlap and the same silence threshold as normal windows.
+    if end <= committed or (probe and (not settings.get("_stt_early_pause") or
+                                      end - max(committed, shown) < SAMPLE_RATE * 65 // 100)):
         return None
     tracks, spans, earlier = {}, {}, None
     for source, buffer in buffers.items():
@@ -422,7 +427,7 @@ def _window(mic, system, settings, committed, shown, *, final=False):
                 prefix = min(left, SAMPLE_RATE // 2)
                 earlier = buffer.read(left - prefix, prefix)
     return AudioWindow(end, complete, any(b.lost_before > committed for b in buffers.values()),
-                       tracks, spans, earlier, start)
+                       tracks, spans, earlier, start, probe=probe)
 
 
 class AudioCapture:

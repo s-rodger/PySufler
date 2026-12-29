@@ -9,6 +9,31 @@ from pysufler.stt_corrections import compile_rules, correct
 
 
 class DailyDialogueTests(unittest.TestCase):
+    def test_long_dialogue_retains_dated_user_evidence_within_budget(self):
+        context = DialogueContext()
+        context.add("user", "Ответственная за Вектор Марина. Срок в среду в 10:15.")
+        context.add("user", "По Вектору новое условие: до приёмки нужен отчёт.")
+        for index in range(37):
+            context.add("user", f"Другая тема {index}. " + "Обсуждаем тестовую доставку. " * 8)
+        context.add("user", "Кто ответственный за Вектор?")
+        result = context.prompt()
+        self.assertLessEqual(len(result), 3100)
+        self.assertIn("10:15", result)
+        self.assertIn("до приёмки нужен отчёт", result)
+        self.assertGreater(result.index("Кто ответственный"), result.index("Марина"))
+        context.clear()
+        self.assertEqual(context.prompt(), "[]")
+
+    def test_independent_stt_terms_are_literal(self):
+        pairs = (("докер", "Docker"), ("постгрес кью эл", "PostgreSQL"),
+                 ("систем ди", "systemd"), ("кубернетис", "Kubernetes"),
+                 ("эй пи ай", "API"), ("джира", "Jira"), ("конфлюенс", "Confluence"),
+                 ("е эс пэ пэ", "ЕСПП"), ("тэст", "TEST"), ("стади", "STUDY"), ("прод", "PROD"))
+        rules = "\n".join(f"{before} = {after}" for before, after in pairs)
+        original = "Проверь: " + ", ".join(before for before, _ in pairs) + ". Продажи."
+        expected = "Проверь: " + ", ".join(after for _, after in pairs) + ". Продажи."
+        self.assertEqual(correct(original, rules), expected)
+
     def test_reply_plays_sentences_once_and_drops_cancelled_fragments(self):
         reply = ReplySpeech()
         reply.start((8, 1))

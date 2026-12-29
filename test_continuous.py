@@ -18,6 +18,21 @@ def pcm(length, value=2000):
 
 
 class RingTest(unittest.TestCase):
+    def test_early_probe_does_not_cut_a_word_and_keeps_preroll(self):
+        buf = _AudioBuffer(10, rolling=True, origin=time.monotonic())
+        settings = {"_stt_early_pause": True}
+        buf.append(pcm(RATE * 4 // 5))
+        window = _window(buf, None, settings, 0, 0)
+        self.assertTrue(window.probe)
+        window.settle(0)
+        self.assertFalse(window.pause)
+        buf.append(pcm(RATE // 2, 0))
+        window = _window(buf, None, settings, 0, 0)
+        window.settle(0)
+        self.assertTrue(window.probe and window.pause and window.complete)
+        np.testing.assert_array_equal(window.tracks["mic"][:RATE * 4 // 5], pcm(RATE * 4 // 5))
+        self.assertGreater(window.end, RATE)
+
     def test_many_wraps_preserve_absolute_time_and_stable_storage(self):
         buf = _AudioBuffer(1, rolling=True, origin=1.5)
         data = np.arange(73 * RATE + 203, dtype=np.int16).reshape(-1, 1)

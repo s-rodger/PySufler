@@ -6,8 +6,8 @@ from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 
-VERSION='2.4.0-rc.1'
-APP_ID='PySufler.Modern.NaturalVoice.RC1'
+VERSION='2.4.0'
+APP_ID='PySufler.Modern.NaturalVoice.Final'
 ROOT=Path(getattr(sys,'_MEIPASS',Path(__file__).resolve().parents[1]))
 
 

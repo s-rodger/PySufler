@@ -5,18 +5,18 @@
   #error Specify /DReleaseDir=destination
 #endif
 #ifndef ReleaseVersion
-  #define ReleaseVersion "2.4.0-rc.1"
+  #define ReleaseVersion "2.4.0"
 #endif
 #ifdef InstallQA
-  #define ProductName "PySufler RC1 QA"
+  #define ProductName "PySufler 2.4 Final QA"
   #define ProductId "D9BE278A-331B-40D9-ACAC-504BF81DA302"
-  #define ProductFolder "PySufler RC1 QA"
+  #define ProductFolder "PySufler 2.4 Final QA"
   #define DataName "PySuflerInstallQA"
 #else
-  #define ProductName "PySufler 2.4 RC1"
-  #define ProductId "B6910B82-EBC7-45C0-84EE-EAC8BFAB8D83"
-  #define ProductFolder "PySufler 2.4 RC1"
-  #define DataName "PySufler-2.4-RC1\PySufler"
+  #define ProductName "PySufler 2.4"
+  #define ProductId "08744484-6E5F-4F20-833A-1AE0BC90FE3C"
+  #define ProductFolder "PySufler 2.4"
+  #define DataName "PySufler-2.4\PySufler"
 #endif
 
 [Setup]
@@ -43,9 +43,9 @@ SolidCompression=yes
 OutputDir={#ReleaseDir}
 OutputBaseFilename=PySufler-{#ReleaseVersion}-Setup
 SetupIconFile=..\meeting_helper.ico
-VersionInfoVersion=2.4.0.101
+VersionInfoVersion=2.4.0.200
 VersionInfoProductName={#ProductName}
-VersionInfoProductVersion=2.4.0.101
+VersionInfoProductVersion=2.4.0.200
 
 [Languages]
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"

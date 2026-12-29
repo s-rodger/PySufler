@@ -1,5 +1,7 @@
 """Conservative local routing for an explicitly enabled Russian dialogue."""
+import json
 import re
+from collections import deque
 from difflib import SequenceMatcher
 
 COMMANDS = {
@@ -28,15 +30,19 @@ _NAME_CORRECTION = re.compile(
     r"^(?:поправка(?: распознавания)?|исправление(?: имени)?|уточнение имени)[: ,—-]+"
     r"(?:(?:её|ее|его) )?имя (?P<name>[а-яё-]+ [а-яё-]+)(?=[,.!?]|$)", re.I
 )
+_EVIDENCE = re.compile(
+    r"\b(?:понедельник|вторник|сред[ау]|четверг|пятниц[ау]|суббот[ау]|воскресенье|"
+    r"ответствен\w*|перенос\w*|срок\w*|услови\w*|поправк\w*|исправлени\w*)\b"
+    r"|\b\d{1,2}:\d{2}\b|\b\d{1,2}[./]\d{1,2}\b", re.I
+)
 
 
 class DialogueContext:
     """Bounded verbatim conversation; only user turns are treated as factual evidence."""
 
     def __init__(self):
-        from collections import deque
-        self.turns = deque(maxlen=20)
-        self._repairs = deque(maxlen=20)
+        self.turns = deque(maxlen=40)
+        self._repairs = deque(maxlen=40)
 
     def clear(self):
         self.turns.clear()
@@ -67,24 +73,32 @@ class DialogueContext:
             self.turns.append((speaker, text[:440]))
 
     def prompt(self):
-        import json
         recent = list(self.turns)
-        evidence = []
-        budget = 3100
+        repairs = list(self._repairs)
+        evidence = {}
+        priority = [
+            index for index, (speaker, text) in enumerate(recent[:-8])
+            if speaker == "user" and intent(text) is None and _EVIDENCE.search(text)
+        ][-8:]
+        # Reserve a part of the existing budget for dated commitments and
+        # explicit corrections when the conversation moves to another topic.
+        budgets = [1100 if priority else 0, 0]
+        budgets[1] = 3098 - budgets[0]
         for index in range(len(recent) - 1, -1, -1):
             speaker, text = recent[index]
-            for repair in list(self._repairs)[index + 1:]:
+            if speaker == "assistant" and index < len(recent) - 4:
+                continue
+            for repair in repairs[index + 1:]:
                 if repair:
                     old, new = repair
                     text = re.sub(r"(?<!\w)" + re.escape(old) + r"(?!\w)", lambda _: new, text, flags=re.I)
-            if speaker == "assistant" and index < len(recent) - 4:
-                continue
-            cost = len(text) + 35
-            if cost > budget:
-                continue
-            evidence.append({"speaker": speaker, "text": text})
-            budget -= cost
-        return json.dumps(evidence[::-1], ensure_ascii=False)
+            entry = json.dumps({"speaker": speaker, "text": text}, ensure_ascii=False)
+            cost = len(entry) + 2
+            group = 0 if index in priority and cost <= budgets[0] else 1
+            if cost <= budgets[group]:
+                evidence[index] = entry
+                budgets[group] -= cost
+        return "[" + ", ".join(evidence[index] for index in sorted(evidence)) + "]"
 
 class Utterance:
     """Hold an explicitly unfinished clause through one short pause."""

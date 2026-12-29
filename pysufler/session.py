@@ -121,6 +121,8 @@ class SessionController:
             # Retain the complete bounded PCM for a deliberate second pass. No spooling personal audio.
             live.update(whisper_url=live["stt_live_tiny_url"], stt_api_type="tinyasr",
                         stt_model="tinyasr-en-ru-uk", stt_vad=None)
+        if self._stt_live_enabled():
+            capture = {**capture, "_stt_early_pause": True}
         status = self.audio.start(capture, self.stop_event)
         self._reset_continuous()
         if self._stt_live_enabled():
@@ -244,6 +246,10 @@ class SessionController:
             self._stt_tokens.add(token)
             self._live_token = token
             progress = self._continuous
+            if settings.get("_preview_only") and isinstance(self.audio, AudioCapture):
+                # Use windowed VAD for the preview without reusing its checkpoint
+                # or sending any preview text to the meeting agent.
+                progress = ContinuousTranscript()
         try:
             if progress is not None:
                 self._continuous_live(generation, settings, stop_event, token, progress)
@@ -291,6 +297,9 @@ class SessionController:
                 continue
             try:
                 window.settle(progress.committed)
+                if window.probe and not window.pause:
+                    delay = .1
+                    continue
                 parts = self._read_window(generation, settings, token, window, progress)
             except GenerationCancelled:
                 return
@@ -317,12 +326,13 @@ class SessionController:
                 if window.complete:
                     if self.echo is not None and window.spans:
                         self.echo.retire_before(max(end for _, end in window.spans.values()) - 1.)
-                    for source, value in sources.items():
-                        if value != progress.displayed.get(source, ""):
-                            self._publish_source(generation, source, value, False, ranges.get(source, ()))
-                    progress.displayed = sources
-                    if settings.get("_dialogue") and window.pause and self.on_utterance:
-                        self.on_utterance(generation, sources.get("mic", ""))
+                    if not settings.get("_preview_only"):
+                        for source, value in sources.items():
+                            if value != progress.displayed.get(source, ""):
+                                self._publish_source(generation, source, value, False, ranges.get(source, ()))
+                        progress.displayed = sources
+                        if settings.get("_dialogue") and window.pause and self.on_utterance:
+                            self.on_utterance(generation, sources.get("mic", ""))
                 if text and text != self._preview:
                     self._preview = text
                     self.on_transcript(generation, text, False)
