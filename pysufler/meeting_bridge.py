@@ -645,11 +645,7 @@ class MeetingBridge(QObject):
         stage_name = ""
         engines = {"import": "Декодирование аудио", "memory": "SQLite"}
 
-        def before(stage):
-            nonlocal stage_name
-            stage_name = stage
-            send(stage=stage, message=workflow.LABELS[stage], engine=engines.get(stage, ""),
-                 waiting=False, progress=None)
+        def wait_for_foreground():
             announced = False
             while not ready.wait(.15):
                 token.check()
@@ -657,11 +653,22 @@ class MeetingBridge(QObject):
                     send(message="Приоритет у записи и голосового помощника.", waiting=True)
                     announced = True
             token.check()
-            if announced:
+            return announced
+
+        def before(stage):
+            nonlocal stage_name
+            stage_name = stage
+            send(stage=stage, message=workflow.LABELS[stage], engine=engines.get(stage, ""),
+                 waiting=False, progress=None)
+            if wait_for_foreground():
                 send(message=workflow.LABELS[stage], waiting=False)
 
         def batch_progress(message):
             wait = message.startswith(("Сервис занят.", "Жду свободную VRAM"))
+            if wait:
+                # Do not keep submitting paused background work while the user
+                # is speaking, even when the current stage has already started.
+                wait_for_foreground()
             changes = {"message": message, "waiting": wait}
             match = re.fullmatch(r"Распознаю речь · (\d{1,3})%", message)
             if stage_name == "transcribe" and match:

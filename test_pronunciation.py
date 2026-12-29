@@ -45,6 +45,13 @@ class PronunciationTest(unittest.TestCase):
         self.assertIn("[[ zˈamək ]]", out)
         self.assertNotIn("плюс", out)
 
+    def test_silero_markers_and_deliberate_pauses_are_opt_in(self):
+        opts = dict(enabled=True, accents=True, silero_marks=True, pause_style="deliberate")
+        source = "Старинный замок; проверьте API."
+        self.assertIn("з+амок. проверьте", prepare(source, opts, "silero"))
+        self.assertIn("замок. проверьте", prepare(source, opts, "http"))
+        self.assertIn("замок;", prepare(source, {"enabled": True}, "silero"))
+
     def test_profile_and_scope_isolation(self):
         with tempfile.TemporaryDirectory() as folder:
             local = PronunciationStore(Path(folder), "profile", "personal")

@@ -16,7 +16,8 @@ STYLES = {
     "brief": "Начни с сути. Умести ответ в одно-три предложения.",
 }
 DEFAULT = {"enabled": False, "accents": False, "ipa": False, "style": "neutral",
-           "answer_style": "neutral", "ruaccent_url": "", "rules": []}
+           "answer_style": "neutral", "ruaccent_url": "", "rules": [],
+           "pause_style": "preserve", "silero_marks": False}
 VOWELS = "аеёиоуыэюя"
 ACCENT = "\u0301"
 YO = {"елка": "ёлка", "елки": "ёлки", "елку": "ёлку", "зеленый": "зелёный",
@@ -112,9 +113,10 @@ def validate(value):
     if not isinstance(value, dict) or set(value) - DEFAULT.keys():
         raise ValueError("Неверный формат словаря произношения.")
     result = {**DEFAULT, **value}
-    if (any(type(result[key]) is not bool for key in ("enabled", "accents", "ipa"))
+    if (any(type(result[key]) is not bool for key in ("enabled", "accents", "ipa", "silero_marks"))
             or any(not isinstance(result[key], str) or result[key] not in STYLES
                    for key in ("style", "answer_style"))
+            or result["pause_style"] not in ("preserve", "deliberate")
             or not isinstance(result["rules"], list) or len(result["rules"]) > 120):
         raise ValueError("Недопустимые параметры произношения.")
     endpoint = result["ruaccent_url"]
@@ -150,7 +152,7 @@ def local_accentuator(endpoint):
                 response.raise_for_status()
                 marked = response.json()["text"]
             def plain(value):
-                return value.casefold().replace("ё", "е")
+                return " ".join(value.casefold().replace("ё", "е").split())
             if (not isinstance(marked, str) or len(marked) > 2 * len(text)
                     or plain(re.sub(r"\+([аеёиоуыэюя])", r"\1", marked, flags=re.I)) != plain(text)):
                 return text
@@ -213,7 +215,12 @@ def _prepare_sentence(sentence, settings, engine, accentuator):
     if engine == "piper" and settings["ipa"]:
         sentence = re.sub(r"[А-Яа-яЁё\u0301]+", lambda m: "[[ " + PHONES[m[0].casefold()] + " ]]"
                           if m[0].casefold() in PHONES else m[0], sentence)
-    return sentence.replace(ACCENT, "").replace("+", " плюс ")
+    sentence = sentence.replace("+", " плюс ")
+    if engine == "silero" and settings["silero_marks"]:
+        # Silero places the plus before the stressed vowel. Never send these
+        # markers to compatible endpoints unless explicitly enabled.
+        sentence = re.sub(r"([аеёиоуыэюя])" + ACCENT, r"+\1", sentence, flags=re.I)
+    return sentence.replace(ACCENT, "")
 
 
 def prepare(text, settings, engine, *, accentuator=None):
@@ -223,6 +230,8 @@ def prepare(text, settings, engine, *, accentuator=None):
         return text.strip()
     cleaned = oral.prepare(text.replace("[[", "").replace("]]", ""), expand=False)
     cleaned = re.sub(r"[\ue000-\uf8ff]", "", cleaned)
+    if opts["pause_style"] == "deliberate":
+        cleaned = re.sub(r";\s*", ". ", cleaned)
     if opts["style"] in ("natural", "friendly"):
         cleaned = re.sub(r"\s+[—–]\s+", ", ", cleaned)
     elif opts["style"] == "brief":

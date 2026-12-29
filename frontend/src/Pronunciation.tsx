@@ -44,13 +44,24 @@ export function Pronunciation({saved,profile,send,busy,canSpeak,work}: {
           <input type="url" disabled={!editable} value={draft.ruaccent_url||''} onChange={e=>patch({ruaccent_url:e.target.value})}/></Field>}
         {profile.engine==='piper'&&<div className="setting-row"><span>Фонемы Piper</span>
           <Toggle label="Фонемы Piper" checked={draft.ipa} disabled={!editable} onChange={ipa=>patch({ipa})}/></div>}
+        {profile.engine==='silero'&&<div className="setting-row"><span>Ударения в формате Silero</span>
+          <Toggle label="Ударения в формате Silero" checked={!!draft.silero_marks} disabled={!editable}
+            onChange={silero_marks=>patch({silero_marks})}/></div>}
         <div className="field"><span className="field-label">Стиль озвучивания</span>
           <Combo label="Стиль озвучивания" value={draft.style} options={styles} disabled={!editable} onChange={style=>patch({style})}/></div>
         <div className="field"><span className="field-label">Стиль текста для устных ответов</span>
           <Combo label="Стиль текста для устных ответов" value={draft.answer_style} options={styles} disabled={!editable} onChange={answer_style=>patch({answer_style})}/></div>
       </div>
-      <p className="hint">Стиль текста применяется при включённых устных ответах в AI-профиле.
-        Отметки ударения озвучиваются для проверенных фонем Piper. Для других движков задайте вариант чтения.</p>
+      <details>
+        <summary>Паузы и совместимость</summary>
+        <Field label="Паузы между частями фразы">
+          <Combo label="Паузы между частями фразы" value={draft.pause_style||'preserve'} disabled={!editable}
+            options={[{id:'preserve',label:'Пунктуация ответа'},{id:'deliberate',label:'Длиннее на точке с запятой'}]}
+            onChange={value=>patch({pause_style:value==='deliberate'?'deliberate':'preserve'})}/>
+        </Field>
+        <p className="hint">Стиль задаёт слова и пунктуацию. Паузы зависят от движка.
+          Включайте формат Silero только для сервера, который понимает знак ударения перед гласной.</p>
+      </details>
       <div className="voice-actions pronunciation-tools">
         <Field label="Поиск по словарю"><input value={search} onChange={e=>setSearch(e.target.value)}/></Field>
         <Button disabled={!editable||draft.rules.length>=120} onClick={()=>{setSearch('');patch({rules:[...draft.rules,{...emptyRule}]})}}><Plus size={15}/>Добавить</Button>

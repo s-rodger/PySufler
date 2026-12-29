@@ -42,7 +42,7 @@ from .speech import SpeechProfile, SpeechProfiles, SpeechService, TEST_TEXT, ava
 from .voice_samples import MAX_SECONDS, SampleRecorder
 from .xtts_tunnel import HomeTunnel, OWNER_URL, DEMO_URL
 from . import dialogue, oral, pronunciation
-from .stt_corrections import correct
+from .stt_corrections import compile_rules, correct
 from .pronunciation_store import PronunciationStore
 from . import copilot
 from .meeting_intelligence import task_prefixes
@@ -174,6 +174,7 @@ class WebBackend(QObject):
         self._dialogue_utterance = dialogue.Utterance()
         self._dialogue_speech = dialogue.ReplySpeech()
         self._dialogue_heard_at = 0.
+        self._dialogue_stopped_until = 0.
         self.state.update(dialoguePhase="", sttCorrection=None)
         self._dialogue_interrupted = False
         self.diagnostics = SessionDiagnostics()
@@ -391,7 +392,9 @@ class WebBackend(QObject):
                 self._pump_dialogue_speech()
                 if audio["micLevel"] > .045:
                     self._dialogue_heard_at = now
-                if self.speech.busy():
+                if now < self._dialogue_stopped_until and audio["micLevel"] <= .045:
+                    phase = "Остановлено"
+                elif self.speech.busy():
                     phase = "Отвечаю" if self._speech_state["state"] == "playing" else "Готовлю озвучку"
                 elif self.session.is_generating:
                     phase = "Думаю"
@@ -432,7 +435,7 @@ class WebBackend(QObject):
         if self.session.is_current(generation):
             self.state["transcript"] = text
             if not self.state["questionEdited"] and not self.state["dialogue"]:
-                effective = self._correct_stt(text)
+                effective = self._correct_stt(text, preview=not final)
                 self.state["question"] = effective
                 self.state["sttCorrection"] = {"raw": text, "corrected": effective} if text != effective else None
             if final and generation == self._voice_question_generation:
@@ -456,11 +459,44 @@ class WebBackend(QObject):
                 self._meeting_flush[source] = (generation, time.monotonic() + 2.5)
             self._emit({"meeting": self._public_meeting()})
 
-    def _correct_stt(self, text):
+    def _correct_stt(self, text, *, preview=False):
         settings = self.session.settings
-        if settings.get("stt_api_type") != "tinyasr":
+        if settings.get("stt_api_type") != "tinyasr" and not (preview and settings.get("stt_live_tiny_url")):
             return text
         return correct(text, settings.get("stt_corrections", ""))
+
+    def _edit_stt_dictionary(self, action, data):
+        if self.settings.get("connection_scope") != "personal":
+            raise RuntimeError("Словарь TinyASR доступен в личном профиле.")
+        request = data.get("request", "")
+        if not isinstance(request, str) or not re.fullmatch(r"[a-z0-9-]{1,60}", request):
+            raise ValueError("dictionary request")
+        try:
+            rules = data.get("rules", "")
+            if action == "stt:dictionaryImport":
+                source, _ = QFileDialog.getOpenFileName(self.parent(), "Импорт словаря TinyASR",
+                                                        "", "Текст UTF-8 (*.txt)")
+                if not source:
+                    return
+                with Path(source).open("rb") as stream:
+                    rules = stream.read(24_004).decode("utf-8-sig")
+            compile_rules(rules)
+            if action == "stt:dictionaryExport":
+                target, _ = QFileDialog.getSaveFileName(self.parent(), "Экспорт словаря TinyASR",
+                                                        "tinyasr-dictionary.txt", "Текст UTF-8 (*.txt)")
+                if target:
+                    Path(target).write_text(rules, encoding="utf-8")
+            elif action == "stt:dictionaryImport":
+                self._emit({"sttDictionary": {"request": request, "rules": rules}})
+            else:
+                text = data.get("text", "")
+                if not isinstance(text, str) or len(text) > 800:
+                    raise ValueError("Тестовая фраза должна быть длиной до 800 символов.")
+                self._emit({"sttDictionary": {"request": request, "corrected": correct(text, rules)}})
+        except UnicodeError as exc:
+            raise RuntimeError("Выберите текстовый словарь в кодировке UTF-8.") from exc
+        except ValueError as exc:
+            raise RuntimeError(str(exc)) from exc
 
     def _pump_dialogue_speech(self):
         reply = self._dialogue_speech
@@ -484,6 +520,15 @@ class WebBackend(QObject):
                 self._dialogue_interrupted = True
                 self.session.cancel_answer()
 
+    def _stop_dialogue_reply(self):
+        self._dialogue_utterance = dialogue.Utterance()
+        self._dialogue_speech.cancel()
+        self.speech.stop()
+        self.session.cancel_answer()
+        self._dialogue_stopped_until = time.monotonic() + 1.1
+        self.state["dialoguePhase"] = "Остановлено"
+        self._emit({"dialoguePhase": "Остановлено"})
+
     def _dialogue_turn(self, generation, text):
         if not self.state["dialogue"] or not self.session.is_current(generation) or not self.session.audio.running:
             return
@@ -497,10 +542,7 @@ class WebBackend(QObject):
         speaking = self.speech.busy()
         raw_intent = dialogue.intent(raw)
         if raw_intent == "stop":
-            self._dialogue_utterance = dialogue.Utterance()
-            self._dialogue_speech.cancel()
-            self.speech.stop()
-            self.session.cancel_answer()
+            self._stop_dialogue_reply()
             return
         if speaking and not interrupted:
             return
@@ -1381,6 +1423,7 @@ class WebBackend(QObject):
                 self._dialogue_speech.cancel()
                 self.state.update(dialoguePhase="Слушаю" if dialog else "", sttCorrection=None)
                 self._dialogue_heard_at = 0.
+                self._dialogue_stopped_until = 0.
                 self._dialogue_interrupted = False
                 if not voice:
                     self.meeting.new_capture(capture_start)
@@ -1481,6 +1524,8 @@ class WebBackend(QObject):
             self._secret(data["id"], action.endswith("remove"))
         elif action in ("stt:save", "stt:select", "stt:delete"):
             self._edit_stt(action, data)
+        elif action in ("stt:dictionaryPreview", "stt:dictionaryImport", "stt:dictionaryExport"):
+            self._edit_stt_dictionary(action, data)
         elif action == "stt:retry":
             self.session.retry_transcription()
         elif action == "stt:exportRetryAudio":
@@ -1622,7 +1667,11 @@ class WebBackend(QObject):
                     def accent(sentence):
                         token.check()
                         return call(sentence)
-                    return pronunciation.prepare(value, options, profile.engine, accentuator=accent)
+                    try:
+                        return pronunciation.prepare(value, options, profile.engine, accentuator=accent)
+                    except ValueError:
+                        token.check()
+                        return pronunciation.prepare(value, options, profile.engine)
             else:
                 text = pronunciation.prepare(text, options, profile.engine)
             profile = replace(profile, pronounce=False)
@@ -1752,8 +1801,11 @@ class WebBackend(QObject):
             if not self.session.is_generating:
                 self._speak(self.state["answer"], answer=True)
         elif action == "speech:stop":
-            self._dialogue_speech.cancel()
-            self.speech.stop()
+            if self.state["dialogue"]:
+                self._stop_dialogue_reply()
+            else:
+                self._dialogue_speech.cancel()
+                self.speech.stop()
         else:
             raise ValueError("Неизвестное действие озвучивания.")
 

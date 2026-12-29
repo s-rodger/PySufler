@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { Plus, Trash2 } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { Download, Plus, Trash2, Upload } from 'lucide-react'
 import { Button, Combo, Confirm, Field, Section, Toggle } from './components'
 import type { Send, State, STTProfile, STTSettings } from './types'
 import { ServiceStatus } from './Status'
@@ -9,18 +9,33 @@ export function STTProfiles({state, send}: {state: State; send: Send}) {
   const [pending, setPending] = useState(false), [error, setError] = useState('')
   const [key, setKey] = useState<string|null>(null)
   const [confirm, setConfirm] = useState<{title: string; run: () => void} | null>(null)
+  const [sample, setSample] = useState('')
+  const [preview, setPreview] = useState<string|null>(null)
+  const request = useRef('')
+  useEffect(() => {
+    const result = state.sttDictionary
+    if (!result || result.request !== request.current) return
+    if (result.rules !== undefined) {
+      setDraft(previous => previous && {...previous, settings:{...previous.settings,stt_corrections:result.rules}})
+      setPreview(null)
+    } else if (result.corrected !== undefined) setPreview(result.corrected)
+  }, [state.sttDictionary])
   const data = state.sttProfiles
   if (!data) return null
   const profile = state.profiles.find(p => p.id === state.activeProfile)
   const scope = profile?.scope || 'personal'
   const idp = draft?.settings.stt_api_type === 'idp'
   const tiny = draft?.settings.stt_api_type === 'tinyasr'
+  const dictionary = scope === 'personal' && (tiny || !!draft?.settings.stt_live_tiny_url)
   const profiles = data.profiles.filter(p => p.scope === scope)
   const original = profiles.find(p => p.id === draft?.id)
   const dirty = !!draft && (key!==null || JSON.stringify(draft) !== JSON.stringify(original))
   const locked = pending || state.audio.recording || !!state.capture?.active
   const edit = (value: STTProfile | null) => {
-    const run = () => {setDraft(value ? structuredClone(value) : null); setKey(null); setError(''); setConfirm(null)}
+    const run = () => {
+      request.current=''; setPreview(null)
+      setDraft(value ? structuredClone(value) : null); setKey(null); setError(''); setConfirm(null)
+    }
     if (dirty) setConfirm({title: 'Отменить изменения STT-профиля?', run}); else run()
   }
   const boundWork = profiles.find(p=>p.id===data.activeId&&p.settings.stt_api_type!=='idp')
@@ -36,6 +51,11 @@ export function STTProfiles({state, send}: {state: State; send: Send}) {
     try {if (await send(action, payload)) {if (close) {setDraft(null);setKey(null)}} else setError('Не удалось применить STT-профиль. Повторите действие.')}
     catch {setError('Нет ответа от сервиса STT.')}
     finally {setPending(false)}
+  }
+  const useDictionary = (action: 'Preview'|'Import'|'Export') => {
+    request.current=crypto.randomUUID()
+    setPreview(null)
+    void perform('stt:dictionary'+action,{request:request.current,rules:draft?.settings.stt_corrections??'',text:sample})
   }
   return <Section title="STT-профили" description="Привяжите STT к активному AI-профилю. Библиотека отправляет аудио только после подтверждения." action={<Button disabled={locked} onClick={create}><Plus size={15}/>Добавить STT-профиль</Button>}>
     <p className="hint">В режиме Live звук поступает в STT во время разговора. Кольцевой буфер в памяти ограничивает объём аудио, запись продолжается. Если STT долго недоступен, возможен пропуск. Без Live отправка начинается после остановки, а длительность записи ограничена буфером.</p>
@@ -61,10 +81,21 @@ export function STTProfiles({state, send}: {state: State; send: Send}) {
             }}/>
         </Field>
         <Field label="Endpoint STT-профиля"><input required type="url" value={draft.settings.whisper_url} onChange={e => update({whisper_url: e.target.value})}/></Field>
-        {tiny&&<Field label="Словарь коррекции TinyASR" hint="Одна строка на правило. Формат «как распознано = верный термин | контекст». Контекст необязателен. Применяется локально к полным словам.">
-          <textarea rows={4} maxLength={6000} value={draft.settings.stt_corrections||''}
-            onChange={e=>update({stt_corrections:e.target.value})} placeholder={'докер = Docker | контейнер\nпосгрес кью эл = PostgreSQL'}/>
-        </Field>}
+        {dictionary&&<details>
+          <summary>Словарь коррекции TinyASR</summary>
+          <Field label="Правила TinyASR" hint="Одна строка на правило. Формат «как распознано = верный термин | контекст». Для замены русского слова сокращением нужен контекст в той же фразе.">
+            <textarea rows={4} maxLength={6000} value={draft.settings.stt_corrections||''}
+              onChange={e=>{setPreview(null);update({stt_corrections:e.target.value})}} placeholder={'докер = Docker | контейнер\nпосгрес кью эл = PostgreSQL'}/>
+          </Field>
+          <Field label="Фраза для проверки"><input type="text" maxLength={800} value={sample}
+            onChange={e=>{setSample(e.target.value);setPreview(null)}}/></Field>
+          <div className="stage3-actions">
+            <Button type="button" disabled={!sample.trim()} onClick={()=>useDictionary('Preview')}>Проверить правила</Button>
+            <Button type="button" onClick={()=>setConfirm({title:'Заменить правила в черновике?',run:()=>{setConfirm(null);useDictionary('Import')}})}><Upload size={15}/>Импорт</Button>
+            <Button type="button" onClick={()=>useDictionary('Export')}><Download size={15}/>Экспорт</Button>
+          </div>
+          {preview!==null&&<p role="status">{preview===sample?'Без изменений':preview}</p>}
+        </details>}
         {tiny&&<p className="hint">Для TinyASR запустите отдельный сервис на этом ПК или подключите домашний API. TinyASR возвращает метки слов, диаризацию можно выполнить отдельным движком.</p>}
         {!idp&&draft.settings.live_transcription&&<div className="setting-row">
           <div><strong>Финальный проход по всей записи</strong><p>Запись ограничена размером буфера. Обычный Live обрабатывает после остановки только остаток.</p></div>

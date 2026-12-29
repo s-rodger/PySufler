@@ -29,10 +29,17 @@ class DailyDialogueTests(unittest.TestCase):
                  ("систем ди", "systemd"), ("кубернетис", "Kubernetes"),
                  ("эй пи ай", "API"), ("джира", "Jira"), ("конфлюенс", "Confluence"),
                  ("е эс пэ пэ", "ЕСПП"), ("тэст", "TEST"), ("стади", "STUDY"), ("прод", "PROD"))
-        rules = "\n".join(f"{before} = {after}" for before, after in pairs)
+        rules = "\n".join(f"{before} = {after} | проверь" for before, after in pairs)
         original = "Проверь: " + ", ".join(before for before, _ in pairs) + ". Продажи."
         expected = "Проверь: " + ", ".join(after for _, after in pairs) + ". Продажи."
         self.assertEqual(correct(original, rules), expected)
+
+    def test_dictionary_abstains_without_context_or_with_conflicting_context(self):
+        rules = "прод = PROD\nмир = МИР | платёж\nмир = API | сервис\nпостгрис кьюэлл = PostgreSQL"
+        self.assertEqual(correct("В мире мир, а в записи прод.", rules), "В мире мир, а в записи прод.")
+        self.assertEqual(correct("Проверь платёж Мир.", rules), "Проверь платёж МИР.")
+        self.assertEqual(correct("Сервис проверяет платёж Мир.", rules), "Сервис проверяет платёж Мир.")
+        self.assertEqual(correct("Подними постгрис Кьюэлл.", rules), "Подними PostgreSQL.")
 
     def test_reply_plays_sentences_once_and_drops_cancelled_fragments(self):
         reply = ReplySpeech()
@@ -81,6 +88,8 @@ class DailyDialogueTests(unittest.TestCase):
         self.assertEqual(turn.accept("Уже всё работает.", 18.), "Уже всё работает.")
         self.assertEqual(turn.accept("А если…", 19.), "")
         self.assertEqual(turn.accept("Стоп, помощник", 20.), "Стоп, помощник")
+        self.assertEqual(turn.accept("Подскажи, что делать, если.", 21.), "")
+        self.assertEqual(turn.accept("сеть снова недоступна?", 22.), "Подскажи, что делать, если сеть снова недоступна?")
 
     def test_correction_is_bounded_and_non_cascading(self):
         rules = "докер = Docker | контейнер\nгит лаб = GitLab\nгит = другой термин\nсистем ди = systemd"

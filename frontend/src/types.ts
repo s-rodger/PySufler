@@ -41,6 +41,7 @@ export interface VoiceProfile {
 export interface PronunciationRule {term:string; reading:string; context:string; stress:number; enabled:boolean}
 export interface PronunciationSettings {
   enabled:boolean; accents:boolean; ipa:boolean; style:string; answer_style:string; ruaccent_url?:string; rules:PronunciationRule[]
+  pause_style?:'preserve'|'deliberate'; silero_marks?:boolean
 }
 export interface SpeechState {
   active: string; profiles: VoiceProfile[]; state: string; message: string; devices: {id: string; name: string}[]
@@ -134,6 +135,7 @@ export interface State {
   dialogue?: boolean
   dialoguePhase?: string
   sttCorrection?: {raw:string; corrected:string}|null
+  sttDictionary?: {request:string; rules?:string; corrected?:string}
   sttRetry?: boolean
   library?:Library
   diagnostics?:{

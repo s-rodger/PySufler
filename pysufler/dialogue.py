@@ -7,6 +7,8 @@ from difflib import SequenceMatcher
 COMMANDS = {
     "стоп помощник": "stop",
     "продолжай": "continue",
+    "помощник продолжай": "continue",
+    "продолжай помощник": "continue",
     "объясни подробнее": "detail",
     "повтори ответ": "repeat",
 }
@@ -118,7 +120,8 @@ class Utterance:
             phrase = self.pending + " " + phrase
         self.pending = ""
         if phrase.endswith(("…", "...")) or re.search(
-            r"\b(?:и|или|но|если|что|потому что|чтобы|про|для)\s*[,:]?$", phrase, flags=re.I
+            r"\b(?:(?:и|или|но|если|что|потому что|чтобы|про|для)\s*[,:]?|(?:если|чтобы|потому что)\.)$",
+            phrase, flags=re.I
         ):
             self.pending = phrase.rstrip(" .…")[-800:]
             self.deadline = now + 7
