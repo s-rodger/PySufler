@@ -16,7 +16,7 @@ export interface Config {
   live_transcription: boolean; live_chunk_seconds: number; save_history: boolean; diagnostic_mode: boolean
   hotkey: string; buffer_minutes: number; chunk_seconds: number
 }
-export interface Entry { id: string; session: string; time: string; kind: 'question' | 'answer'; text: string; question?:string;rawQuestion?:string;model?:string;seconds?:number|string|null }
+export interface Entry { id: string; session: string; time: string; kind: 'question' | 'answer'; text: string; question?:string;rawQuestion?:string;model?:string;seconds?:number|string|null;channel?:string;sources?:{ref:string;name:string;location:string}[] }
 export type MeetingMode = 'manual' | 'assisted' | 'automatic'
 export interface MeetingQuestion {
   id: number | string; text: string; source: string; status: string
@@ -42,7 +42,7 @@ export interface PronunciationRule {term:string; reading:string; context:string;
 export interface PronunciationSettings {
   enabled:boolean; accents:boolean; ipa:boolean; style:string; answer_style:string; ruaccent_url?:string; rules:PronunciationRule[]
   pause_style?:'preserve'|'deliberate'; silero_marks?:boolean
-  expressive?:boolean; expressive_strength?:number
+  expressive?:boolean; expressive_strength?:number; schema_compatible?:boolean
 }
 export type VoiceMode = 'brief'|'natural'|'owner'|'custom'
 export interface SpeechState {
@@ -137,9 +137,15 @@ export interface Library {
 export interface UpdateState {
   repo:string; key:string; hasToken:boolean; local:boolean; busy:string; message:string; available:string
   versions:string[]; history:{action:string;version:string;time:string}[]
+  current?:string; notes?:string
+  transfer?:{received:number|null;total:number|null;attempt:number}|null
 }
 export interface State {
   updates?:UpdateState
+  conversation?:{speaker:string;text:string;channel:string}[]
+  documents?:{items:{id:string;name:string;count:number;limited:boolean}[];approved:boolean;busy:boolean;message:string;
+    preview?:{id:string;index:number;count:number;name:string;location:string;text:string}|null
+    sources:{docId:string;index:number;ref:string;name:string;location:string;text:string}[]}
   lookupStatus?:string
   dialogue?: boolean
   dialoguePhase?: string
@@ -208,5 +214,6 @@ export interface MCPConnection {
 export interface AgentEvent {
   id?: string; stage?: string; state?: string; message?: string; requestId?: string
   tool?: string; arguments?: Record<string, unknown>; kind?: string; connection?: string; result?: unknown; readOnly?: boolean
+  target?: Record<string,unknown>; digest?:string; description?:string
 }
 export interface ToolSource {id?: string; name?: string; title?: string; url?: string; tool?: string; connection?: string}

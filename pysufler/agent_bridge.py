@@ -2,8 +2,10 @@
 import copy
 import json
 import threading
+import time
 import uuid
 from datetime import datetime, timezone
+from hashlib import sha256
 
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QInputDialog, QLineEdit
@@ -88,15 +90,25 @@ class AgentBridge(QObject):
             self.result.emit(settings["_agent_epoch"], kind, payload)
 
     def confirm(self, settings, tool, args, token):
+        snapshot = copy.deepcopy(args)
+        digest = sha256(json.dumps(snapshot, sort_keys=True, ensure_ascii=False, allow_nan=False).encode()).hexdigest()
+        targets = {k: v for k,v in snapshot.items() if k.casefold() in
+                   {"key", "issue", "issuekey", "issue_key", "id", "project", "project_id", "path", "resource", "url"}
+                   and isinstance(v,(str,int))}
         request = {"requestId": uuid.uuid4().hex, "tool": tool["name"],
-                   "connection": tool.get("connection", "MCP"), "arguments": args,
+                   "connection": tool.get("connection", "MCP"), "arguments": snapshot,
+                   "target": targets, "digest": digest, "deadline": time.monotonic() + 90,
+                   "description": tool.get("description", "")[:400],
                    "readOnly": tool.get("readOnly", False),
                    "event": threading.Event(), "approved": False}
         self.result.emit(settings["_agent_epoch"], "confirm", request)
         while not request["event"].wait(.05):
             token.check()
+            if time.monotonic() >= request["deadline"]:
+                self.result.emit(settings["_agent_epoch"], "expired", request["requestId"])
+                return False
         token.check()
-        return request["approved"]
+        return request["approved"] and time.monotonic() < request["deadline"]
 
     def _receive(self, epoch, kind, payload):
         if epoch != self.epoch or self.host._closed:
@@ -105,7 +117,10 @@ class AgentBridge(QObject):
         profile, scope = self.identity()
         if kind == "confirm":
             self._confirmation = payload
-            self.pending = {k: v for k, v in payload.items() if k not in ("event", "approved")}
+            self.pending = copy.deepcopy({k: v for k, v in payload.items() if k not in ("event", "approved", "deadline")})
+        elif kind == "expired":
+            if self.pending and self.pending["requestId"] == payload:
+                self.pending = self._confirmation = None
         elif kind == "catalog":
             identifier, tools, error = payload
             self.store.set_state(profile, scope, identifier, "blocked" if error and self._is_hub(identifier) else "error" if error else "ready")
@@ -152,11 +167,14 @@ class AgentBridge(QObject):
             return False
         profile, scope = self.identity()
         if action == "agent:confirm":
-            if not self._confirmation or data.get("requestId") != self._confirmation["requestId"] or type(data.get("approved")) is not bool:
+            request = self._confirmation
+            if (not request or set(data) != {"requestId","digest","approved"}
+                    or data["requestId"] != request["requestId"] or data["digest"] != request["digest"]
+                    or time.monotonic() >= request["deadline"] or type(data["approved"]) is not bool):
                 raise RuntimeError("Запрос подтверждения устарел")
-            self._confirmation["approved"] = data["approved"]
-            self._confirmation["event"].set()
+            request["approved"] = data["approved"]
             self.pending = self._confirmation = None
+            request["event"].set()
             return True
         if self.host.session.is_generating:
             raise RuntimeError("Остановите генерацию перед изменением инструментов")

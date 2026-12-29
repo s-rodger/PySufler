@@ -17,3 +17,9 @@
 .stage3-context pre,.modal-content pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto}
 .stage3-tools strong,.stage3-status span{overflow-wrap:anywhere}
 @media(max-width:650px){.stage3-editor .form-grid{grid-template-columns:1fr}.stage3-actions .button{flex-wrap:wrap}.stage3-tools .setting-row{align-items:flex-start}.section-heading{flex-wrap:wrap}}
+
+.workspace-actions{flex-wrap:wrap}
+.workspace-list{display:grid;gap:.45rem;max-height:52vh;overflow:auto;min-width:0}
+.workspace-list article{padding:.5rem;border-bottom:1px solid var(--border);overflow-wrap:anywhere;min-width:0}
+.workspace-list p{margin:.25rem 0;white-space:pre-wrap}
+.workspace-preview pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:48vh;overflow:auto}

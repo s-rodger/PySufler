@@ -9,7 +9,9 @@ export function Updates({state, send}: {state: UpdateState; send: Send}) {
   useEffect(() => {setRepo(state.repo); setKey(state.key)}, [state.repo, state.key])
   const changed = repo.trim() !== state.repo || key.trim() !== state.key
   const busy = !!state.busy
+  const transfer = state.transfer
   return <Section title="Центр обновлений">
+    {state.current&&<p className="hint">Запущенная версия · {state.current}</p>}
     <div className="form-grid">
       <Field label="Репозиторий GitHub"><input placeholder="владелец/репозиторий" value={repo} disabled={busy} onChange={e=>setRepo(e.target.value)}/></Field>
       <Field label="Доверенный открытый ключ Ed25519"><input maxLength={64} value={key} disabled={busy} onChange={e=>setKey(e.target.value)}/></Field>
@@ -20,8 +22,16 @@ export function Updates({state, send}: {state: UpdateState; send: Send}) {
       <Button disabled={busy} onClick={()=>void send(state.local?'update:github':'update:local')}>{state.local?'Использовать GitHub':'Выбрать локальный каталог'}</Button>
       <Button disabled={busy||changed||!state.key||(!state.local&&!state.repo)} onClick={()=>void send('update:check')}>Проверить обновления</Button>
       {!!state.available&&<Button variant="primary" disabled={busy||changed} onClick={()=>confirmStage(true)}>Скачать {state.available}</Button>}
+      {state.busy==='stage'&&<Button onClick={()=>void send('update:cancel')}>Отменить подготовку</Button>}
     </div>
     <p role="status">{state.message}</p>
+    {transfer&&transfer.received!==null&&<div className="voice-actions" aria-label="Загрузка обновления">
+      {transfer.total&&<progress value={transfer.received} max={transfer.total}/>}
+      <span>{(transfer.received/1024/1024).toFixed(1)} МБ{transfer.total?' / '+(transfer.total/1024/1024).toFixed(1)+' МБ':''}
+        {transfer.attempt>1?' · попытка '+transfer.attempt:''}</span>
+    </div>}
+    {transfer&&transfer.received===null&&<p className="hint">Проверяю пакет и сохраняю резервную копию.</p>}
+    {!!state.notes&&<details><summary>Изменения в {state.available}</summary><p style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{state.notes}</p></details>}
     {!!state.versions.length&&<details><summary>Сохранённые версии</summary>
       {state.versions.map(version=><div key={version} className="setting-row"><span>{version}</span>
         <Button disabled={busy} onClick={()=>void send('update:launch',{version})}>Запустить {version}</Button></div>)}</details>}

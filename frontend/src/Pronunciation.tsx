@@ -63,6 +63,9 @@ export function Pronunciation({saved,profile,send,busy,canSpeak,work}: {
       </div>
       <details>
         <summary>Паузы и совместимость</summary>
+        {draft.expressive&&<div className="setting-row"><span>JSON Schema у прямого OpenAI-compatible API</span>
+          <Toggle label="JSON Schema у прямого OpenAI-compatible API" checked={!!draft.schema_compatible}
+            disabled={!editable} onChange={schema_compatible=>patch({schema_compatible})}/></div>}
         <Field label="Паузы между частями фразы">
           <Combo label="Паузы между частями фразы" value={draft.pause_style||'preserve'} disabled={!editable}
             options={[{id:'preserve',label:'Пунктуация ответа'},{id:'deliberate',label:'Длиннее на точке с запятой'}]}

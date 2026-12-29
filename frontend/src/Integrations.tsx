@@ -133,9 +133,16 @@ export function AgentConfirmation({state,send}: {state:State;send:Send}) {
     if (pending) return
     const requestId = request.requestId!
     setPending(true); setError('')
-    try {if (await send('agent:confirm',{approved,requestId})) setHandled(previous => [...previous,requestId]); else setError('Не удалось передать решение. Повторите действие.')}
+    try {if (await send('agent:confirm',{approved,requestId,digest:request.digest})) setHandled(previous => [...previous,requestId]); else setError('Подтверждение устарело или недоступно.')}
     catch {setError('Нет ответа от Agent.')}
     finally {setPending(false)}
   }
-  return <Confirm title={request.readOnly ? 'Разрешить чтение инструментом?' : 'Подтвердить изменение данных?'} confirm={pending ? 'Отправка…' : request.readOnly ? 'Разрешить чтение' : 'Разрешить изменение'} onCancel={() => void respond(false)} onConfirm={() => void respond(true)}><p>{request.message || 'Инструмент запрашивает изменение внешних данных.'}</p>{request.readOnly && <p>Сервер заявляет режим чтения. После подтверждения этот инструмент сможет читать данные до завершения текущего ответа.</p>}<p><strong>{request.tool}</strong></p><pre>{JSON.stringify(request.arguments || {},null,2)}</pre>{error && <p role="alert" className="failed">{error}</p>}</Confirm>
+  return <Confirm title={request.readOnly ? 'Разрешить чтение инструментом?' : 'Подтвердить изменение данных?'} confirm={pending ? 'Отправка…' : request.readOnly ? 'Разрешить чтение' : 'Разрешить изменение'} onCancel={() => void respond(false)} onConfirm={() => void respond(true)}>
+    <p><strong>{request.connection} · {request.tool}</strong></p>
+    <p>{request.description||request.message}</p>
+    <p>{request.readOnly?'Ожидается чтение указанного ресурса.':'Инструмент может изменить внешний ресурс. PySufler отправит один вызов с показанными параметрами.'}</p>
+    {!!Object.keys(request.target??{}).length&&<p>Ресурс · {Object.values(request.target??{}).join(' · ')}</p>}
+    <pre>{JSON.stringify(request.arguments || {},null,2)}</pre>
+    {error && <p role="alert" className="failed">{error}</p>}
+  </Confirm>
 }

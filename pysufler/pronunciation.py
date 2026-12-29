@@ -19,7 +19,7 @@ STYLES = {
 DEFAULT = {"enabled": False, "accents": False, "ipa": False, "style": "neutral",
            "answer_style": "neutral", "ruaccent_url": "", "rules": [],
            "pause_style": "preserve", "silero_marks": False,
-           "expressive": False, "expressive_strength": 75}
+           "expressive": False, "expressive_strength": 75, "schema_compatible": False}
 VOWELS = "аеёиоуыэюя"
 ACCENT = "\u0301"
 YO = {"елка": "ёлка", "елки": "ёлки", "елку": "ёлку", "зеленый": "зелёный",
@@ -115,7 +115,7 @@ def validate(value):
     if not isinstance(value, dict) or set(value) - DEFAULT.keys():
         raise ValueError("Неверный формат словаря произношения.")
     result = {**DEFAULT, **value}
-    if (any(type(result[key]) is not bool for key in ("enabled", "accents", "ipa", "silero_marks", "expressive"))
+    if (any(type(result[key]) is not bool for key in ("enabled", "accents", "ipa", "silero_marks", "expressive", "schema_compatible"))
             or type(result["expressive_strength"]) is not int or not 0 <= result["expressive_strength"] <= 100
             or any(not isinstance(result[key], str) or result[key] not in STYLES
                    for key in ("style", "answer_style"))

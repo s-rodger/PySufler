@@ -3,6 +3,10 @@ import sys
 
 
 def main():
+    if len(sys.argv) > 2 and sys.argv[1] == "--document-worker":
+        from pysufler.documents import main as extract
+        extract(sys.argv[2:])
+        return
     if len(sys.argv) > 2 and sys.argv[1] == "--wait-for-pysufler":
         import ctypes
 

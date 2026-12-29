@@ -12,13 +12,14 @@ from PySide6.QtWidgets import QFileDialog, QInputDialog, QLineEdit, QMessageBox
 import config_manager as config
 from .app_info import build_info
 from .meeting_store import atomic_json
-from .updates import PackageSource, UpdateStore, github_repo, public_key, version
+from .updates import PackageSource, UpdateCancelled, UpdateStore, github_repo, public_key, version
 import json
 import os
 
 
 class UpdateBridge(QObject):
     finished = Signal(str, object)
+    progress = Signal(object)
 
     def __init__(self, host):
         super().__init__(host)
@@ -38,13 +39,18 @@ class UpdateBridge(QObject):
         self.pending = None
         self.busy = ""
         self.message = ""
+        self.transfer = None
+        self.cancel = None
         self.finished.connect(self.receive)
+        self.progress.connect(self.receive_progress)
 
     def public(self):
         return {"repo": self.feed["repo"], "key": self.feed["key"], "hasToken": bool(self.feed["protected"]),
                 "local": self.folder is not None, "busy": self.busy, "message": self.message,
                 "available": self.pending[1]["version"] if self.pending else "",
-                "versions": self.store.installed(), "history": list(reversed(self.store.history()[-15:]))}
+                "versions": self.store.installed(), "history": list(reversed(self.store.history()[-15:])),
+                "current": self.current, "notes": self.pending[1].get("notes","") if self.pending else "",
+                "transfer": self.transfer}
 
     def _save(self, fields):
         self.settings.parent.mkdir(parents=True,exist_ok=True)
@@ -60,6 +66,10 @@ class UpdateBridge(QObject):
     def dispatch(self, action, data):
         if not action.startswith("update:"):
             return False
+        if action == "update:cancel" and self.busy == "stage" and self.cancel is not None:
+            self.cancel.set()
+            self.message = "Отменяю загрузку или подготовку…"
+            return True
         if self.busy:
             raise RuntimeError("Дождитесь завершения операции обновления.")
         if action == "update:save":
@@ -106,8 +116,13 @@ class UpdateBridge(QObject):
             if not self.pending:
                 raise RuntimeError("Сначала проверьте наличие подписанного обновления.")
             source, manifest, assets = self.pending
+            self.cancel = cancel = threading.Event()
+            def progress(received,total,attempt):
+                if received is None or received == 0 or received % (4 * 1024**2) == 0 or received == total:
+                    self.progress.emit({"received":received,"total":total,"attempt":attempt})
             self._run("stage",lambda:self.store.stage(source,manifest,assets,self.current,
-                       Path(sys.executable) if getattr(sys,"frozen",False) else None))
+                       Path(sys.executable) if getattr(sys,"frozen",False) else None,
+                       cancel=cancel, progress=progress))
         elif action == "update:launch":
             self._idle()
             target_version = data.get("version")
@@ -126,10 +141,13 @@ class UpdateBridge(QObject):
 
     def _run(self, operation, call):
         self.busy = operation
+        self.transfer = None
         self.message = "Проверяю выпуск…" if operation == "check" else "Скачиваю и сохраняю версию и резервную копию…"
         def work():
             try:
                 result = call()
+            except UpdateCancelled:
+                result = ValueError("Подготовка отменена. Доступную версию можно скачать повторно.")
             except httpx.HTTPStatusError as exc:
                 result = ValueError(f"GitHub вернул HTTP {exc.response.status_code}. Проверьте репозиторий и права чтения.")
             except (BadZipFile,httpx.HTTPError,OSError) as exc:
@@ -143,6 +161,7 @@ class UpdateBridge(QObject):
 
     def receive(self, operation, value):
         self.busy = ""
+        self.cancel = self.transfer = None
         if self.host._closed:
             return
         if isinstance(value, ValueError):
@@ -154,4 +173,9 @@ class UpdateBridge(QObject):
             self.pending = None
             self.message = "Версия и резервная копия сохранены. Выберите запуск сохранённой версии."
         self.host._emit()
+
+    def receive_progress(self, value):
+        if not self.host._closed and self.busy == "stage":
+            self.transfer = value
+            self.host._emit({"updates":self.public()})
 

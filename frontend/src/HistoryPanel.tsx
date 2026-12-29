@@ -13,9 +13,9 @@ export function HistoryPanel({state,send,onOpen}:{state:State;send:Send;onOpen:(
     <div className="history-toolbar"><div className="search"><Search size={17}/><input aria-label="Поиск истории" placeholder="Поиск в этом профиле" value={query} onChange={e=>setQuery(e.target.value)}/></div><Button disabled={!state.history.length} onClick={()=>setRemove('all')}><Trash2 size={16}/>Очистить историю</Button></div>
     {!state.config.save_history&&<p className="notice">Сохранение выключено. Существующие записи сохранены.</p>}
     <div className="history-list">{entries.map(entry=><article key={entry.id} className="history-entry">
-      <header><span className="badge">{entry.kind==='answer'?'Ответ':'Вопрос'}</span><time>{new Date(entry.time).toLocaleString('ru-RU')}</time><span className="spacer"/>
+      <header><span className="badge">{entry.kind==='answer'?'Ответ':entry.channel==='voice'?'Голосовой вопрос':'Вопрос'}</span><time>{new Date(entry.time).toLocaleString('ru-RU')}</time><span className="spacer"/>
         <IconButton label="Копировать запись" onClick={()=>void send('history:copy',{id:entry.id})}><Copy size={16}/></IconButton>
-        <IconButton label="Открыть запись истории" onClick={async()=>{if(await send('history:open',{id:entry.id}))onOpen()}}><ArrowUpRight size={16}/></IconButton>
+        <IconButton label="Продолжить разговор" onClick={async()=>{if(await send('history:open',{id:entry.id}))onOpen()}}><ArrowUpRight size={16}/></IconButton>
         <IconButton label="Удалить запись" onClick={()=>setRemove(entry.id)}><Trash2 size={16}/></IconButton>
       </header>
       <div className="entry-metadata">{entry.model&&<span title={entry.model}>{entry.model}</span>}{typeof entry.seconds==='number'&&<span>{entry.seconds.toLocaleString('ru-RU')} с</span>}</div>
@@ -24,6 +24,7 @@ export function HistoryPanel({state,send,onOpen}:{state:State;send:Send;onOpen:(
           <h3>{entry.rawQuestion?'Исправленный вопрос':'Вопрос'}</h3><p className="prose">{entry.question}</p></div>}
         {entry.rawQuestion&&<div className="history-question"><h3>Исходное распознавание</h3><p className="prose">{entry.rawQuestion}</p></div>}
         <div className="prose">{entry.kind==='answer'?<><h3>Ответ</h3><SafeMarkdown text={entry.text}/></>:entry.text}</div>
+        {Array.isArray(entry.sources)&&entry.sources.map(source=><p className="hint" key={source.ref}>[{source.ref}] {source.name} · {source.location}</p>)}
       </details>
     </article>)}</div>
     {!entries.length&&<p className="detail-empty">{query?'Ничего не найдено':'В этом профиле пока нет записей'}</p>}

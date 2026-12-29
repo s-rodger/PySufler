@@ -31,7 +31,11 @@ class HistoryStore:
                  "time": datetime.now(timezone.utc).isoformat(),
                  "kind": "question" if filename == "transcript.txt" else "answer", "text": text,
                  "question": settings.get("_history_question", "") if filename != "transcript.txt" else text,
-                 "model": settings.get("llm_model", ""), "seconds": settings.get("_generation_seconds")}
+                 "model": settings.get("llm_model", ""), "seconds": settings.get("_generation_seconds"),
+                 "channel": settings.get("_history_channel", "text"),
+                 "document": bool(settings.get("_dialogue_documents")),
+                 "private": bool(settings.get("_history_private") or settings.get("_dialogue_documents")),
+                 "sources": settings.get("_history_sources", [])}
         original = settings.get("_stt_raw_question")
         corrected = settings.get("_stt_corrected_question")
         if filename == "transcript.txt" and corrected and corrected != text:
@@ -56,7 +60,8 @@ class HistoryStore:
             try:
                 item = json.loads(line)
                 if isinstance(item, dict) and isinstance(item.get("text"), str):
-                    entries.append({key: item.get(key, "") for key in ("id", "session", "time", "kind", "text", "question", "rawQuestion", "model", "seconds")})
+                    entries.append({key: item.get(key, "") for key in ("id", "session", "time", "kind", "text", "question",
+                                    "rawQuestion", "model", "seconds", "channel", "document", "private", "sources")})
             except (ValueError, TypeError):
                 continue
         return list(reversed(entries))

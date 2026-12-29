@@ -27,6 +27,16 @@ _VERSION = re.compile(r"(\d{1,4})\.(\d{1,4})\.(\d{1,4})(?:-(preview|rc)\.(\d{1,4
 _REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}")
 _ASSET = re.compile(r"PySufler-[A-Za-z0-9.-]{1,90}-portable\.zip")
 _RESERVED = re.compile(r"(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\..*)?$", re.I)
+_TRANSIENT_HTTP = {408, 429, 502, 503, 504}
+
+
+class UpdateCancelled(Exception):
+    pass
+
+
+def _check_cancel(cancel):
+    if cancel is not None and cancel.is_set():
+        raise UpdateCancelled()
 
 
 def version(value):
@@ -63,14 +73,19 @@ def signed_manifest(raw, signature, key):
     except (InvalidSignature, ValueError):
         raise ValueError("Подпись обновления не соответствует доверенному ключу.") from None
     data = json.loads(raw)
-    if not isinstance(data, dict) or set(data) != {"app","version","package","sha256","size"} or data["app"] != "PySufler":
+    required = {"app","version","package","sha256"}
+    if (not isinstance(data, dict) or not required <= data.keys()
+            or set(data) - required - {"size","notes"} or data["app"] != "PySufler"):
         raise ValueError("Неизвестный формат подписанного манифеста.")
     version(data["version"])
+    size = data.get("size")
+    notes = data.get("notes","")
     if (not _ASSET.fullmatch(str(data["package"])) or data["package"] != f"PySufler-{data['version']}-portable.zip"
             or not re.fullmatch(r"[a-f0-9]{64}", str(data["sha256"]))
-            or type(data["size"]) is not int or not 1 <= data["size"] <= MAX_PACKAGE):
+            or (size is not None and (type(size) is not int or not 1 <= size <= MAX_PACKAGE))
+            or not isinstance(notes,str) or len(notes)>4000):
         raise ValueError("Некорректное описание пакета в подписанном манифесте.")
-    return data
+    return {**data,"size":size,"notes":notes}
 
 
 class PackageSource:
@@ -158,17 +173,38 @@ class PackageSource:
             raise ValueError("Версия тега не совпадает с подписанным манифестом.")
         return data,assets
 
-    def download(self, checked, assets, file):
-        total, digest = 0,hashlib.sha256()
-        with self._client() as client, file.open("xb") as stream:
-            for chunk in self._read_asset(client, assets, checked["package"], checked["size"]):
-                total += len(chunk)
-                if total > checked["size"]:
-                    raise ValueError("Размер пакета отличается от подписанного.")
-                digest.update(chunk)
-                stream.write(chunk)
-        if total != checked["size"] or digest.hexdigest() != checked["sha256"]:
-            raise ValueError("SHA256 или размер пакета не совпадает с манифестом.")
+    def download(self, checked, assets, file, *, cancel=None, progress=lambda *_: None):
+        size = checked.get("size")
+        for attempt in range(1, 4):
+            _check_cancel(cancel)
+            total, digest = 0,hashlib.sha256()
+            progress(total,size,attempt)
+            try:
+                # Restart from byte zero with a fresh digest after a transport failure.
+                with httpx.Client(timeout=httpx.Timeout(8, connect=5), follow_redirects=False,
+                                  trust_env=False) as client, file.open("xb") as stream:
+                    for chunk in self._read_asset(client, assets, checked["package"], size or MAX_PACKAGE):
+                        _check_cancel(cancel)
+                        total += len(chunk)
+                        if total > (size or MAX_PACKAGE):
+                            raise ValueError("Размер пакета превышает лимит.")
+                        digest.update(chunk)
+                        stream.write(chunk)
+                        progress(total,size,attempt)
+                _check_cancel(cancel)
+                if (size is not None and total != size) or digest.hexdigest() != checked["sha256"]:
+                    raise ValueError("SHA256 или размер пакета не совпадает с манифестом.")
+                return
+            except (httpx.TransportError, httpx.HTTPStatusError) as error:
+                file.unlink(missing_ok=True)
+                if attempt == 3 or (isinstance(error,httpx.HTTPStatusError)
+                                    and error.response.status_code not in _TRANSIENT_HTTP):
+                    raise
+                if cancel is not None:
+                    cancel.wait(.25 * attempt)
+            except (UpdateCancelled, ValueError):
+                file.unlink(missing_ok=True)
+                raise
 
 
 def _members(archive):
@@ -231,7 +267,7 @@ class UpdateStore:
         return sorted((p.name for p in self.versions.iterdir() if _VERSION.fullmatch(p.name)
                        and p.is_dir() and not p.is_symlink() and (p/"PySufler.exe").is_file()), key=version, reverse=True)
 
-    def _backup(self, destination):
+    def _backup(self, destination, cancel=None):
         destination.mkdir()
         _regular(self.state)
         for folder, dirs, names in os.walk(self.state, followlinks=False):
@@ -240,6 +276,7 @@ class UpdateStore:
             for name in dirs:
                 _regular(folder / name)
             for name in names:
+                _check_cancel(cancel)
                 source = folder / name
                 _regular(source)
                 if name.endswith(("-wal", "-shm", "-journal")):
@@ -255,7 +292,7 @@ class UpdateStore:
                 else:
                     shutil.copy2(source,target)
 
-    def stage(self, source, information, assets, current, running=None):
+    def stage(self, source, information, assets, current, running=None, *, cancel=None, progress=lambda *_: None):
         name = information["version"]
         if version(name) <= version(current):
             raise ValueError("Доступна текущая или более ранняя версия. Для отката выберите сохранённую.")
@@ -269,12 +306,15 @@ class UpdateStore:
         with tempfile.TemporaryDirectory(prefix=".staging-", dir=self.root) as scratch:
             draft = Path(scratch)
             package = draft / "package.zip"
-            source.download(information, assets, package)
+            source.download(information, assets, package, cancel=cancel, progress=progress)
+            _check_cancel(cancel)
+            progress(None, None, 0)
             candidate = draft / "candidate"
             candidate.mkdir()
             with ZipFile(package) as archive:
                 files = list(_members(archive))
                 for member, parts in files:
+                    _check_cancel(cancel)
                     path = candidate.joinpath(*parts)
                     if member.is_dir():
                         path.mkdir(parents=True,exist_ok=True)
@@ -289,8 +329,8 @@ class UpdateStore:
             backup = self.root / "backups"
             backup.mkdir(exist_ok=True)
             _regular(backup)
-            snapshot = backup / datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
-            self._backup(snapshot)
+            snapshot = draft / "snapshot"
+            self._backup(snapshot, cancel)
             if running and not (self.versions / current).exists():
                 baseline = draft / "baseline"
                 baseline.mkdir()
@@ -303,6 +343,8 @@ class UpdateStore:
                     else:
                         shutil.copy2(path, baseline / "PySufler.exe")
                 baseline.rename(self.versions / current)
+            _check_cancel(cancel)
+            snapshot.rename(backup / datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f"))
             candidate.rename(target)
         self._note("staged",name)
         return target / "PySufler.exe"

@@ -200,19 +200,22 @@ class AgentRuntime:
             accepted, results = [], {}
             for c, tool in batch:
                 token.check()
+                # The executed arguments are a private snapshot, independent
+                # of the renderer's preview or an intervening planning round.
+                c = type(c)(c.id, c.name, copy.deepcopy(c.arguments))
                 if not (tool.get("readOnly") is True and tool.get("trustedRead") is True):
-                    if not confirm(tool, c.arguments, token):
+                    if not confirm(copy.deepcopy(tool), copy.deepcopy(c.arguments), token):
                         results[c.id] = {"error": "Пользователь не подтвердил операцию"}
                         if tool.get("readOnly") is not True:
                             notify("action", {"tool": tool["name"], "state": "declined"})
                         continue
                     if tool.get("readOnly") is True:
                         tool["trustedRead"] = True  # trust is local to this request/catalog
-                accepted.append((c, tool))
-            reads = [(c, t) for c, t in accepted if t.get("readOnly") is True]
-            writes = [(c, t) for c, t in accepted if t.get("readOnly") is not True]
-            self._execute(reads, self.parallelism if parallel else 1, results, call, token, notify)
-            self._execute(writes, 1, results, call, token, notify)
+                if tool.get("readOnly") is True:
+                    accepted.append((c, tool))
+                else:
+                    self._execute([(c, tool)], 1, results, call, token, notify)
+            self._execute(accepted, self.parallelism if parallel else 1, results, call, token, notify)
 
             if native:
                 messages.append({"role": "assistant", "content": plan_text, "tool_calls": [

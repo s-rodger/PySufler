@@ -24,6 +24,7 @@ import { ServiceStatus, sourceState } from './Status'
 import brandMark from '../../assets/brand/pysufler-mark.svg'
 import { AboutDialog, AboutDetails } from './About'
 import { Updates } from './Updates'
+import { Workspace as ConversationWorkspace } from './Workspace'
 
 const pages: {id: Page; title: string; icon: typeof Activity; subtitle: string}[] = [
   {id: 'assistant', title: 'Помощник', icon: MessageSquare, subtitle: 'Запись, вопрос и ответ AI'},
@@ -98,6 +99,7 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
   return <div className={`assistant-page ${folded?'question-folded':''}`} style={{'--question-font':`${state.ui.questionFont||17}px`,'--answer-font':`${state.ui.answerFont||17}px`} as React.CSSProperties}>
     <div className="assistant-body">
     <ServiceStatus state={state} send={send}/>
+    <ConversationWorkspace key={state.activeProfile} state={state} send={send}/>
     <AgentContext state={state}/>
     {state.meeting?.intelligence&&<LiveIntelligence key={state.activeProfile} digest={state.meeting.intelligence}
       send={send} recording={state.audio.recording} processing={state.stt?.state==='processing'}
@@ -111,7 +113,7 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
           {id:'current',label:'Текущее совещание'},{id:'sources',label:'Подключённые источники'},
           {id:'copilot',label:'Copilot'},{id:'mixed',label:'Память и знания модели'}]}
         onChange={mode=>void send('answer:source',{mode})}/>
-      {source!=='llm'&&<Button disabled={state.generating||(state.audio.recording&&!state.voiceQuestion&&!state.audio.micOpen)}
+      {!state.dialogue&&<Button disabled={state.generating||(state.audio.recording&&!state.voiceQuestion&&(!state.audio.micOpen||source==='llm'))}
         onClick={async()=>{
           if(state.audio.recording&&!state.voiceQuestion){
             if(await send('intelligence:mic')&&folded)void send('ui:update',{compactQuestionCollapsed:false})
@@ -207,6 +209,12 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
       <div className="split-handle" role="separator" aria-label="Изменить размеры панелей" aria-orientation="horizontal" aria-valuenow={Math.round(split)} tabIndex={0} data-split={split} onPointerDown={moveSplit} onKeyDown={e=>{if(['ArrowUp','ArrowDown'].includes(e.key)){e.preventDefault();const n=Math.max(25,Math.min(70,split+(e.key==='ArrowDown'?3:-3)));setSplit(n);void send('ui:update',{split:n})}}}><span/></div>
       <section className="text-panel answer-panel"><header><div><span className="panel-icon accent"><Sparkles size={16}/></span><h2>Ответ</h2>{state.generating&&<span className="badge"><LoaderCircle className="spin" size={12}/> Формируется</span>}</div><div className="speech-controls"><SpeechControls speech={state.speech} send={send} disabled={!state.answer||state.generating} compact={state.ui.mode==='compact'}/><IconButton label="Копировать ответ" disabled={!state.answer} onClick={()=>void send('clipboard:copy',{field:'answer'})}><Copy size={16}/></IconButton></div></header>
         <div ref={answer} onScroll={e=>{const el=e.currentTarget;followAnswer.current=el.scrollHeight-el.scrollTop-el.clientHeight<60}} className="answer-content" tabIndex={0} aria-label="Ответ помощника" aria-live={state.generating?'off':'polite'}>{state.answer?<div className="prose"><SafeMarkdown text={state.answer} onCopy={text=>void send('clipboard:code',{text})}/>{state.generating&&<span className="cursor"/>}</div>:<div className="answer-empty"><span><Sparkles size={28}/></span><h3>Ответ появится здесь</h3><p>Запишите разговор или напишите своими словами.<br/>Помощник использует выбранный AI-профиль.</p></div>}
+          {!!state.documents?.sources.length&&<details className="assistant-citations" open={!compact}>
+            <summary>Фрагменты документов · {state.documents.sources.length}</summary>
+            {state.documents.sources.map(row=><div key={row.ref}><button title={row.text} className="time-link"
+              onClick={()=>void send('document:preview',{id:row.docId,index:row.index})}>
+              [{row.ref}] {row.name} · {row.location}</button></div>)}
+          </details>}
           {!!state.memoryAnswer?.sources.length&&<details className="assistant-citations" open={!compact}>
             <summary>Источники совещаний · {state.memoryAnswer.sources.length}</summary>
             {state.memoryAnswer.sources.map(row=><div key={row.id}>{row.refs.map(ref=><button type="button" className="time-link" key={ref.ref}

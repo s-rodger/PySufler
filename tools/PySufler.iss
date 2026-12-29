@@ -8,11 +8,18 @@
   #define ReleaseVersion "2.5.0-rc.1"
 #endif
 #ifdef Preview26
+#ifdef Preview26P2
+  #define ProductName "PySufler 2.6 Preview 2"
+  #define ProductId "4FCDC04A-9C3A-4417-ADF1-7DB4E3D53B32"
+  #define ProductFolder "PySufler 2.6 Preview 2"
+  #define ProductNumeric "2.6.0.2"
+#else
   #define ProductName "PySufler 2.6 Preview 1"
   #define ProductId "D9D87DBC-D7E5-4A98-BA31-407B93B8162C"
   #define ProductFolder "PySufler 2.6 Preview 1"
-  #define DataName "PySufler-2.6\PySufler"
   #define ProductNumeric "2.6.0.1"
+#endif
+  #define DataName "PySufler-2.6\PySufler"
 #elif defined(InstallQA)
   #define ProductName "PySufler 2.5 RC1 QA"
   #define ProductId "EF1B87EC-12E9-4BE7-AF31-BFC22A136A95"
@@ -122,6 +129,10 @@ procedure CurUninstallStepChanged(Step: TUninstallStep);
 var
   DataPath, Prompt, Failed: String;
 begin
+  #ifdef Preview26P2
+  { Preview 1 and Preview 2 share their user state for side-by-side rollback. }
+  Exit;
+  #endif
   if (Step <> usPostUninstall) or UninstallSilent then Exit;
   DataPath := ExpandConstant('{userappdata}\{#DataName}');
   if not DirExists(DataPath) then Exit;

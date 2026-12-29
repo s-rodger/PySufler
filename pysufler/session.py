@@ -616,7 +616,7 @@ class SessionController:
             token = CancellationToken()
             self._answer_token = token
             settings = dict(self.settings)
-            history = [] if settings.get("_dialogue_answer") else self.history.get_messages()
+            history = [] if settings.get("_dialogue_answer") or settings.get("_dialogue_documents") else self.history.get_messages()
         if self.on_generation is None:
             self.on_status(generation, "Запрашиваю ответ...")
         else:
@@ -685,7 +685,8 @@ class SessionController:
                 if token.event.is_set() or not self.answer_is_current(generation, serial):
                     return
                 self.answer_from_provider = from_provider
-                self.history.add_exchange(question, answer)
+                if not settings.get("_dialogue_documents"):
+                    self.history.add_exchange(question, answer)
                 settings.update(_history_question=question, _generation_seconds=round(time.monotonic()-started, 2))
                 saved = self._save(settings, "suggestions.txt", answer)
                 self.on_answer(generation, answer)

@@ -51,10 +51,12 @@ class DialogueContext:
     def __init__(self):
         self.turns = deque(maxlen=40)
         self._repairs = deque(maxlen=40)
+        self._tags = deque(maxlen=40)
 
     def clear(self):
         self.turns.clear()
         self._repairs.clear()
+        self._tags.clear()
 
     def _name_repair(self, text):
         match = _NAME_CORRECTION.search(text)
@@ -74,15 +76,26 @@ class DialogueContext:
             return candidates.pop(), name
         return None
 
-    def add(self, speaker, text):
+    def add(self, speaker, text, *, channel="text", private=False):
         text = " ".join(text.split())
         if text:
-            self._repairs.append(self._name_repair(text) if speaker == "user" else None)
+            self._repairs.append(self._name_repair(text) if speaker == "user" and not private else None)
             self.turns.append((speaker, text[:440]))
+            self._tags.append((channel, private))
+
+    def public(self):
+        return [{"speaker": speaker, "text": text, "channel": channel}
+                for (speaker,text),(channel,_) in zip(self.turns,self._tags)][-20:]
+
+    def source_turns(self):
+        return [text for (speaker,text),(_,private) in zip(self.turns,self._tags)
+                if speaker == "user" and not private]
 
     def prompt(self):
-        recent = list(self.turns)
-        repairs = list(self._repairs)
+        visible = [(turn, repair) for turn,repair,(_,private) in zip(self.turns,self._repairs,self._tags)
+                   if not private]
+        recent = [item[0] for item in visible]
+        repairs = [item[1] for item in visible]
         evidence = {}
         priority = [
             index for index, (speaker, text) in enumerate(recent[:-8])

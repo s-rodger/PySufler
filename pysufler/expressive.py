@@ -1,5 +1,6 @@
 """Bounded speech controls. Answer text and provider markup travel separately."""
 import math
+import json
 import re
 from dataclasses import dataclass, replace
 from xml.sax.saxutils import escape
@@ -26,12 +27,48 @@ SCHEMA = {
     },
 }
 SPEECH_PROMPT = (
-    "Верни JSON с полями text и speech. В text только ответ для пользователя. "
+    "Верни JSON с полями speech, затем text. В text только ответ для пользователя. "
     "В speech отдельно опиши намерение, эмоцию и настройки речи. "
     "По умолчанию используй neutral, pace 1, pitch 0, pause_ms 0, accents []. "
     "Меняй манеру умеренно и только по смыслу. Pitch измеряется в полутонах. "
     "Логический акцент должен дословно встречаться в text. Не вставляй ремарки и разметку в text."
 )
+SCHEMA["properties"] = {key: SCHEMA["properties"][key] for key in ("speech", "text")}
+_FIELD = re.compile(r'\s*"(?P<key>speech|text)"\s*:\s*')
+_CHARS = re.compile(r'(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*')
+
+
+def voice_prefix(raw):
+    """Only decode text from the first or second outer field of the envelope."""
+    cursor = len(raw) - len(raw.lstrip())
+    if raw[cursor:cursor + 1] != "{":
+        return "", None
+    header = _FIELD.match(raw, cursor + 1)
+    if not header:
+        return "", None
+    style = None
+    if header["key"] == "speech":
+        try:
+            style, end = json.JSONDecoder().raw_decode(raw, header.end())
+        except ValueError:
+            return "", None
+        style = style if isinstance(style, dict) else {}
+        tail = raw[end:].lstrip()
+        if not tail.startswith(","):
+            return "", style
+        raw = tail[1:]
+        header = _FIELD.match(raw)
+        if not header or header["key"] != "text":
+            return "", style
+    if raw[header.end():header.end()+1] != '"':
+        return "", style
+    matched = _CHARS.match(raw, header.end()+1)
+    text = json.loads('"' + matched[0] + '"')
+    if text and 0xD800 <= ord(text[-1]) <= 0xDBFF:
+        text = text[:-1]
+    if any(0xD800 <= ord(char) <= 0xDFFF for char in text):
+        raise ValueError("invalid unicode in voice envelope")
+    return text, style
 
 
 @dataclass(frozen=True)
