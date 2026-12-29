@@ -16,6 +16,8 @@ from .updates import PackageSource, UpdateCancelled, UpdateStore, github_repo, p
 import json
 import os
 
+DEFAULT_INTERVAL = 30
+
 
 class UpdateBridge(QObject):
     finished = Signal(str, object)
@@ -28,16 +30,19 @@ class UpdateBridge(QObject):
         self.store = UpdateStore(state / "updates", state)
         self.settings = self.store.root / "feed.json"
         self.current = build_info()["version"]
-        self.defaults = {"repo":"","key":"","protected":"","channel":release_channel(self.current)}
+        self.defaults = {"repo":"","key":"","protected":"","channel":release_channel(self.current),
+                         "localFolder":"","dismissed":"","automatic":True,"interval":DEFAULT_INTERVAL}
         self.feed = self.defaults.copy()
         try:
             self.feed.update({name: value for name,value in json.loads(
-                self.settings.read_text(encoding="utf-8")).items() if name in self.defaults and isinstance(value,str)})
+                self.settings.read_text(encoding="utf-8")).items()
+                if name in self.defaults and type(value) is type(self.defaults[name])})
         except (OSError,ValueError,TypeError,AttributeError):
             pass
         if self.feed["channel"] not in ("stable", "preview"):
             self.feed["channel"] = self.defaults["channel"]
-        self.folder = None
+        if not 5 <= self.feed["interval"] <= 1440:
+            self.feed["interval"] = DEFAULT_INTERVAL
         self.pending = None
         self.busy = ""
         self.message = ""
@@ -45,25 +50,68 @@ class UpdateBridge(QObject):
         self.cancel = None
         self.finished.connect(self.receive)
         self.progress.connect(self.receive_progress)
+        self.timer = QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.timeout.connect(self._automatic_check)
+        self._schedule(1600)
 
     def public(self):
+        available = self.pending[1]["version"] if self.pending else ""
         return {"repo": self.feed["repo"], "key": self.feed["key"], "hasToken": bool(self.feed["protected"]),
-                "local": self.folder is not None, "busy": self.busy, "message": self.message,
-                "available": self.pending[1]["version"] if self.pending else "",
+                "local": bool(self.feed["localFolder"]), "busy": self.busy, "message": self.message,
+                "available": available, "notify": bool(available and available != self.feed["dismissed"]),
+                "automatic": self.feed["automatic"], "interval": self.feed["interval"],
                 "versions": self.store.installed(), "history": list(reversed(self.store.history()[-15:])),
                 "current": self.current, "channel": self.feed["channel"],
                 "notes": self.pending[1].get("notes","") if self.pending else "",
                 "transfer": self.transfer}
 
-    def _save(self, fields):
+    def _save(self, fields, *, reset=False):
         self.settings.parent.mkdir(parents=True,exist_ok=True)
         atomic_json(self.settings, fields)
         self.feed = fields
-        self.pending = None
+        if reset:
+            self.pending = None
+        self._schedule(1600 if reset else None)
+
+    def _schedule(self, delay=None):
+        self.timer.stop()
+        if self.feed["automatic"] and self.feed["key"] and (self.feed["repo"] or self.feed["localFolder"]):
+            self.timer.start(delay if delay is not None else self.feed["interval"] * 60_000)
+
+    def _automatic_check(self):
+        if self.host._closed or not self.feed["automatic"]:
+            return
+        if self.busy:
+            self._schedule(15_000)
+        else:
+            self._check()
+            self.host._emit({"updates":self.public()})
+
+    def _check(self):
+        feed = self.feed.copy()
+        folder = Path(feed["localFolder"]) if feed["localFolder"] else None
+        def check():
+            token = config._dpapi_unprotect(feed["protected"]) if feed["protected"] and not folder else ""
+            source = PackageSource(folder=folder, repo=feed["repo"], key=feed["key"], token=token,
+                                   channel=feed["channel"])
+            manifest, assets = source.check()
+            if version(manifest["version"]) > version(self.current) and manifest["version"] not in self.store.installed():
+                return source, manifest, assets
+            return None
+        self._run("check", check)
+
+    def close(self):
+        self.timer.stop()
+        if self.cancel is not None:
+            self.cancel.set()
 
     def _idle(self):
         host = self.host
-        if host.library.writer or host.library.token or host.session.is_generating or host.speech.busy() or host.session.audio.running:
+        if (host.library.writer or host.library.token or host.session.is_generating or host.speech.busy()
+                or host.session.audio.running or host.state.get("dialogue") or host.sample_recorder.active
+                or host.agent.pending or any(row["state"] == "checking" for row in
+                                             host.agent.store.snapshot(*host.agent.identity())["connections"])):
             raise RuntimeError("Остановите запись, обработку встречи и разговор перед обновлением.")
 
     def dispatch(self, action, data):
@@ -73,20 +121,32 @@ class UpdateBridge(QObject):
             self.cancel.set()
             self.message = "Отменяю загрузку или подготовку…"
             return True
+        if action == "update:dismiss":
+            if self.pending and data.get("version") == self.pending[1]["version"]:
+                self._save({**self.feed,"dismissed":data["version"]})
+            return True
         if self.busy:
             raise RuntimeError("Дождитесь завершения операции обновления.")
         if action == "update:save":
             repo,key = data.get("repo",""),data.get("key","")
             channel = data.get("channel", self.feed["channel"])
+            automatic = data.get("automatic", self.feed["automatic"])
+            interval = data.get("interval", self.feed["interval"])
             if channel not in ("stable", "preview"):
                 raise ValueError("Неизвестный канал обновлений.")
+            if type(automatic) is not bool or type(interval) is not int or not 5 <= interval <= 1440:
+                raise ValueError("Выберите интервал от 5 до 1440 минут.")
             if repo:
                 github_repo(repo)
             if key:
                 public_key(key)
             same_repo = repo.casefold() == self.feed["repo"].casefold()
-            self._save({"repo":repo,"key":key,"channel":channel,
-                        "protected":self.feed["protected"] if same_repo else ""})
+            same_feed = same_repo and key == self.feed["key"] and channel == self.feed["channel"]
+            self._save({**self.feed,"repo":repo,"key":key,"channel":channel,"automatic":automatic,
+                        "interval":interval,"dismissed":self.feed["dismissed"] if same_feed else "",
+                        "protected":self.feed["protected"] if same_repo else ""}, reset=not same_feed)
+            if same_feed and automatic:
+                self._schedule(1600)
             self.message = "Настройки сохранены."
         elif action == "update:token":
             if not self.feed["repo"]:
@@ -100,25 +160,18 @@ class UpdateBridge(QObject):
                 dialog.setTextValue("")
                 if len(token) > 400 or any(not c.isascii() or not c.isprintable() or c.isspace() for c in token):
                     raise RuntimeError("Неверный формат токена GitHub.")
-                self._save({**self.feed,"protected":config._dpapi_protect(token) if token else ""})
+                self._save({**self.feed,"protected":config._dpapi_protect(token) if token else ""}, reset=True)
             dialog.deleteLater()
         elif action == "update:local":
             folder = QFileDialog.getExistingDirectory(self.host.parent(),"Каталог подписанных пакетов")
             if folder:
-                self.folder, self.pending = Path(folder), None
+                self._save({**self.feed,"localFolder":folder,"dismissed":""}, reset=True)
                 self.message = "Выбран локальный каталог."
         elif action == "update:github":
-            self.folder = self.pending = None
+            self._save({**self.feed,"localFolder":"","dismissed":""}, reset=True)
             self.message = "Выбран GitHub."
         elif action == "update:check":
-            self.pending = None
-            token = config._dpapi_unprotect(self.feed["protected"]) if self.feed["protected"] and not self.folder else ""
-            source = PackageSource(folder=self.folder, repo=self.feed["repo"],key=self.feed["key"],token=token,
-                                   channel=self.feed["channel"])
-            def check():
-                manifest, assets = source.check()
-                return (source,manifest,assets) if version(manifest["version"]) > version(self.current) else None
-            self._run("check",check)
+            self._check()
         elif action == "update:stage":
             self._idle()
             if not self.pending:
@@ -140,14 +193,18 @@ class UpdateBridge(QObject):
             if QMessageBox.question(self.host.parent(),"Переключение версии",message,
                                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                     QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
+                self._idle()
                 target = self.store.select(target_version)
-                subprocess.Popen([str(target),"--wait-for-pysufler",str(os.getpid())],cwd=target.parent)
+                from .app_info import appdata_base
+                env = {**os.environ,"APPDATA":str(appdata_base())}
+                subprocess.Popen([str(target),"--wait-for-pysufler",str(os.getpid())],cwd=target.parent,env=env)
                 QTimer.singleShot(0,self.host.parent().close)
         else:
             raise ValueError("Неизвестная операция обновления.")
         return True
 
     def _run(self, operation, call):
+        self.timer.stop()
         self.busy = operation
         self.transfer = None
         self.message = "Проверяю выпуск…" if operation == "check" else "Скачиваю и сохраняю версию и резервную копию…"
@@ -180,6 +237,7 @@ class UpdateBridge(QObject):
         else:
             self.pending = None
             self.message = "Версия и резервная копия сохранены. Выберите запуск сохранённой версии."
+        self._schedule()
         self.host._emit()
 
     def receive_progress(self, value):

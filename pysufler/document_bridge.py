@@ -65,7 +65,11 @@ class DocumentBridge(QObject):
 
     def images(self):
         if self.vision and self.authorized():
-            return [(doc.name, doc.image) for doc in self.documents if doc.image][:2]
+            images = [doc for doc in self.documents if doc.image][:2]
+            for index, doc in enumerate(images, 1):
+                self.sources.append({"ref":f"I{index}","docId":doc.id,"index":0,"name":doc.name,
+                                     "location":"Изображение","text":""})
+            return [(doc.name, doc.image) for doc in images]
         return []
 
     def attach(self, files, temporary=None):

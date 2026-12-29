@@ -33,13 +33,9 @@ def main():
         raise SystemExit(diarize(sys.argv[2:]))
     if getattr(sys, "frozen", False):
         import os
-        from pathlib import Path
-        from pysufler.app_info import build_info
+        from pysufler.app_info import appdata_base, appdata_namespace, build_info
 
-        base = Path(os.environ.get("APPDATA") or Path.home())
-        name = "PySufler-2.6" if build_info()["version"].startswith("2.6.") else "PySufler-2.5-RC1"
-        if base.name != name:
-            os.environ["APPDATA"] = str(base / name)
+        os.environ["APPDATA"] = str(appdata_base() / appdata_namespace(build_info()["version"]))
     if "--classic" in sys.argv:
         sys.argv.remove("--classic")
         from meeting_helper_modern_gui import main as launch

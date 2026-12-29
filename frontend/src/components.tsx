@@ -38,8 +38,8 @@ export function TooltipButton({title,children,buttonRef,clippedOnly,...props}:Re
 export function Button({ children, variant = '', className = '', ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & { variant?: string }) {
   return <TooltipButton className={`button ${variant} ${className}`} {...props}>{children}</TooltipButton>
 }
-export function IconButton({ label, children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & {label: string}) {
-  return <TooltipButton className="icon-button" title={label} aria-label={label} {...props}>{children}</TooltipButton>
+export function IconButton({ label, children, className = '', ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & {label: string}) {
+  return <TooltipButton className={`icon-button ${className}`} title={label} aria-label={label} {...props}>{children}</TooltipButton>
 }
 export function Toggle({ checked, onChange, label, title, disabled = false }: {checked: boolean; onChange: (v: boolean) => void; label: string; title?: string; disabled?: boolean}) {
   return <TooltipButton type="button" className={`toggle ${checked ? 'on' : ''}`} role="switch" aria-checked={checked} aria-label={label} title={title} disabled={disabled} onClick={() => onChange(!checked)}><span /></TooltipButton>

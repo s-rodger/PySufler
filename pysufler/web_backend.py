@@ -2141,8 +2141,7 @@ class WebBackend(QObject):
         if self._closed:
             return
         self._closed = True
-        if self.updates.cancel is not None:
-            self.updates.cancel.set()
+        self.updates.close()
         self._accent_executor.shutdown(wait=False, cancel_futures=True)
         self._cancel_stt_probe()
         self.agent.cancel()

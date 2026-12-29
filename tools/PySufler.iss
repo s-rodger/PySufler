@@ -7,7 +7,13 @@
 #ifndef ReleaseVersion
   #define ReleaseVersion "2.5.0-rc.1"
 #endif
-#ifdef Preview26
+#ifdef RC26
+  #define ProductName "PySufler 2.6 RC1"
+  #define ProductId "66B0FB47-D37E-4815-A281-C5097B2C7D08"
+  #define ProductFolder "PySufler 2.6 RC1"
+  #define DataName "PySufler-2.6-RC1\PySufler"
+  #define ProductNumeric "2.6.0.10"
+#elif defined(Preview26)
 #if defined(Preview26P3)
   #define ProductName "PySufler 2.6 Preview 3"
   #define ProductId "314880BF-5520-4819-9465-737EA078317A"
@@ -134,8 +140,8 @@ procedure CurUninstallStepChanged(Step: TUninstallStep);
 var
   DataPath, Prompt, Failed: String;
 begin
-  #ifdef Preview26P2
-  { Preview 1 and Preview 2 share their user state for side-by-side rollback. }
+  #if defined(Preview26) || defined(RC26)
+  { Keep the update store and user state available for rollback. }
   Exit;
   #endif
   if (Step <> usPostUninstall) or UninstallSilent then Exit;

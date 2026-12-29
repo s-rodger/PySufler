@@ -169,8 +169,12 @@ class PackageSource:
                     tag_name = str(release.get("tag_name", "")).removeprefix("v")
                     if release.get("draft") or not {MANIFEST,SIGNATURE} <= names.keys() or not _VERSION.fullmatch(tag_name):
                         continue
+                    try:
+                        release_version = version(tag_name)
+                    except ValueError:
+                        continue
                     if self.channel is None or release_channel(tag_name) == self.channel:
-                        candidates.append((version(tag_name),tag_name,names))
+                        candidates.append((release_version,tag_name,names))
                 if not candidates:
                     raise ValueError("В репозитории нет подписанных пакетов PySufler.")
                 _,tag,assets = max(candidates, key=lambda row: row[0])
@@ -250,6 +254,14 @@ def _regular(path):
         raise ValueError("Ссылки и точки повторного анализа в каталоге обновлений не поддерживаются.")
 
 
+def _io_path(path):
+    """Keep nested package paths usable under long Windows data directories."""
+    path = Path(path)
+    if os.name == "nt" and path.drive and not path.drive.startswith("\\"):
+        return Path("\\\\?\\" + str(path.absolute()))
+    return path
+
+
 class UpdateStore:
     def __init__(self, root, state):
         self.root, self.state = Path(root),Path(state)
@@ -313,7 +325,7 @@ class UpdateStore:
         target = self.versions / name
         if target.exists():
             raise ValueError("Эта версия уже сохранена.")
-        with tempfile.TemporaryDirectory(prefix=".staging-", dir=self.root) as scratch:
+        with tempfile.TemporaryDirectory(prefix=".staging-", dir=_io_path(self.root)) as scratch:
             draft = Path(scratch)
             package = draft / "package.zip"
             source.download(information, assets, package, cancel=cancel, progress=progress)
@@ -345,6 +357,7 @@ class UpdateStore:
                 baseline = draft / "baseline"
                 baseline.mkdir()
                 for path in (running, running.parent / "_internal"):
+                    path = _io_path(path)
                     _regular(path)
                     if path.is_dir():
                         for item in path.rglob("*"):

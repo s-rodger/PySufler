@@ -370,7 +370,10 @@ class ChatProvider:
                 last = messages_with_images[index]
                 if last["role"] != "user":
                     continue
-                text = last["content"] + "\nИзображения для анализа: " + ", ".join(name for name, _ in images)
+                labels = ", ".join(f"[I{position}] {name}" for position, (name, _) in enumerate(images, 1))
+                text = (last["content"] + "\nИзображения для анализа в порядке вложений: " + labels
+                        + ". Сведения с изображения сопровождай его меткой [I1] или [I2]. "
+                        "Используй числовые ссылки [1], [2] только для явно пронумерованных результатов MCP.")
                 if self.settings["llm_api_type"] == "ollama":
                     messages_with_images[index] = {**last, "content": text, "images": [image for _, image in images]}
                 elif self.settings["llm_api_type"] == "openai" and not self.is_hub:

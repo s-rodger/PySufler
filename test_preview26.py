@@ -14,7 +14,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from pysufler import dialogue_sources, pronunciation
 from pysufler.providers import ChatProvider
 from pysufler.streaming import CancellationToken
-from pysufler.updates import MANIFEST, SIGNATURE, PackageSource, UpdateStore
+from pysufler.updates import MANIFEST, SIGNATURE, PackageSource, UpdateStore, _io_path
 
 
 class Updates(unittest.TestCase):
@@ -63,6 +63,18 @@ class Updates(unittest.TestCase):
             self.assertEqual(db.execute("SELECT value FROM t").fetchone()[0],"fixture")
         self.assertFalse(any((p.parent/"updates").exists() for p in backups))
         self.assertEqual([x["action"] for x in self.store.history()],["staged","staged","launch"])
+
+    def test_signed_package_with_nested_windows_paths(self):
+        long_member = "_internal/" + "/".join(["qt-web-resource-" + "x" * 24] * 5) + "/fragment.txt"
+        self.fixture("2.6.1-rc.1", long_member)
+        store = UpdateStore(self.root / ("updates-" + "y" * 35), self.state)
+        target = store.stage(self.source, *self.source.check(), "2.6.0-rc.1")
+        installed_file = _io_path(target.parent) / long_member
+        self.assertEqual(installed_file.read_bytes(), b"untrusted")
+        # Test temp paths may exceed the legacy cleanup limit as well.
+        installed_file.unlink()
+        for directory in list(installed_file.parents)[:5]:
+            directory.rmdir()
 
     def test_rejects_bad_signatures_hashes_and_paths(self):
         release = "2.6.0-preview.2"
