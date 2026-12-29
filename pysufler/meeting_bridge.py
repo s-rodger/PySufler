@@ -886,18 +886,20 @@ class MeetingBridge(QObject):
         snapshot = self.backend.agent.service.store.snapshot(profile, scope)
         return self.live_sources.tools(snapshot, self.backend.settings, selected=selected)
 
-    def dialogue_lookup(self, context, *, enabled, length, focus):
+    def dialogue_lookup(self, context, *, enabled, length, focus, workspace=False):
         settings = dict(self.backend.settings)
-        enabled = (enabled and copilot.direct_allowed(settings, settings.get("connection_scope"))
-                   and self.lib is not None and self.lib.key == partition(settings))
+        enabled = enabled and copilot.direct_allowed(settings, settings.get("connection_scope"))
+        memory_available = enabled and self.lib is not None and self.lib.key == partition(settings)
+        if not workspace:
+            enabled = memory_available
         access = self.live_sources
         route = ReadRoute(self.backend.agent.service, settings, access, confirmed=False)
         return partial(dialogue_sources.collect, context=context,
                        turns=self.backend.meeting.recent_evidence() if enabled else [],
-                       store=memory.MeetingMemory(self.lib) if enabled else None,
-                       vocabulary=self._dictionary() if enabled else [],
-                       access=access, tools=self.copilot_tools() if enabled else [], route=route,
-                       focus=focus, length=length, enabled=enabled)
+                       store=memory.MeetingMemory(self.lib) if memory_available else None,
+                       vocabulary=self._dictionary() if memory_available else [],
+                       access=access, tools=self.copilot_tools() if enabled and not workspace else [], route=route,
+                       focus=focus, length=length, enabled=enabled, workspace=workspace)
 
     def assistant_copilot(self, mode, question, *, details=False, confirmed=False, exact_resource=False):
         settings = dict(self.backend.settings)

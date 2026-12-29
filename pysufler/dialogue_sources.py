@@ -65,7 +65,7 @@ def source_intent(question):
 
 
 def collect(question, token, report, *, context, turns, store, vocabulary, access, tools, route, focus,
-            length, enabled):
+            length, enabled, workspace=False):
     intent = source_intent(question)
     prior = turns + context
     routed, next_focus, ambiguous = question, "", False
@@ -79,7 +79,7 @@ def collect(question, token, report, *, context, turns, store, vocabulary, acces
     current = copilot.choose_current(turns, question, limit) if intent == "current" else []
     memory, external, unavailable = [], [], []
     timings = {}
-    if intent in ("combined", "memory"):
+    if intent in ("combined", "memory") and store is not None:
         report("progress", "Ищу в памяти встреч")
         started = time.monotonic()
         try:
@@ -88,7 +88,9 @@ def collect(question, token, report, *, context, turns, store, vocabulary, acces
         except (RuntimeError, ValueError, OSError, sqlite3.Error):
             unavailable.append("Память встреч")
         timings["memory"] = round(time.monotonic() - started, 3)
-    if intent in ("combined", "external"):
+    if intent in ("combined", "memory") and store is None:
+        unavailable.append("Память встреч недоступна для этого профиля")
+    if intent in ("combined", "external") and not workspace:
         proposed = copilot.plan(tools, routed)
         tasks = [task for task in proposed if access.allows([task])]
         if len(tasks) < len(proposed):
@@ -106,7 +108,7 @@ def collect(question, token, report, *, context, turns, store, vocabulary, acces
     meta = {"status": "ready" if sources or memory else "unavailable", "details": length == "detailed",
             "copilot": True, "sources": memory, "copilotSources": sources,
             "unavailable": unavailable, "focus": next_focus, "timings": timings}
-    if intent in ("combined", "external", "memory") and not (external or memory):
+    if intent in ("combined", "external", "memory") and not (external or memory) and not workspace:
         meta["local"] = ("Не удалось подтвердить актуальные сведения. Уточните объект или проверьте доступ к источнику."
                          if intent in ("combined", "external") else "В памяти нет подтверждённых сведений по этому вопросу.")
     if sources or memory:
@@ -114,7 +116,8 @@ def collect(question, token, report, *, context, turns, store, vocabulary, acces
         bounded = [{"kind": row["kind"], "text": row["text"][:560],
                     "received": row.get("received"), "turn": row.get("turn")} for row in sources]
         bounded.extend({"kind": "meeting", "text": row["text"][:560], "date": row["day"],
-                        "superseded": bool(row.get("superseded_by"))} for row in memory)
+                        "ref": f"M{number}", "superseded": bool(row.get("superseded_by"))}
+                       for number, row in enumerate(memory, 1))
         meta["prompt"] = json.dumps(bounded, ensure_ascii=False)
     if sources or memory or unavailable:
         report("sources", {key: value for key, value in meta.items() if key not in ("prompt", "local")})

@@ -10,6 +10,7 @@ import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
 FORMATS = {".txt", ".md", ".pdf", ".docx", ".csv", ".xlsx", ".json", ".log"}
+IMAGES = {".png", ".jpg", ".jpeg"}
 MAX_FILE = 12 * 1024**2
 MAX_XML = 3 * 1024**2
 MAX_TEXT = 160_000
@@ -32,16 +33,19 @@ class Document:
     name: str
     passages: tuple[Passage, ...]
     limited: bool = False
+    size: int = 0
+    image: str = ""
 
     def summary(self):
-        return {"id": self.id, "name": self.name, "count": len(self.passages), "limited": self.limited}
+        return {"id": self.id, "name": self.name, "count": len(self.passages), "limited": self.limited,
+                "format": Path(self.name).suffix[1:].upper(), "size": self.size, "image": bool(self.image)}
 
 
 def _local(path):
     if str(path).startswith(("\\\\", "//")):
         raise ValueError("Выберите локальный файл.")
     stamp = path.stat(follow_symlinks=False)
-    if path.suffix.casefold() not in FORMATS or not path.is_file() or path.is_symlink() or (
+    if path.suffix.casefold() not in FORMATS | IMAGES or not path.is_file() or path.is_symlink() or (
         getattr(stamp, "st_file_attributes", 0) & 0x400
     ):
         raise ValueError("Неподдерживаемый тип локального документа.")
@@ -91,10 +95,15 @@ def _xml(archive, name):
 def _docx(archive):
     body = _xml(archive, "word/document.xml")
     nodes = body.findall(".//{*}p")
+    section = ""
     for number, line in enumerate(nodes, 1):
         text = "".join(node.text or "" for node in line.findall(".//{*}t"))
         if text.strip():
-            yield f"Абзац {number}", text
+            style = line.find("./{*}pPr/{*}pStyle")
+            if style is not None and any(re.match(r"heading|title|заголовок", value, re.I)
+                                          for value in style.attrib.values()):
+                section = text[:100]
+            yield (f"Раздел «{section}» · " if section else "") + f"Абзац {number}", text
 
 
 def _xlsx(archive):
@@ -105,8 +114,18 @@ def _xlsx(archive):
     if "xl/sharedStrings.xml" in archive.namelist():
         strings = ["".join(el.text or "" for el in item.findall(".//{*}t"))
                    for item in _xml(archive, "xl/sharedStrings.xml").findall("{*}si")]
+    sheet_names = {}
+    if {"xl/workbook.xml", "xl/_rels/workbook.xml.rels"} <= set(archive.namelist()):
+        targets = {rel.get("Id"): rel.get("Target", "") for rel in _xml(archive, "xl/_rels/workbook.xml.rels")
+                   if rel.get("TargetMode") != "External"}
+        for sheet in _xml(archive, "xl/workbook.xml").findall(".//{*}sheet"):
+            relation = next((value for key, value in sheet.attrib.items() if key.endswith("}id")), None)
+            target = targets.get(relation, "")
+            target = target.lstrip("/") if target.startswith("/") else "xl/" + target
+            sheet_names[target] = sheet.get("name", "")[:100]
     for name in identifiers:
         sheet = int(name.rsplit("sheet", 1)[1][:-4])
+        label = f"«{sheet_names[name]}»" if sheet_names.get(name) else str(sheet)
         for number, row in enumerate(_xml(archive, name).findall(".//{*}row"), 1):
             values = []
             for cell in row.findall("{*}c"):
@@ -118,7 +137,7 @@ def _xlsx(archive):
                 if value:
                     values.append(f"{cell.get('r','')}: {value[:1200]}")
             if values:
-                yield f"Лист {sheet}, строка {row.get('r',str(number))[:12]}", " | ".join(values)
+                yield f"Лист {label}, строка {row.get('r',str(number))[:12]}", " | ".join(values)
 
 
 def _pdf(raw):
@@ -196,12 +215,38 @@ def evidence(documents, question):
     for doc in documents:
         ranked = sorted(enumerate(doc.passages), key=lambda row: (
             -len(query & terms(row[1].text)), row[0]))
-        for offset, passage in ranked[:2]:
-            result.append((doc, offset, passage, len(query & terms(passage.text))))
-    ranked = sorted(result,key=lambda row: -row[3])[:8]
+        # Reserve one passage per file for comparisons, then rank the extras.
+        for rank, (offset, passage) in enumerate(ranked[:3]):
+            score = len(query & terms(passage.text))
+            if rank == 0 or score:
+                result.append((doc, offset, passage, rank == 0, score))
+    ranked = sorted(result,key=lambda row: (-row[3], -row[4]))[:8]
     return [dict(docId=doc.id, index=index, name=doc.name, location=passage.location,
                  text=passage.text, ref=f"D{number}")
-            for number,(doc,index,passage,_) in enumerate(ranked, 1)]
+            for number,(doc,index,passage,_,_) in enumerate(ranked, 1)]
+
+
+def image_preview(path):
+    import base64
+    from PySide6.QtCore import QByteArray, QBuffer, QIODevice, QSize, Qt
+    from PySide6.QtGui import QImageReader
+    _local(path)
+    reader = QImageReader(str(path))
+    if bytes(reader.format()) not in (b"png", b"jpeg"):
+        raise ValueError("Неподдерживаемый тип изображения.")
+    size = reader.size()
+    if not size.isValid() or size.width() * size.height() > 24_000_000:
+        raise ValueError("Недопустимая размерность изображения.")
+    reader.setAutoTransform(True)
+    if max(size.width(), size.height()) > 1440:
+        reader.setScaledSize(size.scaled(QSize(1440, 1440), Qt.AspectRatioMode.KeepAspectRatio))
+    image = reader.read()
+    output = QByteArray()
+    buffer = QBuffer(output)
+    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+    if image.isNull() or not image.save(buffer, "JPEG", 86) or output.size() > 1024**2:
+        raise ValueError("Не удалось подготовить изображение.")
+    return base64.b64encode(bytes(output)).decode("ascii")
 
 
 def main(args):
@@ -210,8 +255,13 @@ def main(args):
         # Keep parser log output away from the protocol.
         import logging
         logging.disable(logging.CRITICAL)
-        rows, limited = extract(Path(args[0]))
-        result = {"passages": [[r.location,r.text] for r in rows], "limited": limited}
+        path = Path(args[0])
+        if path.suffix.casefold() in IMAGES:
+            result = {"image": image_preview(path), "passages": [], "limited": False}
+        else:
+            rows, limited = extract(path)
+            result = {"passages": [[r.location,r.text] for r in rows], "limited": limited}
+        result["size"] = path.stat().st_size
     except ValueError as exc:
         # Low-level parsing errors can contain private text.
         result = {"error": str(exc) if type(exc) is ValueError and str(exc).startswith(

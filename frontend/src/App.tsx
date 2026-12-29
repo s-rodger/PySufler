@@ -209,6 +209,16 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
       <div className="split-handle" role="separator" aria-label="Изменить размеры панелей" aria-orientation="horizontal" aria-valuenow={Math.round(split)} tabIndex={0} data-split={split} onPointerDown={moveSplit} onKeyDown={e=>{if(['ArrowUp','ArrowDown'].includes(e.key)){e.preventDefault();const n=Math.max(25,Math.min(70,split+(e.key==='ArrowDown'?3:-3)));setSplit(n);void send('ui:update',{split:n})}}}><span/></div>
       <section className="text-panel answer-panel"><header><div><span className="panel-icon accent"><Sparkles size={16}/></span><h2>Ответ</h2>{state.generating&&<span className="badge"><LoaderCircle className="spin" size={12}/> Формируется</span>}</div><div className="speech-controls"><SpeechControls speech={state.speech} send={send} disabled={!state.answer||state.generating} compact={state.ui.mode==='compact'}/><IconButton label="Копировать ответ" disabled={!state.answer} onClick={()=>void send('clipboard:copy',{field:'answer'})}><Copy size={16}/></IconButton></div></header>
         <div ref={answer} onScroll={e=>{const el=e.currentTarget;followAnswer.current=el.scrollHeight-el.scrollTop-el.clientHeight<60}} className="answer-content" tabIndex={0} aria-label="Ответ помощника" aria-live={state.generating?'off':'polite'}>{state.answer?<div className="prose"><SafeMarkdown text={state.answer} onCopy={text=>void send('clipboard:code',{text})}/>{state.generating&&<span className="cursor"/>}</div>:<div className="answer-empty"><span><Sparkles size={28}/></span><h3>Ответ появится здесь</h3><p>Запишите разговор или напишите своими словами.<br/>Помощник использует выбранный AI-профиль.</p></div>}
+          {state.generationUsage&&<details className="assistant-citations">
+            <summary>Бюджет генерации{state.generationUsage.limitReached?' · исчерпан':''}</summary>
+            <p>{[
+              state.generationUsage.limit!=null?'Лимит '+state.generationUsage.limit:'',
+              state.generationUsage.completion!=null?'Сгенерировано '+state.generationUsage.completion:'',
+              state.generationUsage.reasoning!=null?'Рассуждения '+state.generationUsage.reasoning:
+                state.generationUsage.reasoningSeen?'Провайдер прислал рассуждения без счётчика':'',
+              state.generationUsage.visible!=null?'Видимых токенов '+state.generationUsage.visible:'',
+            ].filter(Boolean).join(' · ')}</p>
+          </details>}
           {!!state.documents?.sources.length&&<details className="assistant-citations" open={!compact}>
             <summary>Фрагменты документов · {state.documents.sources.length}</summary>
             {state.documents.sources.map(row=><div key={row.ref}><button title={row.text} className="time-link"
@@ -217,9 +227,9 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
           </details>}
           {!!state.memoryAnswer?.sources.length&&<details className="assistant-citations" open={!compact}>
             <summary>Источники совещаний · {state.memoryAnswer.sources.length}</summary>
-            {state.memoryAnswer.sources.map(row=><div key={row.id}>{row.refs.map(ref=><button type="button" className="time-link" key={ref.ref}
+            {state.memoryAnswer.sources.map((row,index)=><div key={row.id}>{row.refs.map(ref=><button type="button" className="time-link" key={ref.ref}
               title={ref.quote} disabled={state.generating} onClick={async()=>{if(await send('library:memorySource',{id:row.id,ref:ref.ref}))openMemory()}}>
-              {row.day.slice(0,10)} · {row.title} · {ref.at===null?'реплика '+ref.ref:clock(Math.floor(ref.at))}
+              {state.workspacePlan?'[M'+(index+1)+'] ':''}{row.day.slice(0,10)} · {row.title} · {ref.at===null?'реплика '+ref.ref:clock(Math.floor(ref.at))}
             </button>)}</div>)}
           </details>}
           {!!state.memoryAnswer?.copilotSources?.length&&<details className="assistant-citations copilot-evidence">
@@ -357,6 +367,10 @@ function Profiles({state,send}: {state:State;send:Send}) {
       </Section>
       <Section title="Параметры ответа"><div className="form-grid three"><Field label="Температура"><input type="number" min={0} max={2} step={0.1} value={draft.settings.temperature} onChange={e=>settings({temperature:Number(e.target.value)})}/></Field><Field label="Лимит токенов"><input type="number" min={1} max={32768} value={draft.settings.max_tokens} onChange={e=>settings({max_tokens:Number(e.target.value)})}/></Field><Field label="Ожидание данных, сек"><input type="number" min={5} max={1200} value={draft.settings.llm_timeout} onChange={e=>settings({llm_timeout:Number(e.target.value)})}/></Field></div><div className="setting-row"><div><strong>Потоковый ответ</strong><p>Показывать текст по мере генерации</p></div><Toggle label="Потоковая генерация" checked={draft.settings.stream_answers} onChange={v=>settings({stream_answers:v})}/></div>
       <div className="setting-row"><div><strong>Ответ для устной речи</strong><p>Короткие фразы без сложной разметки. Озвучивание включается отдельно.</p></div><Toggle label="Ответ для устной речи" checked={!!draft.settings.spoken_answers} onChange={spoken_answers=>settings({spoken_answers})}/></div>
+      {draft.settings.llm_api_type==='openai'&&<Field label="Бюджет рассуждений API" hint="Режимы none и low требуют поддержки reasoning_effort и max_completion_tokens на сервере.">
+        <select value={draft.settings.openai_reasoning||''} onChange={e=>settings({openai_reasoning:e.target.value as ''|'none'|'low'})}>
+          <option value="">По умолчанию у провайдера</option><option value="none">Отключить, если поддерживается</option><option value="low">Низкий</option>
+        </select></Field>}
       <details className="processing-card"><summary>Профиль участника встречи</summary><div className="form-grid">
         <Field label="Имя для «Что поручили мне?»"><input maxLength={100} value={draft.settings.meeting_owner||''}
           onChange={e=>settings({meeting_owner:e.target.value})}/></Field>

@@ -8,6 +8,10 @@ class ProviderError(RuntimeError):
         self.status = status
 
 
+class GenerationBudgetError(ProviderError):
+    pass
+
+
 def connection_error():
     return ProviderError("Не удалось подключиться к серверу AI. Проверьте адрес, сеть и сертификат.", "offline")
 

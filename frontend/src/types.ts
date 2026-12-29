@@ -5,6 +5,7 @@ export interface Profile {
   id: string; name: string; scope: 'personal' | 'work'; provider: string; hasKey: boolean
   settings: { llm_api_type: string; llm_url: string; llm_model: string; temperature: number; max_tokens: number;
     llm_timeout: number; connect_timeout: number; stream_answers: boolean; auth_method?: string; spoken_answers?: boolean; ollama_think?: boolean; openwebui_chat_id?: string
+    openai_reasoning?: '' | 'none' | 'low'
     meeting_owner?:string; meeting_role?:string; meeting_task_prefixes?:string }
   checks: Record<string, string>; models: string[]; gateway?:boolean; pairedHub?:boolean
   availability?: Availability; route?: 'direct' | 'hub'
@@ -137,14 +138,17 @@ export interface Library {
 export interface UpdateState {
   repo:string; key:string; hasToken:boolean; local:boolean; busy:string; message:string; available:string
   versions:string[]; history:{action:string;version:string;time:string}[]
-  current?:string; notes?:string
+  current?:string; notes?:string; channel?:'stable'|'preview'
   transfer?:{received:number|null;total:number|null;attempt:number}|null
 }
 export interface State {
   updates?:UpdateState
   conversation?:{speaker:string;text:string;channel:string}[]
-  documents?:{items:{id:string;name:string;count:number;limited:boolean}[];approved:boolean;busy:boolean;message:string;
-    preview?:{id:string;index:number;count:number;name:string;location:string;text:string}|null
+  workspacePlan?:boolean
+  generationUsage?:{limit?:number;completion?:number;reasoning?:number;visible?:number;reasoningSeen?:boolean;limitReached?:boolean}|null
+  documents?:{items:{id:string;name:string;count:number;limited:boolean;format?:string;size?:number;image?:boolean}[];approved:boolean;busy:boolean;message:string;
+    preview?:{id:string;index:number;count:number;name:string;location:string;text:string;image?:string}|null
+    matches?:{docId:string;index:number;name:string;location:string}[];vision?:boolean;visionAvailable?:boolean
     sources:{docId:string;index:number;ref:string;name:string;location:string;text:string}[]}
   lookupStatus?:string
   dialogue?: boolean

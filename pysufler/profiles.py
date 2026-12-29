@@ -14,7 +14,7 @@ from .meeting_intelligence import task_prefixes
 PROFILE_KEYS = {
     "llm_api_type", "llm_url", "llm_model", "openwebui_chat_id",
     "temperature", "max_tokens", "llm_timeout", "connect_timeout", "stream_answers", "ollama_think",
-    "auth_method", "spoken_answers", "meeting_owner", "meeting_role", "meeting_task_prefixes",
+    "auth_method", "spoken_answers", "meeting_owner", "meeting_role", "meeting_task_prefixes", "openai_reasoning",
 }
 PROVIDER_TYPES = ("corporate", "ollama", "openwebui", "rustingstrata", "openai", "ollama_generate", "hub")
 TEMPLATES = {
@@ -102,6 +102,8 @@ class ProfileStore:
     def update(self, identifier, settings, *, name=None, scope=None, api_key=None):
         item = self.record(identifier)
         settings = dict(settings)
+        if settings.get("openai_reasoning", "") not in ("", "none", "low"):
+            raise ValueError("Неизвестный режим рассуждений.")
         for field in ("meeting_owner", "meeting_role"):
             if field in settings:
                 value = settings[field]

@@ -5,9 +5,10 @@ import type { Send, UpdateState } from './types'
 export function Updates({state, send}: {state: UpdateState; send: Send}) {
   const [repo, setRepo] = useState(state.repo)
   const [key, setKey] = useState(state.key)
+  const [channel, setChannel] = useState(state.channel||'stable')
   const [stage, confirmStage] = useState(false)
-  useEffect(() => {setRepo(state.repo); setKey(state.key)}, [state.repo, state.key])
-  const changed = repo.trim() !== state.repo || key.trim() !== state.key
+  useEffect(() => {setRepo(state.repo); setKey(state.key); setChannel(state.channel||'stable')}, [state.repo, state.key, state.channel])
+  const changed = repo.trim() !== state.repo || key.trim() !== state.key || channel !== (state.channel||'stable')
   const busy = !!state.busy
   const transfer = state.transfer
   return <Section title="Центр обновлений">
@@ -15,9 +16,11 @@ export function Updates({state, send}: {state: UpdateState; send: Send}) {
     <div className="form-grid">
       <Field label="Репозиторий GitHub"><input placeholder="владелец/репозиторий" value={repo} disabled={busy} onChange={e=>setRepo(e.target.value)}/></Field>
       <Field label="Доверенный открытый ключ Ed25519"><input maxLength={64} value={key} disabled={busy} onChange={e=>setKey(e.target.value)}/></Field>
+      <Field label="Канал обновлений"><select value={channel} disabled={busy} onChange={e=>setChannel(e.target.value as 'stable'|'preview')}>
+        <option value="stable">Stable</option><option value="preview">Preview</option></select></Field>
     </div>
     <div className="voice-actions">
-      <Button disabled={busy||!changed} onClick={()=>void send('update:save',{repo:repo.trim(),key:key.trim()})}>Сохранить</Button>
+      <Button disabled={busy||!changed} onClick={()=>void send('update:save',{repo:repo.trim(),key:key.trim(),channel})}>Сохранить</Button>
       <Button disabled={busy||changed||!state.repo} onClick={()=>void send('update:token')}>{state.hasToken?'Изменить токен':'Ввести токен'}</Button>
       <Button disabled={busy} onClick={()=>void send(state.local?'update:github':'update:local')}>{state.local?'Использовать GitHub':'Выбрать локальный каталог'}</Button>
       <Button disabled={busy||changed||!state.key||(!state.local&&!state.repo)} onClick={()=>void send('update:check')}>Проверить обновления</Button>

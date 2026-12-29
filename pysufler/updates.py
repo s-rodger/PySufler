@@ -50,6 +50,10 @@ def version(value):
     return int(a),int(b),int(c),{"preview":0,"rc":1,None:2}[label],int(step or 0)
 
 
+def release_channel(value):
+    return "stable" if version(value)[3] == 2 else "preview"
+
+
 def public_key(value):
     try:
         if not isinstance(value, str) or len(value) != 64:
@@ -89,13 +93,16 @@ def signed_manifest(raw, signature, key):
 
 
 class PackageSource:
-    def __init__(self, *, folder=None, repo="", key="", token=""):
+    def __init__(self, *, folder=None, repo="", key="", token="", channel=None):
         self.folder = Path(folder).resolve(strict=True) if folder else None
         self.repo = github_repo(repo) if repo else ""
         if self.folder is None and not self.repo:
             raise ValueError("Выберите локальный каталог или настройте репозиторий GitHub.")
         self.key = public_key(key)
         self.token = token
+        self.channel = channel
+        if channel not in (None, "stable", "preview"):
+            raise ValueError("Неизвестный канал обновлений.")
 
     def _api(self, path):
         return "https://api.github.com/repos/" + self.repo + path
@@ -162,7 +169,8 @@ class PackageSource:
                     tag_name = str(release.get("tag_name", "")).removeprefix("v")
                     if release.get("draft") or not {MANIFEST,SIGNATURE} <= names.keys() or not _VERSION.fullmatch(tag_name):
                         continue
-                    candidates.append((version(tag_name),tag_name,names))
+                    if self.channel is None or release_channel(tag_name) == self.channel:
+                        candidates.append((version(tag_name),tag_name,names))
                 if not candidates:
                     raise ValueError("В репозитории нет подписанных пакетов PySufler.")
                 _,tag,assets = max(candidates, key=lambda row: row[0])
@@ -171,6 +179,8 @@ class PackageSource:
         data = signed_manifest(raw, signature, self.key)
         if tag is not None and tag != data["version"]:
             raise ValueError("Версия тега не совпадает с подписанным манифестом.")
+        if self.channel is not None and release_channel(data["version"]) != self.channel:
+            raise ValueError("Подписанный пакет относится к другому каналу.")
         return data,assets
 
     def download(self, checked, assets, file, *, cancel=None, progress=lambda *_: None):

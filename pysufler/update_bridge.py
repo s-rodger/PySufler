@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QFileDialog, QInputDialog, QLineEdit, QMessageBox
 import config_manager as config
 from .app_info import build_info
 from .meeting_store import atomic_json
-from .updates import PackageSource, UpdateCancelled, UpdateStore, github_repo, public_key, version
+from .updates import PackageSource, UpdateCancelled, UpdateStore, github_repo, public_key, release_channel, version
 import json
 import os
 
@@ -27,14 +27,16 @@ class UpdateBridge(QObject):
         state = host.profiles.path.parent
         self.store = UpdateStore(state / "updates", state)
         self.settings = self.store.root / "feed.json"
-        self.defaults = {"repo":"","key":"","protected":""}
+        self.current = build_info()["version"]
+        self.defaults = {"repo":"","key":"","protected":"","channel":release_channel(self.current)}
         self.feed = self.defaults.copy()
         try:
             self.feed.update({name: value for name,value in json.loads(
                 self.settings.read_text(encoding="utf-8")).items() if name in self.defaults and isinstance(value,str)})
         except (OSError,ValueError,TypeError,AttributeError):
             pass
-        self.current = build_info()["version"]
+        if self.feed["channel"] not in ("stable", "preview"):
+            self.feed["channel"] = self.defaults["channel"]
         self.folder = None
         self.pending = None
         self.busy = ""
@@ -49,7 +51,8 @@ class UpdateBridge(QObject):
                 "local": self.folder is not None, "busy": self.busy, "message": self.message,
                 "available": self.pending[1]["version"] if self.pending else "",
                 "versions": self.store.installed(), "history": list(reversed(self.store.history()[-15:])),
-                "current": self.current, "notes": self.pending[1].get("notes","") if self.pending else "",
+                "current": self.current, "channel": self.feed["channel"],
+                "notes": self.pending[1].get("notes","") if self.pending else "",
                 "transfer": self.transfer}
 
     def _save(self, fields):
@@ -74,12 +77,16 @@ class UpdateBridge(QObject):
             raise RuntimeError("Дождитесь завершения операции обновления.")
         if action == "update:save":
             repo,key = data.get("repo",""),data.get("key","")
+            channel = data.get("channel", self.feed["channel"])
+            if channel not in ("stable", "preview"):
+                raise ValueError("Неизвестный канал обновлений.")
             if repo:
                 github_repo(repo)
             if key:
                 public_key(key)
             same_repo = repo.casefold() == self.feed["repo"].casefold()
-            self._save({"repo":repo,"key":key,"protected":self.feed["protected"] if same_repo else ""})
+            self._save({"repo":repo,"key":key,"channel":channel,
+                        "protected":self.feed["protected"] if same_repo else ""})
             self.message = "Настройки сохранены."
         elif action == "update:token":
             if not self.feed["repo"]:
@@ -106,7 +113,8 @@ class UpdateBridge(QObject):
         elif action == "update:check":
             self.pending = None
             token = config._dpapi_unprotect(self.feed["protected"]) if self.feed["protected"] and not self.folder else ""
-            source = PackageSource(folder=self.folder, repo=self.feed["repo"],key=self.feed["key"],token=token)
+            source = PackageSource(folder=self.folder, repo=self.feed["repo"],key=self.feed["key"],token=token,
+                                   channel=self.feed["channel"])
             def check():
                 manifest, assets = source.check()
                 return (source,manifest,assets) if version(manifest["version"]) > version(self.current) else None

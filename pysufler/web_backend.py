@@ -170,7 +170,7 @@ class WebBackend(QObject):
                       "devices": {"inputs": [], "loopbacks": []}}
         self.state.update(stt={"state":"idle", "message":"Не проверено", "seconds":None},
                           ai={"state":"idle", "message":"Готов", "seconds":None})
-        self.state.update(answerSource="llm", memoryAuto=False, memoryAnswer=None, voiceQuestion=False,
+        self.state.update(answerSource="llm", memoryAuto=False, memoryAnswer=None, voiceQuestion=False, workspacePlan=False,
                           preparation=None, firstRun=first_run)
         self.state["dialogue"] = False
         self._dialogue_previous = ""
@@ -603,7 +603,9 @@ class WebBackend(QObject):
         if decision is None and dialogue.intent(phrase) == "question":
             decision = "question"
         if decision in (None, "question"):
-            self._dialogue_context.add("user", phrase, channel="voice", private=self.documents.authorized())
+            self._dialogue_context.add("user", phrase, channel="voice",
+                                       private=self.documents.authorized() or bool(self.state.get("workspacePlan")),
+                                       access=self._workspace_access())
             self.state["sttCorrection"] = {"raw": raw, "corrected": phrase} if raw != phrase else None
             self._emit({"sttCorrection": self.state["sttCorrection"]})
         if decision:
@@ -691,6 +693,7 @@ class WebBackend(QObject):
         if self.session.is_generating or self.library.job == "assistantMemory":
             return
         self.state["memoryAnswer"] = None
+        self.state["generationUsage"] = None
         try:
             require_chat(self.profiles.record(self.profiles.active_id), self.settings["llm_model"])
         except RuntimeError as exc:
@@ -731,16 +734,27 @@ class WebBackend(QObject):
             runtime["_agent_enabled"] = not dialogue_turn and self.meeting.mode == "automatic"
             runtime["_agent_context"] = []
         voice_action = dialogue_turn and dialogue_sources.request_kind(question) == "action"
+        workspace = bool(self.state.get("workspacePlan") and not uses_hub(self.settings))
+        if workspace and dialogue_turn:
+            runtime["_agent_enabled"] = self.agent.preferences.get(self.profiles.active_id, False)
+        runtime["_workspace_plan"] = workspace
+        runtime["_workspace_write"] = workspace and dialogue_sources.request_kind(question) == "action"
         document_context = self.documents.context(question) if (dialogue_turn or not automatic) and not voice_action else ""
         if not document_context:
             self.documents.sources = []
         runtime["_dialogue_documents"] = document_context
+        runtime["_workspace_images"] = self.documents.images() if (dialogue_turn or not automatic) and not voice_action else []
+        private_context = bool(document_context or runtime["_workspace_images"] or workspace)
+        runtime["_history_private"] = private_context
+        access = self._workspace_access() if workspace else None
         runtime["_history_sources"] = [{k: row[k] for k in ("ref","name","location")} for row in self.documents.sources]
         if not (dialogue_turn and automatic):
-            self._dialogue_context.add("user", question, channel=channel, private=bool(document_context))
-        runtime["_dialogue_context"] = self._dialogue_context.prompt() if dialogue_turn and not document_context else ""
+            self._dialogue_context.add("user", question, channel=channel, private=private_context, access=access)
+        runtime["_dialogue_context"] = self._dialogue_context.prompt(access=access) if workspace or dialogue_turn and not private_context else ""
         if document_context:
-            runtime.update(_agent_enabled=False,_agent_context=[],_meeting_context="")
+            runtime.update(_agent_context=[],_meeting_context="")
+        if private_context and not workspace:
+            runtime["_agent_enabled"] = False
         runtime["_voice_action"] = voice_action
         if voice_action:
             runtime["_agent_enabled"] = (
@@ -750,7 +764,12 @@ class WebBackend(QObject):
         self.state["question"] = question
         runtime["_history_session"] = self.settings["_history_session"]
         self._retry = None if automatic else ("answer:request", {"question": question})
-        if dialogue_turn and not document_context:
+        if workspace and not voice_action:
+            previous = [{"text": text} for text in self._dialogue_context.source_turns()]
+            lookup = self.library.dialogue_lookup(previous[-8:], enabled=True, length=length, focus=self._dialogue_focus,
+                                                   workspace=True)
+            self.session.request_answer(question, prepare=lookup)
+        elif dialogue_turn and not private_context or voice_action:
             previous = [{"text": text} for text in self._dialogue_context.source_turns()]
             lookup = self.library.dialogue_lookup(previous[-8:], enabled=self._dialogue_sources_enabled,
                                                    length=length, focus=self._dialogue_focus)
@@ -882,6 +901,10 @@ class WebBackend(QObject):
             if dialogue_reply and self._dialogue_speech.key == key:
                 self._dialogue_speech.style = text
             return
+        if kind == "usage":
+            self.state["generationUsage"] = text
+            self._emit({"generationUsage": text})
+            return
         if kind == "progress":
             self.state["dialogueLookup"] = text
             self._emit({"dialogueLookup": text})
@@ -917,7 +940,8 @@ class WebBackend(QObject):
             self._dialogue_last_answer = text
             self._dialogue_context.add("assistant", text,
                                        channel=self.session.settings.get("_history_channel", "text"),
-                                       private=bool(self.session.settings.get("_dialogue_documents")))
+                                       private=bool(self.session.settings.get("_history_private")),
+                                       access=self._workspace_access())
             if dialogue_reply:
                 self._dialogue_speech.feed(key, text, final=True)
                 self._pump_dialogue_speech()
@@ -1477,11 +1501,17 @@ class WebBackend(QObject):
             self.state["memoryAuto"] = data.get("enabled") is True
             if self.state["memoryAuto"]:
                 self._meeting_user_edit = False
+        elif action == "workspace:plan":
+            if self.session.is_generating or self.state.get("dialogue"):
+                raise RuntimeError("Остановите текущий разговор перед переключением режима.")
+            if data.get("enabled") is True and (uses_hub(self.settings) or self.state["answerSource"] != "llm"):
+                raise RuntimeError("Для многоэтапного запроса выберите прямой AI-профиль и «Обычный ответ».")
+            self.state["workspacePlan"] = data.get("enabled") is True
         elif action == "answer:request":
             question = str(data.get("question", self.state["question"])).strip()
             if not question:
                 raise RuntimeError("Введите вопрос или запишите речь")
-            if not self.documents.authorized() and self.state["answerSource"] != "sources" and self._quick_meeting_answer(
+            if not self.state["workspacePlan"] and not self.documents.authorized() and self.state["answerSource"] != "sources" and self._quick_meeting_answer(
                     question, details=data.get("details") is True):
                 return
             if self.state["answerSource"] == "llm":
@@ -1749,6 +1779,11 @@ class WebBackend(QObject):
         else:
             raise ValueError("unknown action")
 
+    def _workspace_access(self):
+        if self.state.get("workspacePlan"):
+            return self.documents.identity(), self.documents.approved, self.documents.vision
+        return None
+
     def _reset_conversation(self):
         self._dialogue_context.clear()
         self._dialogue_speech.cancel()
@@ -1756,6 +1791,7 @@ class WebBackend(QObject):
         self._dialogue_focus = ""
         self._voice_draft = ""
         self._memory_turn = None
+        self.state["workspacePlan"] = False
         self.documents.reset()
 
     def _resume_conversation(self, entry):

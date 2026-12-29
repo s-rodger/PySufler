@@ -41,6 +41,39 @@ class LocalPage(QWebEnginePage):
         pass
 
 
+class LocalFileView(QWebEngineView):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setAcceptDrops(True)
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+        else:
+            super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event):
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+        else:
+            super().dragMoveEvent(event)
+
+    def dropEvent(self, event):
+        if not event.mimeData().hasUrls():
+            super().dropEvent(event)
+            return
+        urls = event.mimeData().urls()
+        host = self.parent().backend
+        try:
+            if not urls or not all(url.isLocalFile() for url in urls):
+                raise RuntimeError("Перетащите локальные файлы.")
+            host.documents.attach([url.toLocalFile() for url in urls])
+            host._emit()
+        except (RuntimeError, OSError) as exc:
+            host._error(str(exc))
+        event.acceptProposedAction()
+
+
 class WebWindow(QMainWindow):
     def __init__(self, *, backend_factory=WebBackend):
         super().__init__()
@@ -57,7 +90,7 @@ class WebWindow(QMainWindow):
         self.backend.ui.update({k: v for k, v in self.preferences.items()
                                 if k in ("theme", "collapsed", "mode", "topmost", "split", "questionFont", "answerFont", "compactQuestionCollapsed", "quickAnswers", "onboardingDone", "dialogueBarge")})
         self.backend.window_action.connect(self._window_action)
-        self.view = QWebEngineView(self)
+        self.view = LocalFileView(self)
         self.profile = QWebEngineProfile(self)  # off-the-record: no cookie/cache profile
         self.profile.setPersistentCookiesPolicy(QWebEngineProfile.NoPersistentCookies)
         self.interceptor = LocalRequests(self.profile)

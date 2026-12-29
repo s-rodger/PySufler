@@ -118,10 +118,14 @@ export function AgentContext({state}: {state:State}) {
   const data = state.integrations
   if (!data) return null
   const events = data.events.slice(-3)
+  const steps = data.events.filter(event => event.kind === 'plan' || event.kind === 'step')
   const safeURL = (url?:string) => {try {const parsed = new URL(url || ''); return ['http:','https:'].includes(parsed.protocol) && !parsed.username && !parsed.password ? parsed.href : undefined} catch {return undefined}}
-  return <div className="stage3-context" aria-label="Этапы Agent и источники"><div className="stage3-status" aria-live="polite"><b>Agent: {data.agentEnabled ? 'включён' : 'выключен'}</b>{events.map((event,i) => <span key={event.id || i} className={event.state === 'error' || event.state === 'blocked' ? 'failed' : ''}>{[event.stage,event.state,event.message].filter(Boolean).join(' · ')}</span>)}</div>
+  return <div className="stage3-context" aria-label="Этапы Agent и источники"><div className="stage3-status" aria-live="polite"><b>Agent: {data.agentEnabled ? 'включён' : 'выключен'}</b>{events.filter(event=>event.kind!=='plan'&&event.kind!=='step').map((event,i) => <span key={event.id || i} className={event.state === 'error' || event.state === 'blocked' ? 'failed' : ''}>{[event.stage,event.state,event.message].filter(Boolean).join(' · ')}</span>)}</div>
+    {!!steps.length&&<details open={state.generating&&state.ui.mode!=='compact'}><summary>План и этапы</summary>
+      <ol>{steps.map((event,i)=><li key={i}>{event.message}</li>)}</ol>
+    </details>}
     {!!data.sources.length && <details><summary>Источники инструментов · {data.sources.length}</summary><ul>{data.sources.map((source,i) => {const title = source.title || source.name || [source.connection,source.tool].filter(Boolean).join(' · ') || 'Источник'; return <li key={source.id || i}>{safeURL(source.url) ? <a href={safeURL(source.url)} target="_blank" rel="noreferrer">{title}</a> : <span>{title}</span>}</li>})}</ul></details>}
-    {events.filter(event => event.result !== undefined).map((event,i) => <details key={event.id || i}><summary>Результат · {event.tool || 'Инструмент'}</summary><pre>{typeof event.result === 'string' ? event.result : JSON.stringify(event.result,null,2)}</pre></details>)}
+    {data.events.filter(event => event.result !== undefined).slice(-8).map((event,i) => <details key={event.id || i}><summary>Результат · {event.tool || 'Инструмент'}</summary><pre>{typeof event.result === 'string' ? event.result : JSON.stringify(event.result,null,2)}</pre></details>)}
   </div>
 }
 

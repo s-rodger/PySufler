@@ -11,7 +11,7 @@ import httpx
 from meeting_helper import build_llm_request, parse_llm_response
 from .hub_contract import CHAT_PATH, hub_headers, list_hub_models, validate_hub
 from .model_catalog import CHAT_KINDS, NON_CHAT, catalog, kind_for, safe_models
-from .provider_errors import ProviderError, connection_error, http_error, timeout_error
+from .provider_errors import GenerationBudgetError, ProviderError, connection_error, http_error, timeout_error
 from .gateway import auth_headers, validate_gateway
 from .oral import SPOKEN_PROMPT
 from .pronunciation import answer_style
@@ -289,6 +289,8 @@ class ChatProvider:
                     if len(text) > len(emitted):
                         yield GenerationEvent("text", text[len(emitted):])
                         emitted = text
+                elif event.kind == "usage":
+                    yield event
                 elif event.kind == "completed":
                     completed = not event.tools
             data = json.loads(raw)
@@ -297,6 +299,9 @@ class ChatProvider:
             text = data.get("text")
             if not isinstance(text, str) or not text.strip() or len(text) > 8000 or not text.startswith(emitted):
                 raise ValueError("invalid spoken text")
+        except GenerationBudgetError:
+            if emitted:
+                raise
         except ProviderError as exc:
             if exc.status not in (400, 415, 422):
                 raise
@@ -318,7 +323,11 @@ class ChatProvider:
             yield GenerationEvent("speech")
         yield from self.generate(question, history, token=token, messages=messages, stream=stream)
 
-    def generate(self, question, history=(), *, token=None, stream=None, tools=(), messages=None, _speech_schema=False):
+    def generate_plan(self, question, *, token, messages, tools, stream=False):
+        return self.generate(question, token=token, messages=messages, tools=tools, stream=stream, _planning=True)
+
+    def generate(self, question, history=(), *, token=None, stream=None, tools=(), messages=None,
+                 _speech_schema=False, _planning=False):
         self._require_chat()
         if self.is_hub and self.settings.get("_meeting_automatic"):
             raise RuntimeError("Через Hub отправка вопроса требует вашего действия.")
@@ -346,8 +355,29 @@ class ChatProvider:
             payload["tools"] = list(tools)
         elif messages is None:
             self._final_options(payload)
-        elif stream and self.wire_settings()["llm_api_type"] == "openai":
+        elif self.wire_settings()["llm_api_type"] == "openai":
             payload["max_tokens"] = int(self.settings.get("max_tokens", 300))
+        # Older compatible endpoints may only implement max_tokens. Opt in per profile.
+        reasoning = self.settings.get("openai_reasoning")
+        if self.settings["llm_api_type"] == "openai" and not self.is_hub and reasoning in ("low", "none"):
+            payload["max_completion_tokens"] = payload.pop("max_tokens", int(self.settings.get("max_tokens", 300)))
+            payload["reasoning_effort"] = reasoning
+            if stream:
+                payload["stream_options"] = {"include_usage": True}
+        if not tools and not _planning and (images := self.settings.get("_workspace_images")):
+            messages_with_images = list(payload.get("messages", []))
+            for index in range(len(messages_with_images) - 1, -1, -1):
+                last = messages_with_images[index]
+                if last["role"] != "user":
+                    continue
+                text = last["content"] + "\nИзображения для анализа: " + ", ".join(name for name, _ in images)
+                if self.settings["llm_api_type"] == "ollama":
+                    messages_with_images[index] = {**last, "content": text, "images": [image for _, image in images]}
+                elif self.settings["llm_api_type"] == "openai" and not self.is_hub:
+                    messages_with_images[index] = {**last, "content": [{"type": "text", "text": text}, *[
+                        {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + image}} for _, image in images]]}
+                payload["messages"] = messages_with_images
+                break
         if _speech_schema:
             from .expressive import SCHEMA, SPEECH_PROMPT
             if self.settings["llm_api_type"] == "openai":
@@ -372,6 +402,8 @@ class ChatProvider:
         token_limit = False
         accumulated_tools = {}
         any_content = False
+        saw_reasoning = False
+        usage = {}
         for item in http_events(self.settings["llm_url"], self.headers(), payload, native,
                                 self.settings["llm_timeout"], token, self.settings.get("connect_timeout", 10)):
             token.check()
@@ -382,16 +414,27 @@ class ChatProvider:
                 continue
             if native:
                 message = item.get("message", {})
+                saw_reasoning |= bool(message.get("thinking") or item.get("thinking"))
+                if type(item.get("eval_count")) is int:
+                    usage["completion"] = item["eval_count"]
                 text = item.get("response", "") if self.settings["llm_api_type"] == "ollama_generate" else message.get("content", "")
                 calls = message.get("tool_calls", [])
                 finished = finished or bool(item.get("done")) or not stream
                 token_limit |= item.get("done_reason") == "length"
             else:
+                counts = item.get("usage")
+                if isinstance(counts, dict):
+                    details = counts.get("completion_tokens_details")
+                    for key, value in (("completion", counts.get("completion_tokens")),
+                                       ("reasoning", details.get("reasoning_tokens") if isinstance(details, dict) else None)):
+                        if type(value) is int and value >= 0:
+                            usage[key] = value
                 choices = item.get("choices", [])
                 if not choices:
                     continue
                 choice = choices[0]
                 message = choice.get("delta", {}) if stream else choice.get("message", {})
+                saw_reasoning |= bool(message.get("reasoning_content") or message.get("reasoning"))
                 text, calls = message.get("content") or "", message.get("tool_calls", [])
                 finished = finished or bool(choice.get("finish_reason")) or not stream
                 token_limit |= choice.get("finish_reason") == "length"
@@ -415,13 +458,22 @@ class ChatProvider:
         token.check()
         if not finished:
             raise RuntimeError("Поток LLM оборвался до завершения ответа")
+        if "completion" in usage and "reasoning" in usage and usage["reasoning"] <= usage["completion"]:
+            usage["visible"] = usage["completion"] - usage["reasoning"]
+        if usage or saw_reasoning or token_limit:
+            yield GenerationEvent("usage", usage={**usage, "reasoningSeen": saw_reasoning,
+                                                  "limitReached": token_limit,
+                                                  "limit": payload.get("max_completion_tokens", payload.get("max_tokens",
+                                                                      payload.get("options", {}).get("num_predict")))})
         try:
             calls = parse_tool_calls(list(accumulated_tools.values()))
         except (ValueError, KeyError, TypeError) as exc:
             raise RuntimeError("LLM вернула некорректный вызов инструмента") from exc
         if not any_content and not calls:
             if token_limit:
-                raise ProviderError("Лимит токенов исчерпан до появления текста. Увеличьте «Лимит токенов» в AI-профиле.")
+                reason = "Модель расходовала бюджет на рассуждения. " if saw_reasoning or usage.get("reasoning") else ""
+                raise GenerationBudgetError(reason + "Лимит исчерпан до появления текста. "
+                                            "Проверьте режим рассуждений и лимит в AI-профиле.")
             raise ProviderError("LLM вернула пустой ответ")
         yield GenerationEvent("completed", tools=calls)
 

@@ -7,7 +7,16 @@ import { SafeMarkdown } from './Markdown'
 export function HistoryPanel({state,send,onOpen}:{state:State;send:Send;onOpen:()=>void}) {
   const [query,setQuery]=useState(''),[remove,setRemove]=useState<string|null>(null)
   const profile=state.profiles.find(p=>p.id===state.activeProfile)
-  const entries=state.history.filter(e=>`${e.text} ${e.question||''} ${e.model||''}`.toLowerCase().includes(query.toLowerCase()))
+  const normalize=(text:string)=>text.toLocaleLowerCase('ru').replace(/ё/g,'е')
+  const terms=normalize(query.trim()).split(/\s+/).filter(Boolean)
+  const titles=new Map<string,string>()
+  for(const entry of [...state.history].reverse()){
+    if(entry.session&&!titles.has(entry.session))titles.set(entry.session,(entry.question||entry.text).slice(0,100))
+  }
+  const entries=state.history.filter(entry=>{
+    const text=normalize([entry.text,entry.question,entry.rawQuestion,entry.model,titles.get(entry.session||'')].filter(Boolean).join(' '))
+    return terms.every(term=>text.includes(term))
+  })
   return <div className="settings-content">
     <p className="history-profile">Активный профиль: <strong>{profile?.name}</strong></p>
     <div className="history-toolbar"><div className="search"><Search size={17}/><input aria-label="Поиск истории" placeholder="Поиск в этом профиле" value={query} onChange={e=>setQuery(e.target.value)}/></div><Button disabled={!state.history.length} onClick={()=>setRemove('all')}><Trash2 size={16}/>Очистить историю</Button></div>
@@ -19,6 +28,8 @@ export function HistoryPanel({state,send,onOpen}:{state:State;send:Send;onOpen:(
         <IconButton label="Удалить запись" onClick={()=>setRemove(entry.id)}><Trash2 size={16}/></IconButton>
       </header>
       <div className="entry-metadata">{entry.model&&<span title={entry.model}>{entry.model}</span>}{typeof entry.seconds==='number'&&<span>{entry.seconds.toLocaleString('ru-RU')} с</span>}</div>
+      {entry.session&&titles.get(entry.session)!==(entry.question||entry.text).slice(0,100)&&
+        <p className="hint workspace-title">Разговор · {titles.get(entry.session)}</p>}
       <details><summary>{(entry.question||entry.text).slice(0,140)}{(entry.question||entry.text).length>140?'…':''}</summary>
         {entry.question&&(entry.kind==='answer'||entry.rawQuestion)&&<div className="history-question">
           <h3>{entry.rawQuestion?'Исправленный вопрос':'Вопрос'}</h3><p className="prose">{entry.question}</p></div>}

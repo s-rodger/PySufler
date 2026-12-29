@@ -76,24 +76,24 @@ class DialogueContext:
             return candidates.pop(), name
         return None
 
-    def add(self, speaker, text, *, channel="text", private=False):
+    def add(self, speaker, text, *, channel="text", private=False, access=None):
         text = " ".join(text.split())
         if text:
             self._repairs.append(self._name_repair(text) if speaker == "user" and not private else None)
             self.turns.append((speaker, text[:440]))
-            self._tags.append((channel, private))
+            self._tags.append((channel, private, access))
 
     def public(self):
         return [{"speaker": speaker, "text": text, "channel": channel}
-                for (speaker,text),(channel,_) in zip(self.turns,self._tags)][-20:]
+                for (speaker,text),(channel,_,_) in zip(self.turns,self._tags)][-20:]
 
     def source_turns(self):
-        return [text for (speaker,text),(_,private) in zip(self.turns,self._tags)
+        return [text for (speaker,text),(_,private,_) in zip(self.turns,self._tags)
                 if speaker == "user" and not private]
 
-    def prompt(self):
-        visible = [(turn, repair) for turn,repair,(_,private) in zip(self.turns,self._repairs,self._tags)
-                   if not private]
+    def prompt(self, *, access=None):
+        visible = [(turn, repair) for turn,repair,(_,private,grant) in zip(self.turns,self._repairs,self._tags)
+                   if not private or access is not None and grant == access]
         recent = [item[0] for item in visible]
         repairs = [item[1] for item in visible]
         evidence = {}

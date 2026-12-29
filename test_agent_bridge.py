@@ -109,7 +109,9 @@ class AgentBridgeTests(unittest.TestCase):
         self.assertTrue(self.wait(lambda: self.backend.agent.pending is not None))
         self.assertFalse(self.send("agent:confirm", requestId="obsolete", approved=True))
         request = self.backend.agent.pending["requestId"]
-        self.assertTrue(self.send("agent:confirm", requestId=request, approved=False))
+        digest = self.backend.agent.pending["digest"]
+        self.assertFalse(self.send("agent:confirm", requestId=request, digest="wrong", approved=False))
+        self.assertTrue(self.send("agent:confirm", requestId=request, digest=digest, approved=False))
         worker.join(1)
         self.assertEqual(result, [False])
 

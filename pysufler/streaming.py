@@ -66,6 +66,7 @@ class GenerationEvent:
     tools: tuple = ()
     from_provider: bool = True
     speech: dict | None = None
+    usage: dict | None = None
 
 
 def parse_tool_calls(items):

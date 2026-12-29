@@ -22,4 +22,13 @@
 .workspace-list{display:grid;gap:.45rem;max-height:52vh;overflow:auto;min-width:0}
 .workspace-list article{padding:.5rem;border-bottom:1px solid var(--border);overflow-wrap:anywhere;min-width:0}
 .workspace-list p{margin:.25rem 0;white-space:pre-wrap}
+.workspace-search{display:flex;flex-wrap:wrap;gap:.45rem}
+.workspace-search input{flex:1 1 11rem;min-width:0}
+.workspace-matches{max-height:24vh}
+.workspace-matches button,.workspace-title{overflow-wrap:anywhere;white-space:normal;text-align:left}
+.workspace-check{display:flex;gap:.5rem;align-items:center;margin:.45rem 0}
+.workspace-check input{flex:none;width:auto;margin:0;padding:0;accent-color:var(--accent)}
+.workspace-image{display:block;max-width:100%;max-height:48vh;object-fit:contain}
+.workspace-actions .btn[aria-pressed=true]{border-color:var(--accent)}
+.stage3-context details{min-width:0;overflow-wrap:anywhere}
 .workspace-preview pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:48vh;overflow:auto}

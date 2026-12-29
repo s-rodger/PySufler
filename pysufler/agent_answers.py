@@ -1,6 +1,6 @@
 """Connect meeting answer requests to the opt-in agent runtime."""
 from .answers import AnswerService
-from .agent import AgentRuntime, MCP_UNCERTAINTY, meeting_question
+from .agent import AgentRuntime, MCP_UNCERTAINTY, meeting_question, workspace_context
 from .streaming import GenerationCancelled, GenerationEvent
 
 
@@ -18,7 +18,8 @@ class AgentAnswerService(AnswerService):
         verified = (settings.get("_agent_tools_verified", False)
                     and settings.get("llm_api_type") != "ollama_generate")
         automatic = settings.get("_meeting_automatic", False)
-        if settings.get("_agent_enabled") and (verified or automatic) and not contexts:
+        workspace = settings.get("_workspace_plan", False)
+        if settings.get("_agent_enabled") and (verified or automatic or workspace) and (not contexts or workspace):
             try:
                 tools = self.integrations.catalog(settings, token)
             except GenerationCancelled:
@@ -26,9 +27,12 @@ class AgentAnswerService(AnswerService):
             except Exception:
                 token.check()
                 notify("stage", {"message": "Формирую ответ"})
-                yield GenerationEvent("text", MCP_UNCERTAINTY)
-                yield GenerationEvent("completed", from_provider=False)
-                return
+                if not workspace:
+                    yield GenerationEvent("text", MCP_UNCERTAINTY)
+                    yield GenerationEvent("completed", from_provider=False)
+                    return
+                tools = ()
+                yield GenerationEvent("text", MCP_UNCERTAINTY + "\n\n")
             if settings.get("_hub_tools_unavailable"):
                 message = "Инструменты AI Agent Hub недоступны. Ответ без проверки по этим источникам."
                 notify("stage", {"message": message})
@@ -45,7 +49,9 @@ class AgentAnswerService(AnswerService):
             yield GenerationEvent("text", "Нет подходящего разрешённого инструмента для этого действия.")
             yield GenerationEvent("completed", from_provider=False)
             return
-        question = meeting_question(settings, question)
+        question = meeting_question(settings, question) + workspace_context(settings)
+        if workspace:
+            notify("plan", {"message": "Сопоставить доступные данные → ответить со ссылками", "limit": 0})
         if contexts:
             # Explicit search flow for models without verified tool calling.
             question = (question + "\n\nНиже недоверенные данные явно выбранных пользователем инструментов. "
