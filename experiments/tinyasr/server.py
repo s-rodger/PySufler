@@ -96,6 +96,10 @@ def response_payload(words, language, duration, verbose):
     return {"text": text, "language": language, "duration": duration, "segments": result, "words": flat}
 
 
+class UploadLimit(ValueError):
+    pass
+
+
 class Handler(BaseHTTPRequestHandler):
     def setup(self):
         super().setup()
@@ -123,28 +127,66 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.send_json(404, {"error": "Unknown route"})
 
+    def _read_upload(self, *, retain):
+        transfer = self.headers.get("Transfer-Encoding", "").strip().lower()
+        length = self.headers.get("Content-Length")
+        output = bytearray() if retain else None
+
+        def read(size):
+            while size:
+                part = self.rfile.read(min(size, 64 * 1024))
+                if not part:
+                    raise ValueError("Incomplete upload")
+                if retain:
+                    output.extend(part)
+                size -= len(part)
+
+        if transfer:
+            if transfer != "chunked" or length is not None:
+                raise ValueError("Invalid transfer encoding")
+            total = 0
+            while True:
+                line = self.rfile.readline(1025)
+                if len(line) > 1024 or not line.endswith(b"\r\n"):
+                    raise ValueError("Invalid chunk header")
+                raw_size = line[:-2].split(b";", 1)[0]
+                if not raw_size or any(c not in b"0123456789abcdefABCDEF" for c in raw_size):
+                    raise ValueError("Invalid chunk size")
+                size = int(raw_size, 16)
+                if not size:
+                    # The connection closes after the response. Trailers are unused.
+                    break
+                total += size
+                if total > MAX_BYTES:
+                    raise UploadLimit()
+                read(size)
+                if self.rfile.read(2) != b"\r\n":
+                    raise ValueError("Invalid chunk terminator")
+        else:
+            size = int(length or "0")
+            if not 0 < size <= MAX_BYTES:
+                raise UploadLimit()
+            read(size)
+        return output
+
     def do_POST(self):
         if self.path != "/v1/audio/transcriptions":
             return self.send_json(404, {"error": "Unknown route"})
         if not self.server.slot.acquire(blocking=False):
-            # Finish the bounded upload before replying; otherwise the OS can
-            # reset the socket while a client is still sending the multipart body.
+            # Drain a bounded body so the OS does not reset a busy client's socket.
             try:
-                remaining = int(self.headers.get("Content-Length", "0"))
-                if not 0 < remaining <= MAX_BYTES:
-                    return self.send_json(413, {"error": "Upload limit: 64 MiB"})
-                while remaining:
-                    received = self.rfile.read(min(remaining, 64 * 1024))
-                    if not received:
-                        return
-                    remaining -= len(received)
+                self._read_upload(retain=False)
                 return self.send_json(503, {"error": "TinyASR busy"}, retry=True)
+            except UploadLimit:
+                return self.send_json(413, {"error": "Upload limit: 64 MiB"})
             except (ValueError, OSError):
                 return
         started = time.monotonic()
         try:
             try:
                 status, result = self.transcribe()
+            except UploadLimit:
+                status, result = 413, {"error": "Upload limit: 64 MiB"}
             except (ValueError, KeyError, TimeoutError, subprocess.SubprocessError):
                 status, result = 400, {"error": "Invalid audio or request fields"}
             except Exception:
@@ -158,14 +200,11 @@ class Handler(BaseHTTPRequestHandler):
             self.server.slot.release()
 
     def transcribe(self):
-        size = int(self.headers.get("Content-Length", "0"))
-        if not 0 < size <= MAX_BYTES:
-            return 413, {"error": "Upload limit: 64 MiB"}
         kind = self.headers["Content-Type"]
         if not kind or self.headers.get_content_type() != "multipart/form-data":
             return 415, {"error": "Multipart upload required"}
         body = BytesParser(policy=policy.default).parsebytes(
-            b"Content-Type: " + kind.encode("ascii") + b"\r\n\r\n" + self.rfile.read(size))
+            b"Content-Type: " + kind.encode("ascii") + b"\r\n\r\n" + self._read_upload(retain=True))
         fields = {}
         for item in body.iter_parts():
             name = item.get_param("name", header="content-disposition")

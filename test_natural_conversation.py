@@ -1,4 +1,5 @@
 import importlib.util
+from io import BytesIO
 from pathlib import Path
 import tempfile
 import unittest
@@ -49,6 +50,19 @@ class ConversationTests(unittest.TestCase):
             pid = store.create("Personal", {"stt_live_tiny_url": url})
             store.persist()
             self.assertEqual(SttProfileStore(path).load({}).connection_settings({}, pid)["stt_live_tiny_url"], url)
+
+    def test_chunked_upload_accepts_open_webui_and_rejects_ambiguous_size(self):
+        handler = object.__new__(server.Handler)
+        handler.headers = {"Transfer-Encoding": "chunked"}
+        handler.rfile = BytesIO(b"3\r\none\r\n4;tag=value\r\ntwo!\r\n0\r\n\r\n")
+        self.assertEqual(handler._read_upload(retain=True), b"onetwo!")
+        handler.headers["Content-Length"] = "9"
+        with self.assertRaises(ValueError):
+            handler._read_upload(retain=True)
+        handler.headers.pop("Content-Length")
+        handler.rfile = BytesIO(b"4000001\r\n")
+        with self.assertRaises(server.UploadLimit):
+            handler._read_upload(retain=False)
 
     def test_verbose_response_preserves_model_times_and_punctuation(self):
         data = [
