@@ -49,6 +49,16 @@ class WebBridgeTest(unittest.TestCase):
         self.assertFalse(self.send("run:anything", command="no"))
         self.assertNotIn("never", self.bridge.bootstrap())
 
+    def test_dictionary_preview_only_emits_the_transient_editor_patch(self):
+        events = []
+        self.bridge.changed.connect(lambda value: events.append(json.loads(value)))
+        self.assertTrue(self.send("stt:dictionaryPreview", request="preview-1",
+                                  text="Релиз прод готов.", rules="прод = PROD | релиз"))
+        self.assertEqual(events, [{"patch": {"sttDictionary": {
+            "request": "preview-1", "corrected": "Релиз PROD готов."
+        }}}])
+        self.assertNotIn("sttDictionary", self.bridge.snapshot())
+
     def test_mic_sys_flags_independent_and_no_sources_rejected(self):
         for mic, sys in ((True, False), (False, True), (True, True), (False, False)):
             self.assertTrue(self.send("settings:save", mic_enabled=mic, system_audio_enabled=sys))

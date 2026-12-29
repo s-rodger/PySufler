@@ -1159,7 +1159,9 @@ class WebBackend(QObject):
                     self.state["connection"]["state"] = "unknown"
             if action in ("library:play", "library:stopPreview", "library:cancel"):
                 self.library.emit_activity()
-            else:
+            elif not action.startswith("stt:dictionary"):
+                # Dictionary actions emit a transient result for the open editor.
+                # A following snapshot would replace it in the same React update.
                 self._emit()
             return '{"ok":true}'
         except Exception as exc:
