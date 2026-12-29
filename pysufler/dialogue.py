@@ -1,5 +1,6 @@
 """Conservative local routing for an explicitly enabled Russian dialogue."""
 import re
+from difflib import SequenceMatcher
 
 COMMANDS = {
     "стоп помощник": "stop",
@@ -23,19 +24,46 @@ def intent(text):
         return "question"
     return None
 
+_NAME_CORRECTION = re.compile(
+    r"^(?:поправка(?: распознавания)?|исправление(?: имени)?|уточнение имени)[: ,—-]+"
+    r"(?:(?:её|ее|его) )?имя (?P<name>[а-яё-]+ [а-яё-]+)(?=[,.!?]|$)", re.I
+)
+
+
 class DialogueContext:
     """Bounded verbatim conversation; only user turns are treated as factual evidence."""
 
     def __init__(self):
         from collections import deque
         self.turns = deque(maxlen=20)
+        self._repairs = deque(maxlen=20)
 
     def clear(self):
         self.turns.clear()
+        self._repairs.clear()
+
+    def _name_repair(self, text):
+        match = _NAME_CORRECTION.search(text)
+        if not match:
+            return None
+        name = match["name"]
+        first, surname = name.split()
+        candidates = set()
+        for speaker, previous in list(self.turns)[-8:]:
+            if speaker != "user":
+                continue
+            for found in re.finditer(r"(?<!\w)" + re.escape(first) + r" ([а-яё-]+)(?!\w)", previous, re.I):
+                older = found[1].casefold()
+                if older != surname.casefold() and SequenceMatcher(None, older, surname.casefold()).ratio() >= .80:
+                    candidates.add(found[0].casefold())
+        if len(candidates) == 1:
+            return candidates.pop(), name
+        return None
 
     def add(self, speaker, text):
         text = " ".join(text.split())
         if text:
+            self._repairs.append(self._name_repair(text) if speaker == "user" else None)
             self.turns.append((speaker, text[:440]))
 
     def prompt(self):
@@ -45,6 +73,10 @@ class DialogueContext:
         budget = 3100
         for index in range(len(recent) - 1, -1, -1):
             speaker, text = recent[index]
+            for repair in list(self._repairs)[index + 1:]:
+                if repair:
+                    old, new = repair
+                    text = re.sub(r"(?<!\w)" + re.escape(old) + r"(?!\w)", lambda _: new, text, flags=re.I)
             if speaker == "assistant" and index < len(recent) - 4:
                 continue
             cost = len(text) + 35

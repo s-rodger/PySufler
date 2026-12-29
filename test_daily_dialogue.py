@@ -1,8 +1,9 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
-from pysufler.dialogue import ReplySpeech, Utterance, intent
+from pysufler.dialogue import DialogueContext, ReplySpeech, Utterance, intent
 from pysufler.history import HistoryStore
 from pysufler.stt_corrections import compile_rules, correct
 
@@ -27,6 +28,20 @@ class DailyDialogueTests(unittest.TestCase):
         reply.feed((1, 1), "Срок 11.02.2027, т. е. четверг. Открываю")
         self.assertEqual(reply.take(), "Срок 11.02.2027, т. е. четверг.")
         self.assertEqual(reply.take(), "")
+
+    def test_explicit_name_correction_reaches_prompt_without_rewriting_history(self):
+        context = DialogueContext()
+        context.add("user", "Проект ведёт Марина Лескова.")
+        context.add("assistant", "Ответственная Марина Лескова.")
+        context.add("user", "Поправка распознавания: её имя Марина Лискова, фамилия через и.")
+        self.assertIn("Марина Лескова", context.turns[0][1])
+        sent = json.loads(context.prompt())
+        self.assertIn("Марина Лискова", sent[0]["text"])
+        self.assertNotIn("Марина Лескова", context.prompt())
+        context.clear()
+        context.add("user", "Марина Лескова и Марина Ласкова согласовали встречу.")
+        context.add("user", "Поправка: её имя Марина Лискова.")
+        self.assertIn("Лескова и Марина Ласкова", context.prompt())
 
     def test_incomplete_utterance_continues_or_expires(self):
         turn = Utterance()
