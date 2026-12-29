@@ -138,6 +138,7 @@ class SessionController:
         last = None
         context = None
         context_end = None
+        primed = False
         while not stop_event.wait(.055) and self.is_current(generation):
             ticket = self.playback_ticket()
             cursor, samples, span = self.audio.mic_slice(cursor, capture=ticket is not None)
@@ -145,12 +146,15 @@ class SessionController:
                 detector = SpeechOnset()
                 last = ticket
                 context = context_end = None
+                primed = False
             if ticket is None or ticket is handled or samples is None:
                 continue
             if context is not None and abs(span[0] - context_end) <= 1 / SAMPLE_RATE:
                 context = np.concatenate((context, samples))[-SAMPLE_RATE // 2:]
             else:
                 context = samples
+                detector = SpeechOnset()
+                primed = False
             context_end = span[1]
             # Use enough signal to resolve the room delay before testing the
             # newest microphone samples. The STT buffer remains untouched.
@@ -158,7 +162,11 @@ class SessionController:
                 continue
             interval = (context_end - len(context) / SAMPLE_RATE, context_end)
             residual = self._remove_playback_audio(context, {"mic": interval}, "mic")
-            fresh = interruption_samples(samples, None if residual is None else residual[-len(samples):])
+            # The first window also contains speech from the correlation
+            # warm-up. Test those frames once alongside subsequent fresh PCM.
+            size = len(samples) if primed else len(context)
+            primed = True
+            fresh = interruption_samples(context[-size:], None if residual is None else residual[-size:])
             if detector.feed(fresh):
                 handled = ticket
                 self.on_barge(generation, ticket)
@@ -584,7 +592,7 @@ class SessionController:
                 status += "; достигнут лимит записи, продолжение не записано"
             self.on_status(generation, status)
 
-    def request_answer(self, question):
+    def request_answer(self, question, *, prepare=None):
         question = question.strip()
         if not question:
             self.on_status(self.generation, "Ничего не распознано")
@@ -606,7 +614,7 @@ class SessionController:
             self.on_status(generation, "Запрашиваю ответ...")
         else:
             self.on_generation(generation, serial, "started", "")
-        self._spawn(self._answer_worker, generation, settings, question, history, serial, token)
+        self._spawn(self._answer_worker, generation, settings, question, history, serial, token, prepare)
         return True
 
     @property
@@ -627,11 +635,25 @@ class SessionController:
             if notify and self.on_generation is not None:
                 self.on_generation(self.generation, self.answer_serial, "cancelled", "")
 
-    def _answer_worker(self, generation, settings, question, history, serial, token):
+    def _answer_worker(self, generation, settings, question, history, serial, token, prepare=None):
         started = time.monotonic()
         from_provider = True
         try:
-            if self.on_generation is None:
+            evidence = {}
+            if prepare is not None and self.on_generation is not None:
+                def report(kind, payload):
+                    token.check()
+                    if self.answer_is_current(generation, serial):
+                        self.on_generation(generation, serial, kind, payload)
+
+                evidence = prepare(question, token, report)
+                token.check()
+                settings["_dialogue_evidence"] = evidence.get("prompt", "")
+                report("progress", "Формирую ответ" if "local" not in evidence else "")
+            if "local" in evidence:
+                answer = evidence["local"]
+                from_provider = False
+            elif self.on_generation is None:
                 answer = self.answers.answer(settings, question, history)
             else:
                 answer = ""

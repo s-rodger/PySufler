@@ -1,5 +1,6 @@
 """Qt boundary for opt-in recording, the profile library and explicit analysis."""
 from copy import deepcopy
+from functools import partial
 import os
 from pathlib import Path
 import re
@@ -20,7 +21,7 @@ from . import meeting_speakers as speakers
 from . import speaker_voices as voices
 from . import meeting_workflow as workflow
 from . import meeting_resources as resources
-from . import copilot
+from . import copilot, dialogue_sources
 from .copilot_access import LiveSources, ReadRoute, hub_tools
 from .meeting_queue import MeetingQueue, WORKFLOWS
 from . import meeting_memory as memory
@@ -884,6 +885,19 @@ class MeetingBridge(QObject):
         profile, scope = self.backend.agent.identity()
         snapshot = self.backend.agent.service.store.snapshot(profile, scope)
         return self.live_sources.tools(snapshot, self.backend.settings, selected=selected)
+
+    def dialogue_lookup(self, context, *, enabled, length, focus):
+        settings = dict(self.backend.settings)
+        enabled = (enabled and copilot.direct_allowed(settings, settings.get("connection_scope"))
+                   and self.lib is not None and self.lib.key == partition(settings))
+        access = self.live_sources
+        route = ReadRoute(self.backend.agent.service, settings, access, confirmed=False)
+        return partial(dialogue_sources.collect, context=context,
+                       turns=self.backend.meeting.recent_evidence() if enabled else [],
+                       store=memory.MeetingMemory(self.lib) if enabled else None,
+                       vocabulary=self._dictionary() if enabled else [],
+                       access=access, tools=self.copilot_tools() if enabled else [], route=route,
+                       focus=focus, length=length, enabled=enabled)
 
     def assistant_copilot(self, mode, question, *, details=False, confirmed=False, exact_resource=False):
         settings = dict(self.backend.settings)

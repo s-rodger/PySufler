@@ -13,7 +13,7 @@ import { Meetings, RecordingBar } from './Meetings'
 import { MeetingMemory } from './MeetingMemory'
 import { FirstRun } from './FirstRun'
 import { MeetingControls } from './MeetingControls'
-import { SpeechControls, Voice } from './Voice'
+import { SpeechControls, Voice, voiceModes } from './Voice'
 import './stage3.css'
 import { useNative } from './useNative'
 import { SafeMarkdown } from './Markdown'
@@ -60,6 +60,7 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
   setQuestion:(v:string)=>void;request:(details?:boolean)=>void;openMemory:()=>void}) {
   const panel = useRef<HTMLDivElement>(null), answer = useRef<HTMLDivElement>(null), questionArea = useRef<HTMLTextAreaElement>(null)
   const [dialogConfirm,setDialogConfirm]=useState(false)
+  const [dialogSources,setDialogSources]=useState(false)
   const [split,setSplit] = useState(state.ui.split)
   const compact=state.ui.mode==='compact', folded=compact&&!!state.ui.compactQuestionCollapsed
   const source=state.answerSource||'llm'
@@ -127,7 +128,7 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
       {copilot&&<IconButton label="Подготовить помощника" disabled={state.generating}
         onClick={()=>{setWarm(false);setPrepare(true)}}><RefreshCw size={16}/></IconButton>}
     </div>
-    {copilot&&<details className="copilot-availability">
+    {(copilot||state.dialogue)&&<details className="copilot-availability">
       <summary>Доступные источники</summary>
       {source!=='sources'&&<small>Текущее совещание · {localTurns?localTurns+' реплик':'нет завершённых реплик'}</small>}
       {source==='copilot'&&<small>Локальная память · подтверждённые записи текущего профиля</small>}
@@ -159,7 +160,19 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
       <Button disabled={!state.dialogue&&state.audio.recording} aria-pressed={!!state.dialogue}
         onClick={()=>state.dialogue?void send('record:dialogue'):setDialogConfirm(true)}>
         <Headphones size={15}/>{state.dialogue?'Завершить диалог':'Живой диалог'}</Button>
-      {state.dialogue&&<span role="status">{state.dialoguePhase||'Слушаю'}</span>}
+      {state.dialogue&&<>
+        <span role="status">{state.dialoguePhase||'Слушаю'}</span>
+        <IconButton label="Повторить последний ответ" disabled={!state.answer||state.generating}
+          onClick={()=>void send('dialogue:repeat')}><Volume2 size={15}/></IconButton>
+        <IconButton label="Объяснить подробнее" disabled={!state.answer||state.generating||['playing','synthesizing'].includes(state.speech?.state||'')}
+          onClick={()=>void send('dialogue:detail')}><MessageSquare size={15}/></IconButton>
+        <IconButton label="Остановить ответ" disabled={!state.generating&&!['playing','synthesizing'].includes(state.speech?.state||'')}
+          onClick={()=>void send('speech:stop')}><Square size={15}/></IconButton>
+        {state.speech?.modes&&<Combo label="Голосовой режим диалога" value={state.speech.modes.active}
+          options={voiceModes.filter(x=>x.id!=='owner'||!!state.speech?.modes?.voices.owner)}
+          disabled={state.generating||['playing','synthesizing'].includes(state.speech.state)}
+          onChange={active=>void send('speech:voiceModes',{...state.speech?.modes,active})}/>}
+      </>}
       {!state.dialogue&&state.generating&&state.lookupStatus&&<span role="status">{state.lookupStatus}</span>}
       {state.sttRetry&&!state.audio.recording&&<>
         <Button onClick={()=>void send('stt:retry')}>Повторить распознавание</Button>
@@ -167,11 +180,14 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
       </>}
     </div>
     {dialogConfirm&&<Confirm title="Начать живой диалог?" onCancel={()=>setDialogConfirm(false)}
-      onConfirm={()=>{setDialogConfirm(false);void send('record:dialogue',{confirmed:true})}}>
+      onConfirm={()=>{setDialogConfirm(false);void send('record:dialogue',{confirmed:true,sources:dialogSources});setDialogSources(false)}}>
       <p>MIC будет записываться. Активный AI-профиль получает вопросы и ограниченный контекст этой сессии. Ответы озвучиваются выбранным голосом.</p>
       <div className="setting-row"><span>Перебивать ответ голосом</span>
         <Toggle label="Перебивать ответ голосом" checked={!!state.ui.dialogueBarge}
           onChange={dialogueBarge=>void send('ui:update',{dialogueBarge})}/></div>
+      <div className="setting-row"><span>Память встреч и разрешённые MCP для этого диалога</span>
+        <Toggle label="Разрешить память и MCP" checked={dialogSources} onChange={setDialogSources}/></div>
+      {dialogSources&&<p>По соответствующему вопросу найденные сведения передаются активной прямой модели. MCP вызывает только операции с выданным разрешением на конкретный объект.</p>}
     </Confirm>}
     {state.meeting&&<MeetingControls key={state.activeProfile} quick={!!state.ui.quickAnswers} meeting={state.meeting} recording={state.audio.recording}
       generating={state.generating} send={send} onSelect={async id=>{

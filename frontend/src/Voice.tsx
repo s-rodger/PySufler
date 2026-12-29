@@ -24,7 +24,7 @@ const phrases = [
   'Подскажите, пожалуйста, кто отвечает за следующий этап? Нам нужно учесть замечания и выбрать удобное время.',
   'За окном тихо шумит дождь. В комнате тепло, и можно спокойно прочитать несколько предложений.',
 ]
-const voiceModes: {id:VoiceMode;label:string}[] = [
+export const voiceModes: {id:VoiceMode;label:string}[] = [
   {id:'brief',label:'Оперативный'},{id:'natural',label:'Живое общение'},
   {id:'owner',label:'Мой голос'},{id:'custom',label:'Пользовательский'},
 ]

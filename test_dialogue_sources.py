@@ -1,0 +1,76 @@
+import threading
+import unittest
+from unittest.mock import Mock
+
+from pysufler import dialogue_sources as sources
+from pysufler.streaming import CancellationToken, GenerationCancelled
+
+
+class DialogueSourcesTests(unittest.TestCase):
+    def setUp(self):
+        self.store = Mock()
+        self.access = Mock()
+        self.route = Mock()
+        self.report = Mock()
+        self.token = CancellationToken()
+        self.tool = {"operation": "jira_issue", "connection": "Тест Jira", "inputSchema": {
+            "type": "object", "properties": {"key": {"type": "string"}}, "required": ["key"]}}
+        self.access.allows.return_value = True
+        self.route.call.return_value = {"structuredContent": {"key": "QA-42", "status": "Открыта"}}
+        self.store.candidates.return_value = [
+            {"text":"В плане на четверг", "day":"2026-03-05", "confirmed":True, "superseded_by":"new"},
+            {"text":"Перенесено на пятницу", "day":"2026-03-06", "confirmed":True},
+            {"text":"Не принято", "day":"2026-03-07", "confirmed":False},
+        ]
+
+    def collect(self, question, *, enabled=True, context=()):
+        return sources.collect(question, self.token, self.report, context=list(context), turns=[],
+                               store=self.store, vocabulary=[], access=self.access, tools=[self.tool],
+                               route=self.route, focus="", length="normal", enabled=enabled)
+
+    def test_ordinary_talk_and_ungranted_source(self):
+        self.assertNotIn("prompt", self.collect("Что такое Jira?"))
+        self.assertIn("включите доступ", self.collect("Проверь статус QA-42", enabled=False)["local"])
+        self.access.allows.return_value = False
+        answer = self.collect("Проверь статус QA-42")
+        self.assertIn("Не удалось подтвердить", answer["local"])
+        self.route.call.assert_not_called()
+        self.store.refresh.assert_not_called()
+
+    def test_history_and_live_result_share_one_context(self):
+        result = self.collect("Сверь прошлые протоколы и текущий статус Jira QA-42")
+        self.assertIn('"superseded": true', result["prompt"])
+        self.assertIn("2026-03-06", result["prompt"])
+        self.assertNotIn("Не принято", result["prompt"])
+        self.assertIn("Открыта", result["prompt"])
+        self.assertEqual(self.route.call.call_args.args[1], {"key": "QA-42"})
+        self.assertTrue(self.store.candidates.call_args.kwargs["confirmed"])
+
+    def test_ambiguity_does_not_send_query(self):
+        context = [{"text": "QA-42 и QA-43 проверяются."}]
+        self.assertIn("Уточните", self.collect("Какой статус?", context=context)["local"])
+        self.route.call.assert_not_called()
+
+    def test_cancel_reaches_tool_and_excludes_late_evidence(self):
+        cancelled = threading.Event()
+        def wait_for_cancel(tool, arguments, child, **kwargs):
+            self.token.cancel()
+            if child.event.wait(1):
+                cancelled.set()
+            return {"structuredContent": {"status": "Запоздалый результат"}}
+        self.route.call.side_effect = wait_for_cancel
+        with self.assertRaises(GenerationCancelled):
+            self.collect("Проверь статус QA-42")
+        self.assertTrue(cancelled.wait(1))
+        self.assertNotIn("sources", [call.args[0] for call in self.report.call_args_list])
+
+    def test_unavailable_source_cannot_be_replaced_with_assumption(self):
+        self.route.call.side_effect = RuntimeError("offline")
+        result = self.collect("Проверь статус QA-42")
+        self.assertIsNotNone(result.get("local"))
+        self.assertNotIn("prompt", result)
+
+    def test_modes_adapt_to_explicit_request(self):
+        self.assertEqual(sources.answer_length("Объясни подробно", "brief"), "detailed")
+        self.assertEqual(sources.answer_length("Коротко напомни", "natural"), "brief")
+        self.assertEqual(sources.answer_length("Как это устроено?", "natural"), "normal")

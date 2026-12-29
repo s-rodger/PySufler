@@ -11,7 +11,7 @@ def main():
         from pathlib import Path
 
         base = Path(os.environ.get("APPDATA") or Path.home())
-        name = "PySufler-2.5-Preview-2"
+        name = "PySufler-2.5-Preview-3"
         if base.name != name:
             os.environ["APPDATA"] = str(base / name)
     if "--classic" in sys.argv:

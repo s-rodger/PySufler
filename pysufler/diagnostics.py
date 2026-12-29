@@ -41,7 +41,7 @@ class SessionDiagnostics:
         self.errors.append({"code": code, "at": at})
 
     def timing(self, kind, value):
-        if isinstance(kind, str) and kind in ("stt", "generation", "firstText", "copilot", "synthesis"):
+        if kind in ("stt", "generation", "firstText", "copilot", "synthesis", "dialogue_memory", "dialogue_mcp"):
             if (seconds := _number(value, 86400)) is not None:
                 self.timings[kind] = seconds
 

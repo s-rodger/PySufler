@@ -225,7 +225,8 @@ def resolve(question, turns, focus=""):
     named = references(question)
     if named:
         return question, next(iter(named)) if len(named) == 1 else "", False
-    if not re.search(r"эт\w+ задач|ответственн|MR\b|(?:где|какая).*инструкц|уже принят|статус", question, re.I):
+    if not re.search(r"эт\w+ задач|ответственн|MR\b|(?:где|какая).*инструкц|уже принят|статус|"
+                     r"^(?:а\s+)?(?:как там|что там|проверь|обнови)\b", question, re.I):
         return question, "", False
     candidates = set().union(*(references(turn["text"]) for turn in turns[-5:]))
     if re.search(r"\bMR\b|merge request", question, re.I):
