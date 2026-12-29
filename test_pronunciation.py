@@ -29,6 +29,12 @@ class PronunciationTest(unittest.TestCase):
         self.assertNotIn("[[", prepare(source, opts, "windows"))
         self.assertNotIn("[[", prepare("Скажи [[ вмешательство ]]", opts, "piper"))
 
+    def test_homographs_in_the_same_sentence_use_their_own_clause(self):
+        opts = {"enabled": True, "accents": True, "ipa": True}
+        result = prepare("Древний замок виден с холма, а замок на двери нужно заменить.", opts, "piper")
+        self.assertIn("Древний [[ zˈamək ]]", result)
+        self.assertIn("а [[ zamˈok ]] на двери", result)
+
     def test_rules_are_literal_contextual_and_can_be_disabled(self):
         rules = [dict(term="API", reading="интерфейс"), dict(term="API", context="тест", reading="эй пи ай"),
                  dict(term="JSON", reading="объект", enabled=False)]

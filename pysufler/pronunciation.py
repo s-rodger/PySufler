@@ -25,7 +25,7 @@ YO = {"елка": "ёлка", "елки": "ёлки", "елку": "ёлку", "�
       "приемка": "приёмка", "платеж": "платёж", "подтвержден": "подтверждён"}
 # These pronunciations are known for Russian Piper's eSpeak phoneme inventory.
 PHONES = {"за́мок": "zˈamək", "замо́к": "zamˈok", "му́ка": "mˈukə", "мука́": "mukˈa"}
-CONTEXT = {"замок": (("крепост", "старинн", "дворец", "экскурс"), ("двер", "ключ", "слесар")),
+CONTEXT = {"замок": (("крепост", "старинн", "древн", "дворец", "экскурс"), ("двер", "ключ", "слесар")),
            "мука": (("нестерпим", "страдан", "задержка", "настоящая"), ("пшенич", "теста", "мукомол")),
            "орган": (("сердце", "тела", "внутренний", "власти"), ("играл", "концерт", "клавиш"))}
 SMALL = ("ноль один два три четыре пять шесть семь восемь девять десять одиннадцать "
@@ -200,12 +200,15 @@ def _prepare_sentence(sentence, settings, engine, accentuator):
             sentence = re.sub(r"\+([аеёиоуыэюя])", r"\1" + ACCENT, accentuator(sentence), flags=re.I)
         else:
             context = sentence.casefold()
+            cuts = [0, *(match.end() for match in re.finditer(r"[,;:]", sentence)), len(sentence)]
             def lexical(match):
                 word = match[0]
                 lower = word.casefold()
                 rendered = YO.get(lower, lower)
                 if lower in CONTEXT:
-                    first, last = (any(part in context for part in group) for group in CONTEXT[lower])
+                    clause = next((context[left:right] for left, right in zip(cuts, cuts[1:])
+                                   if left <= match.start() < right), context)
+                    first, last = (any(part in clause for part in group) for group in CONTEXT[lower])
                     if first != last:
                         rendered = _accent(rendered, 1 if first else 2)
                 return rendered.capitalize() if word[0].isupper() else rendered if word.islower() else word
