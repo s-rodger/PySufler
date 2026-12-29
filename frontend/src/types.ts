@@ -16,7 +16,7 @@ export interface Config {
   live_transcription: boolean; live_chunk_seconds: number; save_history: boolean; diagnostic_mode: boolean
   hotkey: string; buffer_minutes: number; chunk_seconds: number
 }
-export interface Entry { id: string; session: string; time: string; kind: 'question' | 'answer'; text: string; question?:string;model?:string;seconds?:number|string|null }
+export interface Entry { id: string; session: string; time: string; kind: 'question' | 'answer'; text: string; question?:string;rawQuestion?:string;model?:string;seconds?:number|string|null }
 export type MeetingMode = 'manual' | 'assisted' | 'automatic'
 export interface MeetingQuestion {
   id: number | string; text: string; source: string; status: string
@@ -132,6 +132,8 @@ export interface Library {
 }
 export interface State {
   dialogue?: boolean
+  dialoguePhase?: string
+  sttCorrection?: {raw:string; corrected:string}|null
   sttRetry?: boolean
   library?:Library
   diagnostics?:{
@@ -178,7 +180,7 @@ export type Send = (action: string, payload?: object) => Promise<boolean>
 export type Page = 'assistant' | 'meetings' | 'profiles' | 'audio' | 'voice' | 'mcp' | 'history' | 'settings' | 'diagnostics' | 'memory'
 
 export interface STTSettings {
-  stt_api_type?: 'whisper'|'idp'|'tinyasr'; stt_live_tiny_url?: string; stt_full_repass?:boolean; stt_diarize?:boolean
+  stt_api_type?: 'whisper'|'idp'|'tinyasr'; stt_live_tiny_url?: string; stt_full_repass?:boolean; stt_corrections?:string; stt_diarize?:boolean
   stt_hint?: ''|'prompt'|'hotwords'; stt_word_times?:boolean
   whisper_url: string; stt_model: string; language: string; stt_timeout: number
   stt_connect_timeout?: number; chunk_seconds?: number

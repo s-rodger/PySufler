@@ -11,6 +11,7 @@ from .answers import AnswerService
 from .audio import AudioCapture, SAMPLE_RATE, speech_tracks, _align_playback_packets, _has_speech_signal, _subtract_spill
 from .continuous import ContinuousTranscript
 from .barge import SpeechOnset
+from .stt_corrections import correct
 from .providers import connection_identity
 from .provider_errors import ProviderError
 from .transcription import TranscriptionService, merge_transcription_chunks, merge_segment_text, _clean_live_transcription_text
@@ -564,6 +565,10 @@ class SessionController:
             if incomplete:
                 self.on_status(generation, "Ошибка распознавания. Текст неполный, в историю не записан.")
                 return
+            if settings.get("stt_api_type") == "tinyasr":
+                corrected = correct(text, settings.get("stt_corrections", ""))
+                if corrected != text:
+                    settings = {**settings, "_stt_corrected_question": corrected}
             saved = self._save(settings, "transcript.txt", text)
             status = "Финальный текст готов" if saved else "Финальный текст готов; не удалось сохранить историю"
             if self._stt_limit_reached:

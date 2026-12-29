@@ -7,5 +7,5 @@ if exist "%~dp0.env" (
   pause
   exit /b 3
 )
-set "APPDATA=%LOCALAPPDATA%\PySufler-2.4-Preview-3"
+set "APPDATA=%LOCALAPPDATA%\PySufler-2.4-RC1"
 start "" /D "%~dp0" "%~dp0PySufler.exe"

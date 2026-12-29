@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory=$true)][string]$Target,
-    [string]$Destination=(Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'PySufler 2.4 Preview 3.lnk')
+    [string]$Destination=(Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'PySufler 2.4 RC1.lnk')
 )
 $ErrorActionPreference='Stop'
 $Target=(Resolve-Path -LiteralPath $Target).Path
@@ -45,7 +45,7 @@ public static class PySuflerShortcut {
    link.SetDescription("PySufler 2.0 Preview");link.SetIconLocation(target,0);link.SetShowCmd(1);
    var store=(IStore)obj;
    var key=new Key{fmtid=new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"),pid=5};
-   var value=new Value{vt=31,ptr=Marshal.StringToCoTaskMemUni("PySufler.Modern.NaturalVoice.Preview3")};
+   var value=new Value{vt=31,ptr=Marshal.StringToCoTaskMemUni("PySufler.Modern.NaturalVoice.RC1")};
    try { store.SetValue(ref key,ref value);store.Commit(); } finally {PropVariantClear(ref value);}
    ((IPersistFile)obj).Save(destination,true);
    Value check;store.GetValue(ref key,out check);
@@ -55,5 +55,5 @@ public static class PySuflerShortcut {
 }
 '@
 $appId=[PySuflerShortcut]::Create($Target,[IO.Path]::GetFullPath($Destination))
-if ($appId -ne 'PySufler.Modern.NaturalVoice.Preview3') { throw 'AppUserModelID verification failed' }
-Write-Output 'Shortcut created; AppUserModelID verified: PySufler.Modern.NaturalVoice.Preview3'
+if ($appId -ne 'PySufler.Modern.NaturalVoice.RC1') { throw 'AppUserModelID verification failed' }
+Write-Output 'Shortcut created; AppUserModelID verified: PySufler.Modern.NaturalVoice.RC1'

@@ -32,6 +32,12 @@ class HistoryStore:
                  "kind": "question" if filename == "transcript.txt" else "answer", "text": text,
                  "question": settings.get("_history_question", "") if filename != "transcript.txt" else text,
                  "model": settings.get("llm_model", ""), "seconds": settings.get("_generation_seconds")}
+        original = settings.get("_stt_raw_question")
+        corrected = settings.get("_stt_corrected_question")
+        if filename == "transcript.txt" and corrected and corrected != text:
+            entry.update(rawQuestion=text, question=corrected)
+        elif filename != "transcript.txt" and original and original != entry["question"]:
+            entry["rawQuestion"] = original
         with self._lock:
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("a", encoding="utf-8") as target:
@@ -50,7 +56,7 @@ class HistoryStore:
             try:
                 item = json.loads(line)
                 if isinstance(item, dict) and isinstance(item.get("text"), str):
-                    entries.append({key: item.get(key, "") for key in ("id", "session", "time", "kind", "text", "question", "model", "seconds")})
+                    entries.append({key: item.get(key, "") for key in ("id", "session", "time", "kind", "text", "question", "rawQuestion", "model", "seconds")})
             except (ValueError, TypeError):
                 continue
         return list(reversed(entries))

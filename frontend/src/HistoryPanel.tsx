@@ -20,7 +20,9 @@ export function HistoryPanel({state,send,onOpen}:{state:State;send:Send;onOpen:(
       </header>
       <div className="entry-metadata">{entry.model&&<span title={entry.model}>{entry.model}</span>}{typeof entry.seconds==='number'&&<span>{entry.seconds.toLocaleString('ru-RU')} с</span>}</div>
       <details><summary>{(entry.question||entry.text).slice(0,140)}{(entry.question||entry.text).length>140?'…':''}</summary>
-        {entry.kind==='answer'&&entry.question&&<div className="history-question"><h3>Вопрос</h3><p className="prose">{entry.question}</p></div>}
+        {entry.question&&(entry.kind==='answer'||entry.rawQuestion)&&<div className="history-question">
+          <h3>{entry.rawQuestion?'Исправленный вопрос':'Вопрос'}</h3><p className="prose">{entry.question}</p></div>}
+        {entry.rawQuestion&&<div className="history-question"><h3>Исходное распознавание</h3><p className="prose">{entry.rawQuestion}</p></div>}
         <div className="prose">{entry.kind==='answer'?<><h3>Ответ</h3><SafeMarkdown text={entry.text}/></>:entry.text}</div>
       </details>
     </article>)}</div>

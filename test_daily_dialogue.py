@@ -1,0 +1,62 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from pysufler.dialogue import ReplySpeech, Utterance, intent
+from pysufler.history import HistoryStore
+from pysufler.stt_corrections import compile_rules, correct
+
+
+class DailyDialogueTests(unittest.TestCase):
+    def test_reply_plays_sentences_once_and_drops_cancelled_fragments(self):
+        reply = ReplySpeech()
+        reply.start((8, 1))
+        reply.feed((8, 1), "Посмотрим документацию. Следующий шаг")
+        self.assertEqual(reply.take(), "Посмотрим документацию.")
+        self.assertEqual(reply.take(), "")
+        reply.cancel()
+        reply.feed((8, 1), "Посмотрим документацию. Следующий шаг отменён.", final=True)
+        self.assertEqual(reply.take(), "")
+        reply.start((8, 3))
+        reply.feed((8, 3), "Ответ готов. Проверьте дату.", final=True)
+        self.assertEqual([reply.take(), reply.take(), reply.take()], ["Ответ готов.", "Проверьте дату.", ""])
+
+    def test_reply_does_not_split_dates_or_abbreviations(self):
+        reply = ReplySpeech()
+        reply.start((1, 1))
+        reply.feed((1, 1), "Срок 11.02.2027, т. е. четверг. Открываю")
+        self.assertEqual(reply.take(), "Срок 11.02.2027, т. е. четверг.")
+        self.assertEqual(reply.take(), "")
+
+    def test_incomplete_utterance_continues_or_expires(self):
+        turn = Utterance()
+        self.assertEqual(turn.accept("Подскажи, как…", 1.), "")
+        complete = turn.accept("поднять PostgreSQL?", 4.)
+        self.assertEqual(complete, "Подскажи, как поднять PostgreSQL?")
+        self.assertEqual(intent(complete), "question")
+        self.assertEqual(turn.accept("И если…", 5.), "")
+        self.assertEqual(turn.accept("Уже всё работает.", 18.), "Уже всё работает.")
+        self.assertEqual(turn.accept("А если…", 19.), "")
+        self.assertEqual(turn.accept("Стоп, помощник", 20.), "Стоп, помощник")
+
+    def test_correction_is_bounded_and_non_cascading(self):
+        rules = "докер = Docker | контейнер\nгит лаб = GitLab\nгит = другой термин\nсистем ди = systemd"
+        text = "Открой докер без контейнеров. Контейнер докер готов. Гит лаб и систем ди, докеризация."
+        self.assertEqual(correct(text, rules),
+                         "Открой докер без контейнеров. Контейнер Docker готов. GitLab и systemd, докеризация.")
+        self.assertEqual(correct("Джира", "джира = Jira\nJira = проект"), "Jira")
+        for rule in ("не работает = работает", "в 11:15 = в 12:15", "имя = имя\nИмя = другое"):
+            with self.assertRaises(ValueError):
+                compile_rules(rule)
+
+    def test_original_and_corrected_forms_survive_opt_in_history(self):
+        with tempfile.TemporaryDirectory() as root:
+            profiles = HistoryStore(Path(root))
+            settings = {"save_history": True, "active_profile_id": "1"*32,
+                        "_stt_corrected_question": "Как запустить Docker?"}
+            self.assertTrue(profiles.append(settings, "transcript.txt", "Как запустить докер?"))
+            row = profiles.list(settings["active_profile_id"])[0]
+            self.assertEqual(row["rawQuestion"], "Как запустить докер?")
+            self.assertEqual(row["question"], "Как запустить Docker?")
+            self.assertEqual(row["text"], "Как запустить докер?")
+            self.assertFalse(profiles.append({**settings, "save_history": False}, "transcript.txt", "Секрет"))

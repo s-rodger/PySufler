@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import config_manager as config
+from .stt_corrections import compile_rules
 
 
 STT_DEFAULTS = {
@@ -21,7 +22,7 @@ STT_DEFAULTS = {
     "stt_timeout": 120, "stt_connect_timeout": 10,
     "stt_buffer_seconds": 120,
     "stt_processing_mode": "live", "live_transcription": True,
-    "stt_live_tiny_url": "", "stt_full_repass": False,
+    "stt_live_tiny_url": "", "stt_full_repass": False, "stt_corrections": "",
 }
 STT_PROFILE_KEYS = frozenset(STT_DEFAULTS)
 
@@ -41,6 +42,7 @@ def normalize_stt_settings(settings):
         raise ValueError("Некорректный адрес STT")
     if type(result["stt_full_repass"]) is not bool:
         raise ValueError("Проверьте настройку второго прохода STT")
+    compile_rules(result["stt_corrections"])
     live_url = result["stt_live_tiny_url"]
     if not isinstance(live_url, str):
         raise ValueError("Некорректный адрес TinyASR Live")

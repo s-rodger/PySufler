@@ -42,6 +42,7 @@ from .speech import SpeechProfile, SpeechProfiles, SpeechService, TEST_TEXT, ava
 from .voice_samples import MAX_SECONDS, SampleRecorder
 from .xtts_tunnel import HomeTunnel, OWNER_URL, DEMO_URL
 from . import dialogue, oral, pronunciation
+from .stt_corrections import correct
 from .pronunciation_store import PronunciationStore
 from . import copilot
 from .meeting_intelligence import task_prefixes
@@ -170,6 +171,10 @@ class WebBackend(QObject):
         self.state["dialogue"] = False
         self._dialogue_previous = ""
         self._dialogue_context = dialogue.DialogueContext()
+        self._dialogue_utterance = dialogue.Utterance()
+        self._dialogue_speech = dialogue.ReplySpeech()
+        self._dialogue_heard_at = 0.
+        self.state.update(dialoguePhase="", sttCorrection=None)
         self._dialogue_interrupted = False
         self.diagnostics = SessionDiagnostics()
         self._voice_question_generation = None
@@ -380,7 +385,27 @@ class WebBackend(QObject):
         self._settle_meeting_preview()
         self._advance_meeting()
         if self.session.audio.running:
-            self._emit({"audio": self.audio_state()})
+            audio = self.audio_state()
+            update = {"audio": audio}
+            if self.state["dialogue"]:
+                self._pump_dialogue_speech()
+                if audio["micLevel"] > .045:
+                    self._dialogue_heard_at = now
+                if self.speech.busy():
+                    phase = "Отвечаю" if self._speech_state["state"] == "playing" else "Готовлю озвучку"
+                elif self.session.is_generating:
+                    phase = "Думаю"
+                elif audio["micLevel"] > .045:
+                    phase = "Слушаю"
+                elif now - self._dialogue_heard_at < 1.8:
+                    phase = "Распознаю"
+                elif (self._dialogue_utterance.pending and now < self._dialogue_utterance.deadline) or self.state["answer"]:
+                    phase = "Ожидаю продолжения"
+                else:
+                    phase = "Слушаю"
+                if phase != self.state["dialoguePhase"]:
+                    self.state["dialoguePhase"] = update["dialoguePhase"] = phase
+            self._emit(update)
         if self._pending_answer is not None:
             generation, serial, text = self._pending_answer
             self._pending_answer = None
@@ -406,11 +431,14 @@ class WebBackend(QObject):
     def _transcript(self, generation, text, final):
         if self.session.is_current(generation):
             self.state["transcript"] = text
-            if not self.state["questionEdited"]:
-                self.state["question"] = text
+            if not self.state["questionEdited"] and not self.state["dialogue"]:
+                effective = self._correct_stt(text)
+                self.state["question"] = effective
+                self.state["sttCorrection"] = {"raw": text, "corrected": effective} if text != effective else None
             if final and generation == self._voice_question_generation:
                 self.state["voiceQuestion"] = False
-            self._emit({"transcript": text, "question": self.state["question"], "voiceQuestion": self.state["voiceQuestion"]})
+            self._emit({"transcript": text, "question": self.state["question"], "voiceQuestion": self.state["voiceQuestion"],
+                        "sttCorrection": self.state["sttCorrection"]})
 
     def _source_transcript(self, generation, source, text, final, ranges=()):
         if generation == self._voice_question_generation:
@@ -428,9 +456,31 @@ class WebBackend(QObject):
                 self._meeting_flush[source] = (generation, time.monotonic() + 2.5)
             self._emit({"meeting": self._public_meeting()})
 
+    def _correct_stt(self, text):
+        settings = self.session.settings
+        if settings.get("stt_api_type") != "tinyasr":
+            return text
+        return correct(text, settings.get("stt_corrections", ""))
+
+    def _pump_dialogue_speech(self):
+        reply = self._dialogue_speech
+        if not self.state["dialogue"] or reply.key is None or self.speech.busy():
+            return
+        if not self.session.answer_is_current(*reply.key):
+            reply.cancel()
+            return
+        segment = reply.take()
+        if segment:
+            try:
+                self._speak(segment, answer=True)
+            except ValueError as exc:
+                reply.cancel()
+                self._speech_result("error", str(exc))
+
     def _dialogue_barge(self, generation, ticket):
         if self.state["dialogue"] and self.session.is_current(generation) and self.session.audio.running:
             if self.speech.interrupt_ticket(ticket):
+                self._dialogue_speech.cancel()
                 self._dialogue_interrupted = True
                 self.session.cancel_answer()
 
@@ -440,16 +490,32 @@ class WebBackend(QObject):
         previous, self._dialogue_previous = self._dialogue_previous, text
         if not text.startswith(previous):
             return  # A rewrite is not a new utterance.
-        phrase = text[len(previous):].strip()
-        decision = dialogue.intent(phrase)
+        raw = text[len(previous):].strip()
+        if not raw:
+            return
         interrupted, self._dialogue_interrupted = self._dialogue_interrupted, False
-        speaking = self._speech_state["state"] in ("playing", "synthesizing")
-        if phrase and (not speaking or interrupted) and decision in (None, "question"):
-            self._dialogue_context.add("user", phrase)
-        if decision == "stop":
+        speaking = self.speech.busy()
+        raw_intent = dialogue.intent(raw)
+        if raw_intent == "stop":
+            self._dialogue_utterance = dialogue.Utterance()
+            self._dialogue_speech.cancel()
             self.speech.stop()
             self.session.cancel_answer()
-        elif decision and (not speaking or interrupted):
+            return
+        if speaking and not interrupted:
+            return
+        raw = self._dialogue_utterance.accept(raw, time.monotonic())
+        if not raw:
+            return
+        phrase = self._correct_stt(raw)
+        decision = dialogue.intent(raw)
+        if decision is None and dialogue.intent(phrase) == "question":
+            decision = "question"
+        if decision in (None, "question"):
+            self._dialogue_context.add("user", phrase)
+            self.state["sttCorrection"] = {"raw": raw, "corrected": phrase} if raw != phrase else None
+            self._emit({"sttCorrection": self.state["sttCorrection"]})
+        if decision:
             try:
                 if decision == "repeat" and self.state["answer"] and not self.session.is_generating:
                     self._speak(self.state["answer"], answer=True)
@@ -457,8 +523,12 @@ class WebBackend(QObject):
                     prompt = {"continue": "Продолжи предыдущую мысль.", "detail": "Объясни предыдущий ответ подробнее."}
                     if decision in prompt and not self.state["answer"]:
                         return
+                    if self.session.is_generating and self.ui.get("dialogueBarge"):
+                        self._dialogue_speech.cancel()
+                        self.session.cancel_answer()
                     self._request_answer(prompt.get(decision, phrase), automatic=True,
-                                         details=decision == "detail", dialogue_turn=True)
+                                         details=decision == "detail", dialogue_turn=True,
+                                         raw_question=raw if decision == "question" and raw != phrase else "")
             except (RuntimeError, ValueError) as exc:
                 self._error(str(exc), "dialogue")
 
@@ -517,7 +587,7 @@ class WebBackend(QObject):
             self._request_answer(item["text"], automatic=True)
         self._emit()
 
-    def _request_answer(self, question, *, automatic=False, details=False, dialogue_turn=False):
+    def _request_answer(self, question, *, automatic=False, details=False, dialogue_turn=False, raw_question=""):
         if self.session.is_generating or self.library.job == "assistantMemory":
             return
         self.state["memoryAnswer"] = None
@@ -538,6 +608,7 @@ class WebBackend(QObject):
         runtime["_meeting_automatic"] = automatic
         runtime["_quick_answers"] = not details and (dialogue_turn or self.ui.get("quickAnswers", False))
         runtime["_dialogue_answer"] = dialogue_turn
+        runtime["_stt_raw_question"] = raw_question
         runtime["_dialogue_context"] = self._dialogue_context.prompt() if dialogue_turn else ""
         runtime["_meeting_details"] = details
         runtime["_meeting_context"] = self.meeting.context() if self.meeting.mode != "manual" and not uses_hub(self.settings) else ""
@@ -646,7 +717,12 @@ class WebBackend(QObject):
     def _generation(self, generation, serial, kind, text):
         if not self.session.answer_is_current(generation, serial):
             return
+        key = generation, serial
+        dialogue_reply = self.state.get("dialogue") and self.session.settings.get("_dialogue_answer")
         if kind == "text":
+            if dialogue_reply:
+                self._dialogue_speech.feed(key, text)
+                self._pump_dialogue_speech()
             if self._ai_started and not self.state["answer"]:
                 self.diagnostics.timing("firstText", time.monotonic()-self._ai_started)
             self.state["answer"] = text
@@ -655,13 +731,17 @@ class WebBackend(QObject):
         self._pending_answer = None
         record = self.profiles.record(self.profiles.active_id)
         if kind == "started":
+            if dialogue_reply:
+                self._dialogue_speech.start(key)
             self._ai_started = time.monotonic()
             self.state.update(answer="", status="Готовлю ответ", error=None)
         elif kind == "completed":
             self._end_meeting_answer("answered", text)
             self.state.update(answer=text, status="Ответ готов")
-            if self.state["dialogue"] and self.session.settings.get("_dialogue_answer"):
+            if dialogue_reply:
                 self._dialogue_context.add("assistant", text)
+                self._dialogue_speech.feed(key, text, final=True)
+                self._pump_dialogue_speech()
             if self.session.answer_from_provider:
                 record["availability"] = "online"
                 record.pop("model_error", None)
@@ -671,17 +751,22 @@ class WebBackend(QObject):
                 checks = record.setdefault("checks", {})
                 checks.update(generation="PASS", server="PASS", authorization="PASS")
                 self.state["connection"] = connection_state(record)
-            if ((self.state["dialogue"] and self.session.settings.get("_dialogue_answer"))
-                    or self.speech_profiles.profiles[self.speech_profiles.active].auto):
+            if not dialogue_reply and self.speech_profiles.profiles[self.speech_profiles.active].auto:
                 try:
                     self._speak(text, answer=True)
                 except ValueError as exc:
                     self._speech_result("error", str(exc))
         elif kind == "cancelled":
+            if dialogue_reply:
+                self._dialogue_speech.cancel()
+                self.speech.stop()
             self._end_meeting_answer("cancelled")
             self.state["status"] = "Генерация остановлена. Частичный ответ не сохранён."
             self.state["connection"] = connection_state(record)
         else:
+            if dialogue_reply:
+                self._dialogue_speech.cancel()
+                self.speech.stop()
             self._end_meeting_answer("error")
             if self.meeting.mode != "manual":
                 self._meeting_user_edit = True
@@ -1219,6 +1304,9 @@ class WebBackend(QObject):
                     raise RuntimeError("Подтвердите использование памяти для этого ответа.")
                 self._memory_request(question, self.state["answerSource"],details=data.get("details") is True)
         elif action == "answer:cancel":
+            if self.state["dialogue"]:
+                self._dialogue_speech.cancel()
+                self.speech.stop()
             if self.library.job == "assistantMemory":
                 self.library.token.cancel()
             if self._meeting_running:
@@ -1233,6 +1321,10 @@ class WebBackend(QObject):
             self.agent.cancel()
             if self.library.job == "assistantMemory":
                 self.library.reset()
+            if self.state["dialogue"]:
+                self._dialogue_speech.cancel()
+                self.speech.stop()
+                self.session.interrupt()
             self.session.clear()
             self._voice_question_generation = None
             self.state["dialogue"] = False
@@ -1260,7 +1352,8 @@ class WebBackend(QObject):
                 self._stt_started=time.monotonic()
                 self.state["stt"]={"state":"processing","message":"Распознаю…","seconds":None}
                 if self.state["dialogue"]:
-                    self.state["dialogue"] = False
+                    self.state.update(dialogue=False, dialoguePhase="")
+                    self._dialogue_speech.cancel()
                     self.speech.stop()
                     self.session.cancel_answer()
                 self.session.stop_recording()
@@ -1284,6 +1377,10 @@ class WebBackend(QObject):
                 self.state["dialogue"] = dialog
                 self._dialogue_previous = ""
                 self._dialogue_context.clear()
+                self._dialogue_utterance = dialogue.Utterance()
+                self._dialogue_speech.cancel()
+                self.state.update(dialoguePhase="Слушаю" if dialog else "", sttCorrection=None)
+                self._dialogue_heard_at = 0.
                 self._dialogue_interrupted = False
                 if not voice:
                     self.meeting.new_capture(capture_start)
@@ -1420,7 +1517,7 @@ class WebBackend(QObject):
             entry = next(item for item in self.history.list(self.profiles.active_id) if item["id"] == data["id"])
             self.session.clear()
             self._new_meeting()
-            self.state.update(question=entry["text"] if entry["kind"] == "question" else entry.get("question", ""),
+            self.state.update(question=(entry.get("question") or entry["text"]) if entry["kind"] == "question" else entry.get("question", ""),
                               answer=entry["text"] if entry["kind"] == "answer" else "", transcript="", questionEdited=True)
         elif action == "error:retry":
             if self._retry:
@@ -1451,6 +1548,7 @@ class WebBackend(QObject):
     def _speech_result(self, state, message):
         if not self._closed:
             if state == "error":
+                self._dialogue_speech.cancel()
                 self.diagnostics.error("tts")
             self._speech_state.update(state=state, message=message)
             self._emit({"speech": self._public_speech()})
@@ -1593,6 +1691,7 @@ class WebBackend(QObject):
             except Exception:
                 self._speech_result("error", "Не удалось получить устройства вывода.")
         elif action in ("speech:select", "speech:save", "speech:delete", "speech:clearSamples"):
+            self._dialogue_speech.cancel()
             self._voice_catalog_serial += 1
             self._speech_state["catalog"] = None
             self.speech.stop()
@@ -1653,6 +1752,7 @@ class WebBackend(QObject):
             if not self.session.is_generating:
                 self._speak(self.state["answer"], answer=True)
         elif action == "speech:stop":
+            self._dialogue_speech.cancel()
             self.speech.stop()
         else:
             raise ValueError("Неизвестное действие озвучивания.")
@@ -1665,6 +1765,8 @@ class WebBackend(QObject):
         self.meeting.mode = "manual"
         self._meeting_flush.clear()
         self.sample_recorder.cancel()
+        self._dialogue_speech.cancel()
+        self.state.update(dialogue=False, dialoguePhase="", sttCorrection=None)
         self.speech.stop()
         try:
             self.session.interrupt()

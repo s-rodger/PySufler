@@ -61,6 +61,10 @@ export function STTProfiles({state, send}: {state: State; send: Send}) {
             }}/>
         </Field>
         <Field label="Endpoint STT-профиля"><input required type="url" value={draft.settings.whisper_url} onChange={e => update({whisper_url: e.target.value})}/></Field>
+        {tiny&&<Field label="Словарь коррекции TinyASR" hint="Одна строка на правило. Формат «как распознано = верный термин | контекст». Контекст необязателен. Применяется локально к полным словам.">
+          <textarea rows={4} maxLength={6000} value={draft.settings.stt_corrections||''}
+            onChange={e=>update({stt_corrections:e.target.value})} placeholder={'докер = Docker | контейнер\nпосгрес кью эл = PostgreSQL'}/>
+        </Field>}
         {tiny&&<p className="hint">Для TinyASR запустите отдельный сервис на этом ПК или подключите домашний API. TinyASR возвращает метки слов, диаризацию можно выполнить отдельным движком.</p>}
         {!idp&&draft.settings.live_transcription&&<div className="setting-row">
           <div><strong>Финальный проход по всей записи</strong><p>Запись ограничена размером буфера. Обычный Live обрабатывает после остановки только остаток.</p></div>
