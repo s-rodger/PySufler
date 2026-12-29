@@ -121,7 +121,7 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
         {state.memoryAuto?'Память по ходу встречи · вкл.':'Включить память по ходу встречи'}</Button>}
       {(state.library?.busy==='assistantMemory'||state.memoryAnswer)&&<small role="status">
         {state.library?.busy==='assistantMemory'?state.library.message:state.memoryAnswer?.status==='ready'?
-          'Ответ получен':state.memoryAnswer?.status==='cancelled'?'Операция отменена':
+          (state.generating?'Источники найдены':'Ответ получен'):state.memoryAnswer?.status==='cancelled'?'Операция отменена':
           state.memoryAnswer?.status==='error'?'Ошибка поиска':'Контекст недоступен'}
         {state.memoryAnswer?.degraded?' · доступен текстовый поиск':''}
       </small>}
@@ -179,7 +179,7 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
         <Button onClick={()=>void send('stt:exportRetryAudio')}>Сохранить WAV</Button>
       </>}
     </div>
-    {dialogConfirm&&<Confirm title="Начать живой диалог?" onCancel={()=>setDialogConfirm(false)}
+    {dialogConfirm&&<Confirm title="Начать живой диалог?" onCancel={()=>{setDialogConfirm(false);setDialogSources(false)}}
       onConfirm={()=>{setDialogConfirm(false);void send('record:dialogue',{confirmed:true,sources:dialogSources});setDialogSources(false)}}>
       <p>MIC будет записываться. Активный AI-профиль получает вопросы и ограниченный контекст этой сессии. Ответы озвучиваются выбранным голосом.</p>
       <div className="setting-row"><span>Перебивать ответ голосом</span>
