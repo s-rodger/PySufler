@@ -523,13 +523,18 @@ class WebBackend(QObject):
             if self.speech.interrupt_ticket(ticket):
                 self._dialogue_speech.cancel()
                 self._dialogue_interrupted = True
-                self.session.cancel_answer()
+                self._invalidate_dialogue_answer()
+
+    def _invalidate_dialogue_answer(self):
+        pending = self.session.is_generating or self.state["ai"]["state"] == "generating"
+        self.session.cancel_answer(notify=pending)
+        self._pending_answer = None
 
     def _stop_dialogue_reply(self):
         self._dialogue_utterance = dialogue.Utterance()
         self._dialogue_speech.cancel()
         self.speech.stop()
-        self.session.cancel_answer()
+        self._invalidate_dialogue_answer()
         self._dialogue_stopped_until = time.monotonic() + 1.1
         self.state["dialoguePhase"] = "Остановлено"
         self._emit({"dialoguePhase": "Остановлено"})

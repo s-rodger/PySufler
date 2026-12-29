@@ -344,6 +344,17 @@ class AudioWindow:
     pause: bool = False
     probe: bool = False
 
+    def skip_committed_overlap(self, committed):
+        offset = committed - self.start
+        if offset <= 0:
+            return
+        for source, samples in self.tracks.items():
+            left, right = self.spans[source]
+            skip = min(offset, len(samples))
+            self.tracks[source] = samples[skip:]
+            self.spans[source] = (left + skip / SAMPLE_RATE, right)
+        self.start = committed
+
     def settle(self, committed):
         """Prefer a shared pause to splitting a sentence at a fixed timer tick."""
         block = SAMPLE_RATE // 50

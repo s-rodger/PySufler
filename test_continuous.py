@@ -18,6 +18,20 @@ def pcm(length, value=2000):
 
 
 class RingTest(unittest.TestCase):
+    def test_dialogue_speech_boundary_preserves_repeated_first_word(self):
+        progress = ContinuousTranscript()
+        window = AudioWindow(1600, True, False, {"mic": pcm(1600)}, {"mic": (0., .1)}, pause=True)
+        progress.update(window, {"mic": "Какой срок?"})
+        self.assertTrue(progress.ended_at_pause)
+        frames = np.arange(2400, dtype=np.int16).reshape(-1, 1)
+        following = AudioWindow(3200, True, False, {"mic": frames}, {"mic": (.05, .2)}, start=800)
+        following.skip_committed_overlap(progress.committed)
+        np.testing.assert_array_equal(following.tracks["mic"], frames[800:])
+        np.testing.assert_allclose(following.spans["mic"], (.1, .2))
+        text, sources, _ = progress.update(following, {"mic": "Срок переносится."}, speech_boundary=True)
+        self.assertEqual(text, "Какой срок? Срок переносится.")
+        self.assertEqual(sources["mic"], text)
+
     def test_early_probe_does_not_cut_a_word_and_keeps_preroll(self):
         buf = _AudioBuffer(10, rolling=True, origin=time.monotonic())
         settings = {"_stt_early_pause": True}

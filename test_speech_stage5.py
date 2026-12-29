@@ -50,7 +50,7 @@ class SpeechTests(unittest.TestCase):
             voice_url("http://localhost/tts", samples=True)
 
     def test_stop_cancels_playback_and_drops_queue(self):
-        playing, cancelled = threading.Event(), threading.Event()
+        synthesizing, release, playing, cancelled = (threading.Event() for _ in range(4))
         calls = []
 
         def play(frames, rate, channels, profile, token):
@@ -62,16 +62,25 @@ class SpeechTests(unittest.TestCase):
 
         def synthesize(profile, text, token):
             calls.append(text)
+            synthesizing.set()
+            release.wait(2)
             return sample_wav()
 
         service = SpeechService(lambda *args: None, PlaybackEcho(), play=play, local=synthesize)
         profile = SpeechProfile("windows")
         service.enqueue("Первый ответ", profile)
+        self.assertTrue(synthesizing.wait(2))
+        self.assertIsNone(service.playback_ticket())
+        release.set()
         self.assertTrue(playing.wait(2))
+        ticket = service.playback_ticket()
+        self.assertIsNotNone(ticket)
         service.enqueue("Второй ответ", profile)
-        service.stop()
+        self.assertTrue(service.interrupt_ticket(ticket))
+        self.assertFalse(service.interrupt_ticket(ticket))
         self.assertTrue(cancelled.wait(1))
         self.assertEqual(calls, ["Первый ответ"])
+        self.assertTrue(service.close())
 
     def test_work_profile_cannot_send_text_to_http_tts(self):
         service = SpeechService(lambda *args: None, PlaybackEcho())

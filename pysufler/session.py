@@ -303,7 +303,10 @@ class SessionController:
             if window is None:
                 delay = .1
                 continue
+            speech_boundary = settings.get("_dialogue") and progress.ended_at_pause
             try:
+                if speech_boundary:
+                    window.skip_committed_overlap(progress.committed)
                 window.settle(progress.committed)
                 if window.probe and not window.pause:
                     delay = .1
@@ -328,7 +331,7 @@ class SessionController:
                 if not self.is_current(generation) or stop_event.is_set() or token.event.is_set():
                     return
                 was_lost = progress.lost
-                text, sources, ranges = progress.update(window, parts)
+                text, sources, ranges = progress.update(window, parts, speech_boundary=speech_boundary)
                 # Unfinished preview text belongs in the editor only. Feeding it to
                 # the agent's pause timer creates questions out of clipped words.
                 if window.complete and not settings.get("_preview_only"):
@@ -512,8 +515,12 @@ class SessionController:
             if progress is not None:
                 while window := chunks.tail_window(progress.committed):
                     token.check()
+                    speech_boundary = settings.get("_dialogue") and progress.ended_at_pause
+                    if speech_boundary:
+                        window.skip_committed_overlap(progress.committed)
                     window.settle(progress.committed)
-                    progress.update(window, self._read_window(generation, settings, token, window, progress))
+                    parts = self._read_window(generation, settings, token, window, progress)
+                    progress.update(window, parts, speech_boundary=speech_boundary)
                 self._finish_transcript(generation, settings, token, progress.text, progress.sources,
                                         progress.ranges, progress.lost)
                 return

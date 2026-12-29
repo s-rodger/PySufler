@@ -572,6 +572,7 @@ class SpeechService:
         self._jobs = deque()
         self._lock = threading.RLock()
         self._token = None
+        self._playback_token = None
         self._running = False
         self._worker = None
         self._closed = False
@@ -611,11 +612,12 @@ class SpeechService:
 
     def playback_ticket(self):
         with self._lock:
-            return self._token if self._token and not self._token.event.is_set() else None
+            ticket = self._playback_token
+            return ticket if ticket is not None and not ticket.event.is_set() else None
 
     def interrupt_ticket(self, ticket):
         with self._lock:
-            if ticket is not self._token or ticket.event.is_set():
+            if ticket is None or ticket is not self._playback_token or ticket.event.is_set():
                 return False
             self.stop()
             return True
@@ -684,6 +686,9 @@ class SpeechService:
             except Exception:
                 if not token.event.is_set():
                     self.notify("error", "Не удалось озвучить текст. Проверьте движок и выходное устройство.")
+            finally:
+                with self._lock:
+                    self._playback_token = None
 
     def _phrases(self, profile, text, files, token):
         parts = oral.sentences(text)
@@ -732,6 +737,7 @@ class SpeechService:
                     token.check()
                     if handle is None:
                         handle = self.echo.begin(text)
+                        self._playback_token = token
                         if started is not None:
                             self.synthesis_seconds = round(time.monotonic() - started, 2)
                         self.notify("playing", "Воспроизведение")

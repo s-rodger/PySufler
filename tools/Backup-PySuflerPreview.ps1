@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory)][ValidateSet('Backup','Verify','RestoreTo')][string]$Mode,
     [Parameter(Mandatory)][string]$Backup,
     [string]$Source = "$env:APPDATA\PySufler-2.4\PySufler",
-    [string]$Target
+    [string]$Target,
+    [switch]$IncludeMeetingLibraries
 )
 
 $ErrorActionPreference = 'Stop'
@@ -76,6 +77,17 @@ function CopyChecked([string]$From,[string]$To,$Files) {
     AssertMatching $Files (Inventory $To)
 }
 
+function ReadInventory($Rows) {
+    $result = @{}
+    foreach ($row in $Rows) {
+        if (!($row.name -is [string]) -or $row.sha256 -notmatch '^[0-9A-Fa-f]{64}$' -or
+            $result.ContainsKey($row.name)) { throw 'Invalid snapshot manifest entry.' }
+        $result[$row.name] = $row.sha256
+    }
+    return $result
+}
+
+$partitionPattern = '^(personal|work)-[0-9a-f]{24}$'
 $backupPath = LocalPath $Backup
 AssertOrdinaryPath $backupPath
 $dataPath = Join-Path $backupPath 'data'
@@ -92,25 +104,64 @@ if ($Mode -eq 'Backup') {
     CopyChecked $sourcePath $dataPath $files
     AssertMatching $files (Inventory $sourcePath)
     $rows = foreach ($relative in $files.Keys) { @{name=$relative;sha256=$files[$relative]} }
-    @{schema=1;files=@($rows)} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $manifest -Encoding UTF8
+    $libraries = @()
+    $locations = Join-Path $sourcePath 'meeting_folders.json'
+    if ($IncludeMeetingLibraries -and (Test-Path -LiteralPath $locations)) {
+        $mapping = Get-Content -LiteralPath $locations -Raw -Encoding UTF8 | ConvertFrom-Json
+        foreach ($entry in $mapping.PSObject.Properties) {
+            if ($entry.Name -cnotmatch $partitionPattern -or !($entry.Value -is [string])) {
+                throw 'Invalid meeting library mapping.'
+            }
+            $library = Join-Path (LocalPath $entry.Value) "PySufler-Meetings\$($entry.Name)"
+            AssertDistinct $library $backupPath
+            $destination = Join-Path $backupPath "libraries\$($entry.Name)"
+            $libraryFiles = Inventory $library
+            CopyChecked $library $destination $libraryFiles
+            AssertMatching $libraryFiles (Inventory $library)
+            $libraryRows = foreach ($relative in $libraryFiles.Keys) {
+                @{name=$relative;sha256=$libraryFiles[$relative]}
+            }
+            $libraries += @{partition=$entry.Name;files=@($libraryRows)}
+        }
+    }
+    @{schema=2;files=@($rows);libraries=$libraries} | ConvertTo-Json -Depth 6 |
+        Set-Content -LiteralPath $manifest -Encoding UTF8
 } else {
     AssertOrdinaryPath $manifest
     if (!(Test-Path -LiteralPath $dataPath -PathType Container)) { throw 'Snapshot data is missing.' }
     $saved = Get-Content -LiteralPath $manifest -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($saved.schema -ne 1 -or !$saved.files) { throw 'Invalid snapshot manifest.' }
-    $expected = @{}
-    foreach ($row in $saved.files) {
-        if (!($row.name -is [string]) -or $row.sha256 -notmatch '^[0-9A-Fa-f]{64}$' -or
-            $expected.ContainsKey($row.name)) { throw 'Invalid snapshot manifest entry.' }
-        $expected[$row.name] = $row.sha256
+    if ($saved.schema -notin 1,2 -or !$saved.files) { throw 'Invalid snapshot manifest.' }
+    $libraryCopies = @{}
+    foreach ($item in $saved.libraries) {
+        if ($item.partition -cnotmatch $partitionPattern -or $libraryCopies.ContainsKey($item.partition)) {
+            throw 'Invalid meeting library manifest.'
+        }
+        $library = Join-Path $backupPath "libraries\$($item.partition)"
+        $inventory = Inventory $library
+        AssertMatching (ReadInventory $item.files) $inventory
+        $libraryCopies[$item.partition] = $inventory
     }
     $files = Inventory $dataPath
-    AssertMatching $expected $files
+    AssertMatching (ReadInventory $saved.files) $files
     if ($Mode -eq 'RestoreTo') {
         if (!$Target) { throw 'Specify a new target directory.' }
         $targetPath = LocalPath $Target
         AssertDistinct $backupPath $targetPath
         CopyChecked $dataPath $targetPath $files
+        if ($libraryCopies.Count) {
+            $parent = Join-Path $targetPath ('restored-meeting-libraries-' + [guid]::NewGuid().ToString('N'))
+            $mapPath = Join-Path $targetPath 'meeting_folders.json'
+            $mapping = Get-Content -LiteralPath $mapPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            $relocated = [ordered]@{}
+            foreach ($entry in $mapping.PSObject.Properties) {
+                if (!$libraryCopies.ContainsKey($entry.Name)) { throw 'Missing meeting library snapshot.' }
+                $from = Join-Path $backupPath "libraries\$($entry.Name)"
+                $to = Join-Path $parent "PySufler-Meetings\$($entry.Name)"
+                CopyChecked $from $to $libraryCopies[$entry.Name]
+                $relocated[$entry.Name] = $parent
+            }
+            [IO.File]::WriteAllText($mapPath, (ConvertTo-Json -InputObject $relocated))
+        }
     }
 }
 

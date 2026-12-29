@@ -32,17 +32,23 @@ class ContinuousTranscript:
         self.sources = {}
         self.ranges = {}
         self.displayed = {}
+        self.ended_at_pause = False
 
-    def update(self, window, parts):
+    def update(self, window, parts, *, speech_boundary=False):
         text = self.text
         sources, ranges = self.sources.copy(), self.ranges.copy()
+        append = _append
+        if speech_boundary:
+            # The STT input starts after the previous commit. An identical
+            # first word here is new speech, never overlap from the last turn.
+            append = _join_disjoint
         for source, part in _distinct(parts, window.spans).items():
             if not part:
                 continue
-            text = _append(text, part)
+            text = append(text, part)
             if source:
                 before = sources.get(source, "")
-                value = sources[source] = _append(before, part)
+                value = sources[source] = append(before, part)
                 if value != before:
                     # MeetingContext consumes only the last 12,000 characters.
                     previous = [entry for entry in ranges.get(source, ()) if entry[1] > len(value) - 12000]
@@ -52,4 +58,9 @@ class ContinuousTranscript:
         if window.complete:
             self.committed = window.end
             self.text, self.sources, self.ranges = text, sources, ranges
+            self.ended_at_pause = window.pause
         return text, sources, ranges
+
+
+def _join_disjoint(text, part):
+    return f"{text} {part}".strip()
