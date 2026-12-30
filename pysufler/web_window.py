@@ -243,9 +243,28 @@ class WebWindow(QMainWindow):
         event.accept()
 
 
-def main():
+def main(*, migration=None):
     set_app_id(APP_ID)
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName("PySufler")
     app.setWindowIcon(QIcon(str(ROOT / "meeting_helper.ico")))
-    return run_desktop(app, config.APP_DIR, WebWindow)
+    def create_window():
+        if migration and not config.APP_DIR.exists() and (migration / "profiles.json").is_file():
+            from PySide6.QtWidgets import QMessageBox
+            from .profile_migration import migrate_profile
+
+            if QMessageBox.question(
+                    None, "Перенос профиля PySufler",
+                    "Закройте PySufler 2.6.1 перед переносом. Скопировать его настройки и данные в отдельный профиль 2.7?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                    QMessageBox.StandardButton.Cancel) != QMessageBox.StandardButton.Yes:
+                return None
+            try:
+                migrate_profile(migration, config.APP_DIR)
+            except (OSError, RuntimeError, ValueError) as exc:
+                message = str(exc) if isinstance(exc, ValueError) else "Проверьте доступ к файлам и свободное место."
+                QMessageBox.warning(None, "Перенос не завершён", message)
+                return None
+        return WebWindow()
+
+    return run_desktop(app, config.APP_DIR, create_window)

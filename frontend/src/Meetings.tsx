@@ -58,25 +58,29 @@ function Track({label,sys,checked,toggle,level,locked,paused}:{label:string;sys:
 function planned(event:CalendarEvent) {
   if(event.allDay)return new Date(event.start+'T00:00:00').toLocaleDateString('ru-RU')+' · Весь день'
   if(event.timeUncertain)return event.start.replace('T',' ').slice(0,16)+' · '+event.timeZone+' не распознан'
-  return date(event.start)+(event.end?' — '+new Date(event.end).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'}):'')
+  if(!event.end)return date(event.start)
+  const start=new Date(event.start),end=new Date(event.end)
+  return date(event.start)+' — '+(start.toDateString()===end.toDateString()
+    ?end.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'}):date(event.end))
+}
+
+function eventBoundary(event:CalendarEvent, end=false) {
+  const value=end&&event.end?event.end:event.start
+  const local=new Date(event.allDay?value+'T00:00:00':value)
+  if(end&&event.allDay&&!event.end)local.setDate(local.getDate()+1)
+  return local.getTime()
 }
 
 function CalendarPanel({events,busy,send,prepare,confirm}:{events:CalendarEvent[];busy:boolean;send:Send;
   prepare:(event:CalendarEvent)=>void;confirm:(dialog:Dialog)=>void}){
   const [offset,setOffset]=useState(0)
+  const [period,setPeriod]=useState<'upcoming'|'completed'|'uncertain'>('upcoming')
   const now=Date.now(),pageSize=12
-  const future=(event:CalendarEvent)=>{
-    if(event.timeUncertain)return false
-    const end=event.end||event.start
-    return Date.parse(event.allDay?end+'T00:00:00':end)+(event.allDay&&!event.end?86400000:0)>=now
-  }
-  const ordered=[...events].sort((a,b)=>{
-    const aNext=future(a),bNext=future(b)
-    if(aNext!==bNext)return aNext?-1:1
-    return aNext?Date.parse(a.start)-Date.parse(b.start):Date.parse(b.start)-Date.parse(a.start)
-  })
-  const start=Math.min(offset,Math.max(0,Math.floor((events.length-1)/pageSize)*pageSize))
-  const upcoming=ordered.find(future)
+  const classify=(event:CalendarEvent)=>event.timeUncertain?'uncertain':eventBoundary(event,true)>now?'upcoming':'completed'
+  const ordered=events.filter(event=>classify(event)===period).sort((a,b)=>
+    (period==='completed'?-1:1)*(eventBoundary(a)-eventBoundary(b)))
+  const start=Math.min(offset,Math.max(0,Math.floor((ordered.length-1)/pageSize)*pageSize))
+  const upcoming=period==='upcoming'?ordered[0]:undefined
   return <section className="calendar-panel" aria-label="Календарь совещаний">
     <div className="rec-buttons">
       <Button variant="primary" disabled={busy} onClick={()=>{setOffset(0);void send('library:calendarImport')}}><Upload size={15}/>Импортировать ICS</Button>
@@ -86,6 +90,12 @@ function CalendarPanel({events,busy,send,prepare,confirm}:{events:CalendarEvent[
       })}>Очистить календарь</Button>}
     </div>
     {!events.length&&<p className="hint">Импортируйте файл календаря, чтобы подготовить карточку встречи.</p>}
+    {!!events.length&&<div className="archive-tabs" aria-label="Период календаря">
+      {([['upcoming','Предстоящие'],['completed','Завершённые'],['uncertain','Неопределённое время']] as const)
+        .filter(([id])=>id!=='uncertain'||events.some(event=>classify(event)===id))
+        .map(([id,label])=><button key={id} aria-pressed={period===id} onClick={()=>{setPeriod(id);setOffset(0)}}>{label}</button>)}
+    </div>}
+    {!!events.length&&!ordered.length&&<p className="hint">В этом разделе пока нет событий.</p>}
     {ordered.slice(start,start+pageSize).map(event=><article key={event.id} className="calendar-event">
       <div>
         <h3>{event.title}</h3>
@@ -101,10 +111,10 @@ function CalendarPanel({events,busy,send,prepare,confirm}:{events:CalendarEvent[
         })}>Открыть конференцию <ArrowUpRight size={14}/></Button>}
       </div>
     </article>)}
-    {events.length>pageSize&&<div className="rec-buttons">
+    {ordered.length>pageSize&&<div className="rec-buttons">
       <Button disabled={start===0} onClick={()=>setOffset(start-pageSize)}>Назад</Button>
-      <small>{start+1}–{Math.min(start+pageSize,events.length)} из {events.length}</small>
-      <Button disabled={start+pageSize>=events.length} onClick={()=>setOffset(start+pageSize)}>Далее</Button>
+      <small>{start+1}–{Math.min(start+pageSize,ordered.length)} из {ordered.length}</small>
+      <Button disabled={start+pageSize>=ordered.length} onClick={()=>setOffset(start+pageSize)}>Далее</Button>
     </div>}
   </section>
 }

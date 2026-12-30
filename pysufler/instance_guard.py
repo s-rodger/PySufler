@@ -145,7 +145,13 @@ def show_existing(window):
     window.show()
     window.raise_()
     window.activateWindow()
-    QApplication.alert(window, 1500)
+    if os.name == "nt":
+        foreground = ctypes.WinDLL("user32").SetForegroundWindow
+        foreground.argtypes = (ctypes.c_void_p,)
+        if foreground(int(window.winId())):
+            return
+    if not window.isActiveWindow():
+        QApplication.alert(window, 1500)
 
 
 def run_desktop(app, profile, factory):
@@ -159,6 +165,8 @@ def run_desktop(app, profile, factory):
         if not primary:
             return 0
         window = factory()
+        if window is None:
+            return 0
         guard.activated.connect(lambda: show_existing(window))
         window.show()
         return app.exec()

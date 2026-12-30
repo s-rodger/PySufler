@@ -43,10 +43,14 @@ class CalendarEvent:
     invitees: tuple[str, ...]
     platform: str
     url: str
+    sequence: int = 0
+    stamp: str = ""
+    legacy_id: str = ""
 
     def public(self):
-        return {key: value for key, value in asdict(self).items() if key != "url"} | {
-            "host": urlsplit(self.url).hostname or ""}
+        return {key: value for key, value in asdict(self).items()
+                if key not in {"url", "sequence", "stamp", "legacy_id"}} | {
+                    "host": urlsplit(self.url).hostname or ""}
 
 
 @dataclass(frozen=True)
@@ -188,6 +192,12 @@ def _starts(component, start, now):
     return occurrences
 
 
+def _revision(component):
+    revision = component.get("SEQUENCE", 0)
+    stamp = _time_property(component, "LAST-MODIFIED") or _time_property(component, "DTSTAMP")
+    return max(0, revision) if isinstance(revision, int) else 0, _occurrence_key(stamp) if stamp else ""
+
+
 def _event(component, parent, uid, slot, start):
     original = _time_property(component, "DTSTART")
     end = _time_property(component, "DTEND")
@@ -209,9 +219,11 @@ def _event(component, parent, uid, slot, start):
         platform, url = _conference(parent)
     raw_title = component.get("SUMMARY") or (parent.get("SUMMARY") if parent is not None else "")
     invitees = _invitees(component) or (_invitees(parent) if parent is not None else ())
+    sequence, stamp = max(_revision(row) for row in (component, parent) if row is not None)
+    legacy = sha256(f"{uid}\0{_occurrence_key(start)}".encode()).hexdigest()[:32] if slot == "single" else ""
     return CalendarEvent(sha256(f"{uid}\0{slot}".encode()).hexdigest()[:32],
                          _clean(raw_title, 180) or "Встреча без названия", _iso(start), finish, is_all_day,
-                         tzid, uncertain, invitees, platform, url)
+                         tzid, uncertain, invitees, platform, url, sequence, stamp, legacy)
 
 
 class IcsSource:
@@ -244,15 +256,18 @@ class IcsSource:
                 events[identity].append(component)
         result = []
         for uid, series in events.items():
-            parent = next((row for row in series if not row.get("RECURRENCE-ID")), None)
+            parent = max((row for row in series if not row.get("RECURRENCE-ID")), key=_revision, default=None)
             slots = {}
             if parent is not None and str(parent.get("STATUS", "")).upper() != "CANCELLED":
                 start = _time_property(parent, "DTSTART")
                 if start is not None:
-                    slots = {key: (parent, when) for key, when in _starts(parent, start, self.now).items()}
+                    repeats = any(parent.get(field) for field in ("RRULE", "RDATE")) or any(
+                        row.get("RECURRENCE-ID") for row in series)
+                    slots = ({key: (parent, when) for key, when in _starts(parent, start, self.now).items()}
+                             if repeats else {"single": (parent, start)})
             elif parent is not None:
                 continue
-            for row in series:
+            for row in sorted(series, key=_revision):
                 original = _time_property(row, "RECURRENCE-ID")
                 if original is None:
                     continue
@@ -291,7 +306,18 @@ class CalendarStore:
         key = sha256(str(path.resolve()).casefold().encode()).hexdigest()
         if key not in sources and len(sources) >= MAX_FILES:
             raise RuntimeError("Достигнут лимит файлов календаря. Очистите локальный список.")
-        sources[key] = [asdict(event) for event in events]
+        # Equal-version exports use the most recently imported file as the tie-breaker.
+        original = {event["id"]: CalendarEvent(**event) for event in sources.pop(key, [])}
+        merged = []
+        aliases = {event.legacy_id for event in events if event.legacy_id}
+        for event in events:
+            previous = original.get(event.id)
+            if previous and (previous.sequence, previous.stamp) > (event.sequence, event.stamp):
+                event = previous
+            merged.append(asdict(event))
+        # Older Preview 3 caches used the start date in the identity of single events.
+        sources = {key: [row for row in rows if row["id"] not in aliases] for key, rows in sources.items()}
+        sources[key] = merged
         if sum(map(len, sources.values())) > 2 * MAX_EVENTS:
             raise RuntimeError("В календаре больше 2000 событий. Очистите список или импортируйте меньший период.")
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -299,12 +325,18 @@ class CalendarStore:
         return len(events)
 
     def events(self):
-        unique = {row["id"]: CalendarEvent(**row) for rows in self._read().values() for row in rows}
+        unique = {}
+        for rows in self._read().values():
+            for row in rows:
+                event = CalendarEvent(**row)
+                previous = unique.get(event.id)
+                if previous is None or (event.sequence, event.stamp) >= (previous.sequence, previous.stamp):
+                    unique[event.id] = event
         return sorted(unique.values(), key=lambda event: event.start)
 
     def find(self, identifier):
         for event in self.events():
-            if event.id == identifier:
+            if event.id == identifier or event.legacy_id == identifier:
                 return event
         raise RuntimeError("Событие больше не доступно в календаре текущего профиля.")
 

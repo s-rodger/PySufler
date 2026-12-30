@@ -75,3 +75,21 @@ class CalendarTests(unittest.TestCase):
         self.assertEqual(platform_for("https://dion.vc.evil.example/a"), "")
         self.assertEqual(platform_for("https://meet.dion.vc/a"), "DION")
         self.assertEqual(platform_for("https://teams.microsoft.com/l/test"), "Microsoft Teams")
+
+    def test_move_updates_identity_across_exports_and_ignores_stale_revision(self):
+        from pysufler.streaming import CancellationToken
+        local = Library(self.root, {"active_profile_id": "one"})
+        store = CalendarStore(local)
+        old = "UID:synthetic-1\r\nDTSTART:20261231T100000Z\r\nSEQUENCE:1\r\nSUMMARY:Исходная"
+        self.path.write_bytes(calendar(old))
+        store.import_file(self.path, CancellationToken())
+        first, = store.events()
+        renamed = self.root / "updated.ics"
+        renamed.write_bytes(calendar(old.replace("T100000Z", "T110000Z").replace("SEQUENCE:1", "SEQUENCE:2")
+                                     .replace("Исходная", "Перенесённая")))
+        store.import_file(renamed, CancellationToken())
+        store.import_file(self.path, CancellationToken())
+        updated, = store.events()
+        self.assertEqual(updated.id, first.id)
+        self.assertEqual(updated.start, "2026-12-31T11:00:00+00:00")
+        self.assertEqual(updated.title, "Перенесённая")

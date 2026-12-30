@@ -8,11 +8,18 @@
   #define ReleaseVersion "2.5.0-rc.1"
 #endif
 #ifdef Preview27
-  #define ProductName "PySufler 2.7 Preview 3"
-  #define ProductId "3890AE96-D43D-4D04-8BE6-0283EC9318B4"
-  #define ProductFolder "PySufler 2.7 Preview 3"
+  #ifdef RC27
+    #define ProductName "PySufler 2.7 RC1"
+    #define ProductFolder "PySufler 2.7 RC1"
+    #define ProductNumeric "2.7.0.10"
+    #define ProductId "C787F548-8120-47B6-B16C-31B09B37BF7E"
+  #else
+    #define ProductName "PySufler 2.7 Preview 3"
+    #define ProductFolder "PySufler 2.7 Preview 3"
+    #define ProductNumeric "2.7.0.3"
+    #define ProductId "3890AE96-D43D-4D04-8BE6-0283EC9318B4"
+  #endif
   #define DataName "PySufler-2.7-Desktop\PySufler"
-  #define ProductNumeric "2.7.0.3"
 #elif defined(Final26)
   #define ProductName "PySufler " + ReleaseVersion
   #define ProductId "833DA123-CCB8-49EB-B84D-EB627D8A87B4"

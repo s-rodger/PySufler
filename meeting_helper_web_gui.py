@@ -3,6 +3,7 @@ import sys
 
 
 def main():
+    handoff = False
     if len(sys.argv) > 2 and sys.argv[1] == "--document-worker":
         from pysufler.documents import main as extract
         extract(sys.argv[2:])
@@ -28,19 +29,27 @@ def main():
                 kernel.CloseHandle(handle)
         elif ctypes.get_last_error() != 87:  # Parent already exited.
             raise SystemExit(2)
+        handoff = True
     if len(sys.argv) > 1 and sys.argv[1] == "--diarization-worker":
         from pysufler.diarization_worker import run_cli as diarize
         raise SystemExit(diarize(sys.argv[2:]))
     import os
     from pysufler.app_info import appdata_base, appdata_namespace, build_info
 
-    os.environ["APPDATA"] = str(appdata_base() / appdata_namespace(build_info()["version"]))
+    base = appdata_base()
+    release = build_info()["version"]
+    os.environ["APPDATA"] = str(base / appdata_namespace(release))
+    migration_requested = "--migrate-2.6.1" in sys.argv
+    if migration_requested:
+        sys.argv.remove("--migrate-2.6.1")
     if "--classic" in sys.argv:
         sys.argv.remove("--classic")
         from meeting_helper_modern_gui import main as launch
-    else:
-        from pysufler.web_window import main as launch
-    return launch()
+        return launch()
+    from pysufler.web_window import main as launch
+
+    legacy = base / appdata_namespace("2.6.1") / "PySufler"
+    return launch(migration=legacy if release.startswith("2.7.") and (migration_requested or handoff) else None)
 
 if __name__ == "__main__":
     raise SystemExit(main())
