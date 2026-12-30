@@ -65,6 +65,17 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
   const [dialogSources,setDialogSources]=useState(false)
   const [split,setSplit] = useState(state.ui.split)
   const compact=state.ui.mode==='compact', folded=compact&&!!state.ui.compactQuestionCollapsed
+  const [tight,setTight]=useState(false)
+  const [toolsOverride,setToolsOverride]=useState<boolean|null>(null)
+  const toolsOpen=toolsOverride??!(tight||compact)
+  useEffect(()=>{
+    const media=window.matchMedia?.('(max-width: 740px), (max-height: 760px)')
+    if(!media)return
+    const update=()=>{setTight(media.matches);setToolsOverride(null)}
+    update()
+    media.addEventListener('change',update)
+    return ()=>media.removeEventListener('change',update)
+  },[])
   const source=state.answerSource||'llm'
   const [approveAuto,setApproveAuto]=useState(false)
   const [prepare,setPrepare]=useState(false)
@@ -96,12 +107,20 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
     const up = () => { target.removeEventListener('pointermove',move);target.removeEventListener('pointerup',up);void send('ui:update',{split:splitRef.current}) }
     target.addEventListener('pointermove',move);target.addEventListener('pointerup',up)
   }
-  return <div className={`assistant-page ${folded?'question-folded':''}`} style={{'--question-font':`${state.ui.questionFont||17}px`,'--answer-font':`${state.ui.answerFont||17}px`} as React.CSSProperties}>
+  return <div className={`assistant-page ${folded?'question-folded':''} ${tight||compact?'assistant-layout-tight':''}`} style={{'--question-font':`${state.ui.questionFont||17}px`,'--answer-font':`${state.ui.answerFont||17}px`} as React.CSSProperties}>
     <div className="assistant-body">
+    <div className="assistant-tools-bar">
+      <Button variant="ghost" aria-expanded={toolsOpen} aria-controls="assistant-tools"
+        onClick={()=>setToolsOverride(!toolsOpen)}><ChevronRight size={15}/>Панели и устройства</Button>
+      {tight&&!compact&&<Button variant="ghost" onClick={()=>void send('window:mode')}><Expand size={15}/>Компактный режим</Button>}
+      {!toolsOpen&&(state.stt?.state==='error'||state.ai?.state==='error')&&
+        <span className="failed" role="status">{state.stt?.state==='error'?state.stt.message:state.ai?.message}</span>}
+    </div>
+    <div id="assistant-tools" className="assistant-tools" hidden={!toolsOpen}>
     <ServiceStatus state={state} send={send}/>
-    <ConversationWorkspace key={state.activeProfile} state={state} send={send}/>
+    <ConversationWorkspace key={'workspace:'+state.activeProfile} state={state} send={send}/>
     <AgentContext state={state}/>
-    {state.meeting?.intelligence&&<LiveIntelligence key={state.activeProfile} digest={state.meeting.intelligence}
+    {state.meeting?.intelligence&&<LiveIntelligence key={'live:'+state.activeProfile} digest={state.meeting.intelligence}
       send={send} recording={state.audio.recording} processing={state.stt?.state==='processing'}
       busy={state.generating} compact={compact}
       owner={state.profiles.find(p=>p.id===state.activeProfile)?.settings.meeting_owner}
@@ -160,7 +179,6 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
     {state.ui.mode !== 'compact' && <div className="source-toolbar">
       <div className="source-card"><div className="source-title"><Mic size={16}/><strong>MIC</strong><small>{sourceState(state.config.mic_enabled,state.audio.micOpen,state.audio.micLevel,state.audio.recording)}</small><Meter value={state.audio.micLevel}/><Toggle label="Включить MIC" checked={state.config.mic_enabled} disabled={state.audio.recording||state.capture?.active} onChange={v=>updateSource('mic_enabled',v)}/></div><Combo searchable label="Устройство микрофона" value={String(state.config.input_device ?? 'auto')} options={deviceOptions(false)} disabled={state.audio.recording||state.capture?.active} onChange={id=>void send('settings:save',{input_device:id==='auto'?null:Number(id)})}/></div>
       <div className="source-card"><div className="source-title"><Monitor size={16}/><strong>SYS</strong><small>{sourceState(state.config.system_audio_enabled,state.audio.sysOpen,state.audio.sysLevel,state.audio.recording)}</small><Meter value={state.audio.sysLevel}/><Toggle label="Включить SYS" checked={state.config.system_audio_enabled} disabled={state.audio.recording||state.capture?.active} onChange={v=>updateSource('system_audio_enabled',v)}/></div><Combo searchable label="Устройство системного звука" value={String(state.config.system_audio_device ?? 'auto')} options={deviceOptions(true)} disabled={state.audio.recording||state.capture?.active} onChange={id=>void send('settings:save',{system_audio_device:id==='auto'?null:Number(id)})}/></div>
-      <div className="record-control"><Button title={recordHint} variant={state.audio.recording?'danger':'primary'} disabled={!state.audio.recording && !state.config.mic_enabled && !state.config.system_audio_enabled} onClick={()=>void send('record:toggle')}>{state.audio.recording?<Square size={15}/>:<Mic size={17}/>}<span>{state.audio.recording?'Остановить':state.capture?.active?'Суфлёр':'Запись'}</span></Button><span className={`timer ${state.audio.recording?'active':''}`}>{state.audio.recording&&<i/>}{clock(state.audio.seconds)}</span></div>
     </div>}
     {(state.dialogue||state.sttRetry&&!state.audio.recording||state.generating&&state.lookupStatus)&&<div className="stage3-actions dialogue-controls">
       {state.dialogue&&<>
@@ -192,10 +210,11 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
         <Toggle label="Разрешить память и MCP" checked={dialogSources} onChange={setDialogSources}/></div>
       {dialogSources&&<p>По соответствующему вопросу найденные сведения передаются активной прямой модели. MCP вызывает только операции с выданным разрешением на конкретный объект.</p>}
     </Confirm>}
-    {state.meeting&&<MeetingControls key={state.activeProfile} quick={!!state.ui.quickAnswers} meeting={state.meeting} recording={state.audio.recording}
+    {state.meeting&&<MeetingControls key={'meeting:'+state.activeProfile} quick={!!state.ui.quickAnswers} meeting={state.meeting} recording={state.audio.recording}
       generating={state.generating} send={send} onSelect={async id=>{
         if(await send('meeting:select',{id})&&folded)void send('ui:update',{compactQuestionCollapsed:false})
       }}/>}
+    </div>
     <div ref={panel} className="work-panels" style={{gridTemplateRows:folded?'44px 0 minmax(var(--afloor,160px),1fr)':compact?`minmax(var(--qfloor,95px),${split}fr) 10px minmax(var(--afloor,200px),${100-split}fr)`:`minmax(var(--qfloor,110px),${split}fr) 10px minmax(var(--afloor,160px),${100-split}fr)`}}>
       <section className="text-panel question-panel"><header><div><span className="panel-icon"><MessageSquare size={16}/></span><h2>Вопрос</h2>{compact&&<IconButton label={folded?'Развернуть вопрос':'Свернуть вопрос'} onClick={()=>void send('ui:update',{compactQuestionCollapsed:!folded})}><ChevronRight size={16}/></IconButton>}{state.audio.recording&&<span className="badge live">LIVE</span>}</div><div>{state.questionEdited&&state.transcript&&state.transcript!==question&&<IconButton label="Вставить распознанный текст" onClick={()=>void send('question:transcript')}><ArrowDownToLine size={16}/></IconButton>}<IconButton label="Копировать вопрос" disabled={!question} onClick={()=>void send('clipboard:copy',{field:'question'})}><Copy size={16}/></IconButton></div></header>
         <textarea ref={questionArea} aria-label="Вопрос помощнику" placeholder="Напишите вопрос или включите запись…" value={question} onChange={e=>{setQuestion(e.target.value);void send('question:set',{text:e.target.value})}}/>
@@ -208,7 +227,7 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
       </section>
       <div className="split-handle" role="separator" aria-label="Изменить размеры панелей" aria-orientation="horizontal" aria-valuenow={Math.round(split)} tabIndex={0} data-split={split} onPointerDown={moveSplit} onKeyDown={e=>{if(['ArrowUp','ArrowDown'].includes(e.key)){e.preventDefault();const n=Math.max(25,Math.min(70,split+(e.key==='ArrowDown'?3:-3)));setSplit(n);void send('ui:update',{split:n})}}}><span/></div>
       <section className="text-panel answer-panel"><header><div><span className="panel-icon accent"><Sparkles size={16}/></span><h2>Ответ</h2>{state.generating&&<span className="badge"><LoaderCircle className="spin" size={12}/> Формируется</span>}</div><div className="speech-controls"><SpeechControls speech={state.speech} send={send} disabled={!state.answer||state.generating} compact={state.ui.mode==='compact'}/><IconButton label="Копировать ответ" disabled={!state.answer} onClick={()=>void send('clipboard:copy',{field:'answer'})}><Copy size={16}/></IconButton></div></header>
-        <div ref={answer} onScroll={e=>{const el=e.currentTarget;followAnswer.current=el.scrollHeight-el.scrollTop-el.clientHeight<60}} className="answer-content" tabIndex={0} aria-label="Ответ помощника" aria-live={state.generating?'off':'polite'}>{state.answer?<div className="prose"><SafeMarkdown text={state.answer} onCopy={text=>void send('clipboard:code',{text})}/>{state.generating&&<span className="cursor"/>}</div>:<div className="answer-empty"><span><Sparkles size={28}/></span><h3>Ответ появится здесь</h3><p>Запишите разговор или напишите своими словами.<br/>Помощник использует выбранный AI-профиль.</p></div>}
+        <div ref={answer} onScroll={e=>{const el=e.currentTarget;followAnswer.current=el.scrollHeight-el.scrollTop-el.clientHeight<60}} className="answer-content" tabIndex={0} aria-label="Ответ помощника" aria-busy={state.generating} aria-live={state.generating?'off':'polite'}>{state.answer?<div className="prose"><SafeMarkdown text={state.answer} onCopy={text=>void send('clipboard:code',{text})}/>{state.generating&&<span className="cursor"/>}</div>:state.generating?<p className="hint" role="status">Ожидаю первый фрагмент ответа…</p>:<div className="answer-empty"><h3>Ответ появится здесь</h3></div>}
           {state.generationUsage&&<details className="assistant-citations">
             <summary>Бюджет генерации{state.generationUsage.limitReached?' · исчерпан':''}</summary>
             <p>{[
@@ -264,7 +283,20 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
       </section>
     </div>
     </div>
-    <div className="assistant-actions"><Button variant="ghost" onClick={()=>{setQuestion('');void send('session:clear')}} disabled={!question&&!state.answer&&!state.generating}><Trash2 size={16}/>Очистить</Button>{state.ui.mode==='compact'&&<Button title={recordHint} variant={state.audio.recording?'danger':''} onClick={()=>void send('record:toggle')} disabled={!state.audio.recording&&!state.config.mic_enabled&&!state.config.system_audio_enabled}>{state.audio.recording?<Square size={14}/>:<Mic size={15}/>} {state.audio.recording?'Стоп':state.capture?.active?'Суфлёр':'Запись'} {clock(state.audio.seconds)}</Button>}<div className="spacer"/>{state.generating?<Button variant="danger" onClick={()=>void send('answer:cancel')}><Square size={14}/>Остановить AI <kbd>Esc</kbd></Button>:<Button variant="primary" disabled={!question.trim()} onClick={()=>request()}><Sparkles size={17}/>Получить ответ <kbd>Ctrl ↵</kbd></Button>}</div>
+    <div className="assistant-actions">
+      <Button title={recordHint} variant={state.audio.recording||state.dialogue?'danger':''}
+        disabled={!state.dialogue&&!state.audio.recording&&!state.config.mic_enabled&&!state.config.system_audio_enabled}
+        onClick={()=>void send(state.dialogue?'record:dialogue':'record:toggle')}>
+        {state.audio.recording?<Square size={14}/>:<Mic size={15}/>}
+        {state.dialogue?'Завершить диалог':state.audio.recording?'Стоп записи':state.capture?.active?'Суфлёр':'Запись'} {clock(state.audio.seconds)}
+      </Button>
+      <IconButton label="Очистить" onClick={()=>{setQuestion('');void send('session:clear')}}
+        disabled={!question&&!state.answer&&!state.generating}><Trash2 size={16}/></IconButton>
+      <div className="spacer"/>
+      {state.generating?<Button variant="danger" onClick={()=>void send('answer:cancel')}>
+        <Square size={14}/>Остановить AI <kbd>Esc</kbd></Button>:<Button variant="primary" disabled={!question.trim()}
+        onClick={()=>request()}><Sparkles size={17}/>Получить ответ <kbd>Ctrl ↵</kbd></Button>}
+    </div>
   </div>
 }
 

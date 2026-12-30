@@ -78,6 +78,7 @@ export interface CalendarSyncView {
 export interface CalendarEvent {
   id:string; title:string; start:string; end:string; allDay:boolean; timeZone:string
   timeUncertain:boolean; invitees:string[]; platform:string; host:string
+  sources?:string[]; series?:string
 }
 export interface Segment {text:string; speaker:string; start:number|null; end:number|null; at:number; overlap?:string[]; speaker_manual?:boolean; speaker_change?:boolean}
 export interface Evidence {text:string;ref:number;refs?:number[];owner?:string;due?:string;at?:number}
@@ -120,6 +121,12 @@ export interface MemoryFact {
   previous?:{text:string;owner:string;due:string;status:string}
   event?:string
 }
+export interface CalendarPreparation {
+  event:string
+  discussions:{id:string;title:string;date:string;match:'series'|'title'|'terms';excerpt?:string}[]
+  groups:Record<string,MemoryFact[]>
+  ai?:{text:string;items:MemoryFact[];status:string}
+}
 export interface MemoryView {
   items:MemoryFact[]; more:boolean; owner:string; fts:boolean; meetings:{id:string;title:string}[]
   overview?:Record<string,MemoryFact[]>
@@ -153,6 +160,8 @@ export interface Library {
   liveSpeakers?:{names:string[];source:string;from:number;to:number}|null
   calendarEvents?:CalendarEvent[]
   calendarSync?:CalendarSyncView
+  calendarPreparation?:CalendarPreparation|null
+  noticeScope?:string
   queue?:MeetingQueueState
   dictionary?:DictionaryEntry[]
   suggestions?:{index:number; before:string; after:string}[]

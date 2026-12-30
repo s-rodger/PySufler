@@ -176,7 +176,7 @@ class Library:
             raise RuntimeError("Аудиодорожка недоступна.")
         return path
 
-    def search(self, query=""):
+    def search(self, query="", *, include_calendar=False):
         words = query.casefold().split()
         rows = []
         if not self.root.is_dir():
@@ -199,6 +199,9 @@ class Library:
                         continue
                 rows.append({**{k: meta[k] for k in ("id", "title", "date", "status", "duration", "tracks")},
                              "transcribed": bool(meta["segments"]), "analyzed": bool(meta.get("minutes"))})
+                if include_calendar:
+                    calendar = meta.get("calendar") or {}
+                    rows[-1]["calendar"] = {key: calendar.get(key, "") for key in ("title", "series")}
             except (OSError, RuntimeError, TypeError, ValueError, KeyError, AttributeError):
                 continue
         return sorted(rows, key=lambda x: x["date"], reverse=True)

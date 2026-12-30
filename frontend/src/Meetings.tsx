@@ -3,14 +3,14 @@ import { ArrowLeft, ArrowUpRight, AudioLines, BookOpen, CalendarDays, Check, Che
   FileText, FolderOpen, Headphones, ListChecks, LoaderCircle, LockKeyhole, MessageSquare, Mic, Monitor,
   Pause, Pencil, Play, RotateCcw, Save, Search, Send as SendIcon, Sparkles, Square, Upload, Users, X, AppWindow, Globe, RefreshCw } from 'lucide-react'
 import { Button, Combo, Confirm, Field, IconButton, Toggle } from './components'
-import type { CalendarEvent, CalendarSyncView, Evidence, Library, MeetingFile, MeetingStage, Recording, Segment, Send, State } from './types'
+import type { CalendarEvent, Evidence, Library, MeetingFile, MeetingStage, Recording, Segment, Send, State } from './types'
 import { SafeMarkdown } from './Markdown'
 import { MeetingDictionary, ProcessingOptions } from './MeetingProcessing'
 import { MeetingSpeakers, SpeakerBadge } from './MeetingSpeakers'
 import { MeetingVoices } from './MeetingVoices'
 import { MeetingQueue } from './MeetingQueue'
 import { ArchivedIntelligence, SmartMeetingPanel } from './MeetingIntelligence'
-import { CalendarAccounts } from './CalendarAccounts'
+import { CalendarPanel, MeetingBrief, planned } from './MeetingCalendar'
 
 type Props = {state:State; send:Send}
 type Tab = 'record'|'library'|'ask'|'queue'|'calendar'
@@ -54,71 +54,6 @@ function Track({label,sys,checked,toggle,level,locked,paused}:{label:string;sys:
     </div>
     <small>{!checked?'Выключен':paused?'На паузе':locked?(level>0?'Есть сигнал':'Тишина'):(sys?'Звук приложений через WASAPI':'Ваш голос')}</small>
   </div>
-}
-
-function planned(event:CalendarEvent) {
-  if(event.allDay)return new Date(event.start+'T00:00:00').toLocaleDateString('ru-RU')+' · Весь день'
-  if(event.timeUncertain)return event.start.replace('T',' ').slice(0,16)+' · '+event.timeZone+' не распознан'
-  if(!event.end)return date(event.start)
-  const start=new Date(event.start),end=new Date(event.end)
-  return date(event.start)+' — '+(start.toDateString()===end.toDateString()
-    ?end.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'}):date(event.end))
-}
-
-function eventBoundary(event:CalendarEvent, end=false) {
-  const value=end&&event.end?event.end:event.start
-  const local=new Date(event.allDay?value+'T00:00:00':value)
-  if(end&&event.allDay&&!event.end)local.setDate(local.getDate()+1)
-  return local.getTime()
-}
-
-function CalendarPanel({events,sync,busy,send,prepare,confirm}:{events:CalendarEvent[];sync?:CalendarSyncView;busy:boolean;send:Send;
-  prepare:(event:CalendarEvent)=>void;confirm:(dialog:Dialog)=>void}){
-  const [offset,setOffset]=useState(0)
-  const [period,setPeriod]=useState<'upcoming'|'completed'|'uncertain'>('upcoming')
-  const now=Date.now(),pageSize=12
-  const classify=(event:CalendarEvent)=>event.timeUncertain?'uncertain':eventBoundary(event,true)>now?'upcoming':'completed'
-  const ordered=events.filter(event=>classify(event)===period).sort((a,b)=>
-    (period==='completed'?-1:1)*(eventBoundary(a)-eventBoundary(b)))
-  const start=Math.min(offset,Math.max(0,Math.floor((ordered.length-1)/pageSize)*pageSize))
-  const upcoming=period==='upcoming'?ordered[0]:undefined
-  return <section className="calendar-panel" aria-label="Календарь совещаний">
-    <div className="rec-buttons">
-      <Button variant="primary" disabled={busy} onClick={()=>{setOffset(0);void send('library:calendarImport')}}><Upload size={15}/>Импортировать ICS</Button>
-      {!!events.length&&<Button variant="ghost" disabled={busy} onClick={()=>confirm({
-        title:'Очистить локальный календарь?',body:'Импортированные события будут удалены из приложения. Исходные ICS и записи встреч сохранятся.',
-        destructive:true,action:'Очистить',run:()=>{setOffset(0);void send('library:calendarClear',{confirmed:true})}
-      })}>Очистить импорт ICS</Button>}
-    </div>
-    {sync&&<CalendarAccounts view={sync} send={send} confirm={confirm}/>}
-    {!events.length&&<p className="hint">Импортируйте ICS или добавьте подключение, чтобы подготовить карточку встречи.</p>}
-    {!!events.length&&<div className="archive-tabs" aria-label="Период календаря">
-      {([['upcoming','Предстоящие'],['completed','Завершённые'],['uncertain','Неопределённое время']] as const)
-        .filter(([id])=>id!=='uncertain'||events.some(event=>classify(event)===id))
-        .map(([id,label])=><button key={id} aria-pressed={period===id} onClick={()=>{setPeriod(id);setOffset(0)}}>{label}</button>)}
-    </div>}
-    {!!events.length&&!ordered.length&&<p className="hint">В этом разделе пока нет событий.</p>}
-    {ordered.slice(start,start+pageSize).map(event=><article key={event.id} className="calendar-event">
-      <div>
-        <h3>{event.title}</h3>
-        <small>{[planned(event),event.platform,event.id===upcoming?.id?'Ближайшая встреча':''].filter(Boolean).join(' · ')}</small>
-        {!!event.invitees.length&&<details><summary>Приглашены · {event.invitees.length}</summary>
-          <ul>{event.invitees.map(name=><li key={name}>{name}</li>)}</ul></details>}
-      </div>
-      <div className="rec-buttons">
-        <Button disabled={busy} onClick={()=>prepare(event)}>Подготовить запись</Button>
-        {event.host&&<Button variant="ghost" disabled={busy} onClick={()=>confirm({
-          title:'Открыть конференцию в браузере?',body:`В браузере откроется ссылка из календаря на ${event.host}. Нажмите «Открыть», чтобы продолжить.`,
-          action:'Открыть',run:()=>void send('library:calendarOpen',{id:event.id,confirmed:true})
-        })}>Открыть конференцию <ArrowUpRight size={14}/></Button>}
-      </div>
-    </article>)}
-    {ordered.length>pageSize&&<div className="rec-buttons">
-      <Button disabled={start===0} onClick={()=>setOffset(start-pageSize)}>Назад</Button>
-      <small>{start+1}–{Math.min(start+pageSize,ordered.length)} из {ordered.length}</small>
-      <Button disabled={start+pageSize>=ordered.length} onClick={()=>setOffset(start+pageSize)}>Далее</Button>
-    </div>}
-  </section>
 }
 
 function RecorderView({state,send,lib,visible,schedule,clearSchedule}:{state:State;send:Send;lib:Library;
@@ -206,6 +141,7 @@ export function Meetings({state,send,visible}:{visible:boolean}&Props){
   const lib=state.library
   const [tab,setTab]=useState<Tab>('record'),[query,setQuery]=useState(''),[question,setQuestion]=useState('')
   const [schedule,setSchedule]=useState<CalendarEvent|null>(null)
+  const [brief,setBrief]=useState<CalendarEvent|null>(null)
   const [listPage,setListPage]=useState(0)
   const [chosen,setChosen]=useState<Map<string,string>>(new Map()), [prompt,setPrompt]=useState<Dialog|null>(null)
   const [pendingSeek,setPendingSeek]=useState<Seek|null>(null)
@@ -226,7 +162,7 @@ export function Meetings({state,send,visible}:{visible:boolean}&Props){
     wasRecording.current=recording
   },[recording])
   useEffect(()=>{
-    setChosen(new Map());setQuery('');setQuestion('');setPrompt(null);setPendingSeek(null);setUnsaved(false);setSchedule(null)
+    setChosen(new Map());setQuery('');setQuestion('');setPrompt(null);setPendingSeek(null);setUnsaved(false);setSchedule(null);setBrief(null)
   },[lib?.folder])
   useEffect(()=>{if(!visible&&state.capture?.playing)void send('library:stopPreview')},[visible,state.capture?.playing,send])
   useEffect(()=>{if(lib?.current)setTab('library')},[lib?.current?.id])
@@ -239,6 +175,8 @@ export function Meetings({state,send,visible}:{visible:boolean}&Props){
   },[memorySeek?.nonce])
   if(!lib)return null
   const current=lib.current, busy=!!lib.busy
+  const notice=lib.noticeScope!=='memory'
+  const preparation=brief&&lib.calendarPreparation?.event===brief.id?lib.calendarPreparation:undefined
   const pageSize=40, page=Math.min(listPage,Math.max(0,Math.ceil(lib.items.length/pageSize)-1))
   const cancelled=!busy&&lib.message==='Действие отменено'
   const change=(next:Tab)=>{
@@ -264,15 +202,17 @@ export function Meetings({state,send,visible}:{visible:boolean}&Props){
       </div>
       <span className="archive-scope" title={active.name}><LockKeyhole size={14}/><span>{active.name}</span></span>
     </div>
-    {(lib.message||lib.error||busy)&&<div className={'archive-note'+(lib.error?' failed':cancelled?' cancelled':busy?' pending':'')} role={lib.error?'alert':'status'}>
+    {notice&&(lib.message||lib.error||busy)&&<div className={'archive-note'+(lib.error?' failed':cancelled?' cancelled':busy?' pending':'')} role={lib.error?'alert':'status'}>
       {busy?<LoaderCircle className="spin" size={17}/>:lib.error||cancelled?<Circle size={13}/>:<Check size={16}/>}
-      <span>{lib.error||lib.message}</span>{busy&&<Button onClick={()=>void send('library:cancel')}>Отменить</Button>}
+      <span>{lib.error||lib.message}</span>{busy?<Button onClick={()=>void send('library:cancel')}>Отменить</Button>:
+        lib.error&&<IconButton label="Скрыть ошибку раздела" onClick={()=>void send('library:dismissNotice')}><X size={15}/></IconButton>}
     </div>}
     {tab==='record'&&<RecorderView key={schedule?.id||'manual'} state={state} send={send} lib={lib}
       visible={visible&&initialized.current}
       schedule={schedule} clearSchedule={()=>setSchedule(null)}/>}
     {tab==='calendar'?<CalendarPanel events={lib.calendarEvents||[]} sync={lib.calendarSync} busy={busy} send={send}
-      prepare={event=>{setSchedule(event);change('record')}} confirm={setPrompt}/>:
+      prepare={event=>{setSchedule(event);change('record')}} confirm={setPrompt}
+      brief={event=>{setBrief(event);void send('library:calendarPrepare',{id:event.id})}}/>:
     tab==='queue'&&lib.queue&&!recording?<MeetingQueue queue={lib.queue} send={send} visit={go} disabled={busy}/>:tab==='library'&&current&&!recording?<MeetingDetail key={current.id} visible={visible} state={state} send={send} item={current} lib={lib}
       confirm={setPrompt} back={()=>change('library')} setDirty={setUnsaved} initialSeek={pendingSeek}/>:!recording&&<>
       {tab==='ask'&&<section className="ask-box">
@@ -325,6 +265,19 @@ export function Meetings({state,send,visible}:{visible:boolean}&Props){
         <Button disabled={(page+1)*pageSize>=lib.items.length||busy} onClick={()=>setListPage(page+1)}>Следующие встречи</Button>
       </div>}
     </>}
+    {visible&&brief&&<MeetingBrief event={brief} data={preparation} busy={lib.busy==='calendarPrepare'}
+      error={notice?lib.error:undefined} onClose={()=>setBrief(null)} cancel={()=>void send('library:cancel')}
+      openMeeting={id=>{setBrief(null);go(id)}} openQuote={(row,ref)=>{
+        setBrief(null);void send('library:memorySource',{id:row.id,ref,play:false})
+      }}
+      analyze={active.settings.llm_model&&preparation&&['decisions','open','blockers','questions','conflicts']
+        .some(key=>!!preparation.groups[key]?.length)?()=>setPrompt({
+          title:'Передать подтверждённые записи модели?',
+          body:`До восьми записей и название встречи будут переданы в профиль «${active.name}», модель «${active.settings.llm_model}». Аудио и неподтверждённые сведения останутся локально.`,
+          action:'Отправить',run:()=>void send('library:calendarPrepareAI',{
+            id:brief.id,confirmed:true,profileId:active.id,model:active.settings.llm_model
+          }),
+        }):undefined}/>}
     {visible&&prompt&&<Confirm title={prompt.title} variant={prompt.destructive?'danger':'primary'} onCancel={()=>setPrompt(null)} confirm={prompt.action} onConfirm={()=>{setPrompt(null);prompt.run()}}>{prompt.body}</Confirm>}
   </div>
 }

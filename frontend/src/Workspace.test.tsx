@@ -237,6 +237,7 @@ describe('Stage4 meeting controls', () => {
       sources: [{connection: 'Документы', tool: 'read_docs'}, 'Протокол встречи'],
     }]}
     const {rerender} = render(<Workspace state={state} send={send}/>)
+    fireEvent.click(screen.getByRole('button',{name:'Панели и устройства'}))
     const controls = within(screen.getByRole('region', {name: 'Встреча'}))
     expect(controls.getByRole('status').textContent).toBe('Автоответы на паузе')
     const disclosure = controls.getByRole('button', {name: /Вопросы и контекст/})

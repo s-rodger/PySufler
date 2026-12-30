@@ -185,7 +185,7 @@ export function MeetingMemory({state,send,visit}:{state:State;send:Send;visit:()
         onClick={()=>{const next={...applied,status:id==='overdue'?'':id,deadline:id==='overdue'?'overdue':'',offset:0}
           setApplied(next);setFilters(next);void execute('Search',{},tab,next)}}>{label}</button>)}
     </nav>}
-    <div className="archive-note" role={lib.error?'alert':'status'}>{lib.error||lib.message||(view?.fts===false?'Локальный поиск без FTS5':'Данные профиля · '+(active?.name||''))}
+    <div className="archive-note" role={lib.noticeScope!=='meetings'&&lib.error?'alert':'status'}>{(lib.noticeScope!=='meetings'&&(lib.error||lib.message))||(view?.fts===false?'Локальный поиск без FTS5':'Данные профиля · '+(active?.name||''))}
       {(lib.busy==='memory'||lib.busy==='memoryIndex')&&<Button onClick={()=>void send('library:cancel')}>Отменить</Button>}</div>
     {!!chips.length&&<div className="memory-chips" aria-label="Активные фильтры">{chips.map(([key,label])=><button type="button" key={key}
       disabled={busy} onClick={()=>remove(key)} aria-label={'Снять фильтр '+label}>{label}<X size={14}/></button>)}</div>}
@@ -223,7 +223,7 @@ export function MeetingMemory({state,send,visit}:{state:State;send:Send;visit:()
             <Field label="Embeddings-модель"><input maxLength={120} value={semanticModel} onChange={e=>setSemanticModel(e.target.value)}/></Field>
             <label><input type="checkbox" checked={semanticEnabled} onChange={e=>setSemanticEnabled(e.target.checked)}/> Включить семантический поиск</label>
             {active?.scope==='work'&&<p>Используйте embeddings на разрешённом HTTPS-шлюзе рабочего AI-профиля.</p>}
-            {(lib.error||lib.message)&&<p role="status">{lib.error||lib.message}</p>}
+            {lib.noticeScope!=='meetings'&&(lib.error||lib.message)&&<p role="status">{lib.error||lib.message}</p>}
             <Button disabled={busy} onClick={()=>void execute('Embeddings',{url:semanticUrl,model:semanticModel,api:semanticApi,enabled:semanticEnabled},tab,applied)}>Сохранить параметры embeddings</Button>
             <div className="rec-buttons">
               <Button disabled={busy||!view?.embeddings?.model} onClick={()=>void execute('EmbeddingProbe',{},tab,applied)}>Проверить подключение</Button>

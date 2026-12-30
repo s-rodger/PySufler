@@ -211,6 +211,8 @@ class MeetingBridge(QObject):
     def reset(self):
         self.application_sources = []
         self.calendar_events = []
+        self.calendar_preparation = None
+        self.notice_scope = ""
         self.live_speakers = None
         self._intelligence_review = None
         if hasattr(self, "live_sources"):
@@ -313,6 +315,7 @@ class MeetingBridge(QObject):
                     dictionary=self._dictionary(),
                     calendarEvents=self.calendar_events,
                     calendarSync=self.calendar_sync.public(),
+                    calendarPreparation=self.calendar_preparation, noticeScope=self.notice_scope,
                     applicationAudio=application_audio.supported(), audioApplications=self.application_sources,
                     liveSpeakers=self.live_speakers if self.writer else None,
                     folder=str(self.lib.root) if self.lib else "")
@@ -506,10 +509,12 @@ class MeetingBridge(QObject):
     def _emit(self):
         self.backend._emit({"library": self.state(), "capture": self.meters()})
 
-    def emit_activity(self):
+    def emit_activity(self, *, include_scope=False):
         # Progress and seek events must not serialize the transcript or protocol.
-        self.backend._emit({"library": {"message": self.message, "error": self.error,
-                                        "busy": self.job}, "capture": self.meters()})
+        patch = {"message": self.message, "error": self.error, "busy": self.job}
+        if include_scope:
+            patch["noticeScope"] = self.notice_scope
+        self.backend._emit({"library": patch, "capture": self.meters()})
 
     def tick(self, now):
         self._tick_batch(now)
@@ -852,6 +857,8 @@ class MeetingBridge(QObject):
         self.job, self.token = "", None
         self.workflow_state = None
         self.message, self.error = result.get("message", ""), result.get("error", "")
+        if "calendarPreparation" in result:
+            self.calendar_preparation = result["calendarPreparation"]
         if kind == "audioApplications":
             self.application_sources = result.get("audioApplications", [])
         if kind == "liveSpeakers" and self.writer and result.get("meeting") == self.writer.meta["id"]:
@@ -1514,6 +1521,11 @@ class MeetingBridge(QObject):
         lib = self.lib
         config = dict(self.backend.settings)
         capture = self.backend.session.audio
+        if action == "dismissNotice":
+            self.message = self.error = ""
+            return
+        if action not in ("cancel", "stopPreview") and not self.token:
+            self.notice_scope = "memory" if action.startswith("memory") and action != "memorySource" else "meetings"
         if action.startswith("queue"):
             self._queue_action(action, data, lib, config)
             return
@@ -1568,7 +1580,31 @@ class MeetingBridge(QObject):
             return
         if action.startswith("calendar"):
             store = CalendarStore(lib)
-            if action == "calendarImport":
+            if action in ("calendarPrepare", "calendarPrepareAI"):
+                event = store.find(data.get("id"), self.calendar_sync.events())
+                ai = action == "calendarPrepareAI"
+                if ai and (data.get("confirmed") is not True
+                           or data.get("profileId") != config.get("active_profile_id")
+                           or not config.get("llm_model") or data.get("model") != config["llm_model"]):
+                    raise RuntimeError("Подтвердите отправку в текущую модель активного профиля.")
+                if not ai:
+                    self.calendar_preparation = None
+                systems = [row["term"] for row in self._dictionary() if row["kind"] == "system"]
+
+                def prepare(token, _):
+                    index = memory.MeetingMemory(lib)
+                    index.refresh(token, systems)
+                    result = memory.prepare_event(index, event, token)
+                    if ai:
+                        groups = result["groups"]
+                        candidates = [row for key in ("decisions", "open", "blockers", "questions", "conflicts")
+                                      for row in groups[key]]
+                        unique = list({row["id"]: row for row in candidates}.values())
+                        result["ai"] = memory.answer(config, "Что уточнить перед встречей «" + event.title + "»?", unique, token)
+                    return {"calendarPreparation": result}
+
+                self._run("calendarPrepare", "Подбираю материалы в памяти встреч", prepare)
+            elif action == "calendarImport":
                 file, _ = QFileDialog.getOpenFileName(self.backend.parent(), "Импорт календаря",
                                                        "", "Календарь iCalendar (*.ics)")
                 if file:

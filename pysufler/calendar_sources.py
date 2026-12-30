@@ -1,5 +1,6 @@
 """ICS subscriptions and CalDAV/Nextcloud discovery and calendar queries."""
 import base64
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -52,7 +53,7 @@ def subscription(session, connection, account, token):
         state = {"ics": base64.b64encode(raw).decode("ascii"),
                  "etag": _conditional(reply.get("ETag")), "modified": _conditional(reply.get("Last-Modified"))}
     return {"calendars": [{"id": "ics", "name": account["name"]}],
-            "events": IcsSource.parse(raw), "subscription": state}
+            "events": [replace(event, sources=("ics",)) for event in IcsSource.parse(raw)], "subscription": state}
 
 
 def dav_calendars(session, connection, token):
@@ -120,7 +121,8 @@ def caldav(session, connection, account, token):
         for _, properties in xml_properties(raw, strict=True):
             item = properties.get(CAL + "calendar-data")
             if item is not None and item.text:
-                events.extend(IcsSource.parse(item.text.encode("utf-8")))
+                events.extend(replace(event, sources=(identifier,))
+                              for event in IcsSource.parse(item.text.encode("utf-8")))
                 if len(events) > MAX_EVENTS:
                     raise CalendarError("Получено больше 1000 событий. Уменьшите число выбранных календарей.")
     return {"calendars":[{"id":key,"name":label} for key, (_,label) in calendars.items()], "events":events}

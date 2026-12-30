@@ -213,6 +213,7 @@ describe('Stage3 assistant context and mutation approval', () => {
     state.integrations!.events=[{stage:'Поиск',state:'running',message:'Чтение документов'}];
     state.integrations!.sources=[{title:'Протокол',url:'https://example.test/meeting'},{title:'Небезопасный URL',url:'javascript:alert(1)'}];
     render(<Workspace state={state} send={sender()}/>);
+    click('Панели и устройства');
     expect(screen.getByText(/Поиск · running · Чтение документов/)).toBeTruthy();
     fireEvent.click(screen.getByText('Источники инструментов · 2'));
     expect(screen.getByRole('link',{name:'Протокол'}).getAttribute('href')).toBe('https://example.test/meeting');

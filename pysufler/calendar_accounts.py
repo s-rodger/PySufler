@@ -1,5 +1,5 @@
 """Calendar connections and last successful snapshots, scoped to the meeting library."""
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 import json
 import re
@@ -118,7 +118,15 @@ class CalendarAccounts:
         self.put(identifier, row)
 
     def events(self):
-        return [CalendarEvent(**event) for row in self.rows.values() for event in row["events"]]
+        events = []
+        for identifier, row in self.rows.items():
+            for entry in row["events"]:
+                event = CalendarEvent(**entry)
+                sources = tuple(f"{identifier}/{source}" for source in event.sources)
+                if not sources and len(row.get("cached_selection", ())) == 1:
+                    sources = (f"{identifier}/{row['cached_selection'][0]}",)
+                events.append(replace(event, sources=sources or (identifier,)))
+        return events
 
     def public(self):
         fields = ("provider", "name", "authorized", "auto", "interval", "selected",

@@ -21,6 +21,7 @@ class CalendarController(QObject):
         super().__init__(bridge)
         self.bridge = bridge
         self.store = self.active = None
+        self.pending = []
         self.error = ""
         self.completed.connect(self._receive)
         self.timer = QTimer(self)
@@ -42,6 +43,7 @@ class CalendarController(QObject):
         if self.active:
             self.active[2].cancel()
         self.active = self.store = None
+        self.pending.clear()
 
     def events(self):
         return self.store.events() if self.store else []
@@ -56,6 +58,7 @@ class CalendarController(QObject):
         if not self.store:
             raise CalendarError("Календарные подключения этого профиля недоступны.")
         if action == "calendarSyncCancel":
+            self.pending.clear()
             if self.active:
                 self.active[2].cancel()
             return
@@ -72,6 +75,9 @@ class CalendarController(QObject):
                 self._start(identifier)
         elif action == "calendarSyncRefresh":
             self._start(identifier)
+        elif action == "calendarSyncRefreshAll":
+            self.pending = [key for key, row in self.store.rows.items() if row["authorized"]]
+            self._next_refresh()
         elif action == "calendarSyncAuthorize":
             if data.get("confirmed") is not True:
                 raise CalendarError("Подтвердите вход в календарь через браузер.")
@@ -86,6 +92,16 @@ class CalendarController(QObject):
         else:
             raise CalendarError("Неизвестное действие календаря.")
         self.bridge.refresh_calendar()
+
+    def _next_refresh(self):
+        while self.pending:
+            identifier = self.pending.pop(0)
+            try:
+                self._start(identifier)
+                return
+            except CalendarError as exc:
+                row = dict(self.store.get(identifier), checked=now(), error=str(exc))
+                self.store.put(identifier, row)
 
     def _credentials(self, data):
         provider = data.get("provider")
@@ -178,4 +194,9 @@ class CalendarController(QObject):
                 store.save_snapshot(identifier, result)
         except (OSError, CalendarError, ValueError):
             self.error = "Не удалось сохранить обновление. Сохранённые события доступны."
+        try:
+            self._next_refresh()
+        except (OSError, CalendarError, ValueError):
+            self.pending.clear()
+            self.error = "Не удалось продолжить синхронизацию календарей."
         self.bridge.refresh_calendar()

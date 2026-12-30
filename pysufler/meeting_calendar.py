@@ -1,6 +1,6 @@
 """Local iCalendar import and contracts for optional conference providers."""
 from collections import defaultdict
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime, time, timedelta, timezone
 from hashlib import sha256
 import re
@@ -46,6 +46,8 @@ class CalendarEvent:
     sequence: int = 0
     stamp: str = ""
     legacy_id: str = ""
+    series: str = ""
+    sources: tuple[str, ...] = ()
 
     def public(self):
         return {key: value for key, value in asdict(self).items()
@@ -223,7 +225,12 @@ def _event(component, parent, uid, slot, start):
     legacy = sha256(f"{uid}\0{_occurrence_key(start)}".encode()).hexdigest()[:32] if slot == "single" else ""
     return CalendarEvent(sha256(f"{uid}\0{slot}".encode()).hexdigest()[:32],
                          _clean(raw_title, 180) or "Встреча без названия", _iso(start), finish, is_all_day,
-                         tzid, uncertain, invitees, platform, url, sequence, stamp, legacy)
+                         tzid, uncertain, invitees, platform, url, sequence, stamp, legacy,
+                         series_key(uid) if slot != "single" else "")
+
+
+def series_key(uid):
+    return sha256(str(uid).encode("utf-8")).hexdigest()[:32]
 
 
 class IcsSource:
@@ -331,12 +338,16 @@ class CalendarStore:
 
     def events(self, extra=()):
         unique = {}
-        for rows in (*self._read().values(), extra):
+        for rows, local in [(rows, True) for rows in self._read().values()] + [(extra, False)]:
             for row in rows:
                 event = row if isinstance(row, CalendarEvent) else CalendarEvent(**row)
                 previous = unique.get(event.id)
-                if previous is None or (event.sequence, event.stamp) >= (previous.sequence, previous.stamp):
-                    unique[event.id] = event
+                winner = (previous if previous and (previous.sequence, previous.stamp) > (event.sequence, event.stamp)
+                          else event)
+                sources = ("local",) if local else tuple(event.sources)
+                if previous:
+                    sources = (*previous.sources, *sources)
+                unique[event.id] = replace(winner, sources=tuple(dict.fromkeys(sources)))
         for event in tuple(unique.values()):
             if event.legacy_id and event.legacy_id != event.id:
                 unique.pop(event.legacy_id, None)

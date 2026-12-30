@@ -1,12 +1,13 @@
 """Read-only Google Calendar and Microsoft Graph event adapters."""
 from datetime import datetime, timezone
+from dataclasses import replace
 import re
 from urllib.parse import quote, urlencode
 
 from .calendar_oauth import json_reply
 from .calendar_sources import MAX_CALENDARS, period
 from .calendar_transport import CalendarError, identity, linked, request
-from .meeting_calendar import CalendarEvent, MAX_EVENTS, conference_url, platform_for
+from .meeting_calendar import CalendarEvent, MAX_EVENTS, conference_url, platform_for, series_key
 
 
 GOOGLE = "https://www.googleapis.com/calendar/v3"
@@ -65,7 +66,9 @@ def _event(item, provider, calendar):
                          start, end, all_day, str(start_data.get("timeZone", ""))[:100], False,
                          tuple(invitees), platform_for(link), link,
                          sequence if isinstance(sequence, int) else 0,
-                         _time(item.get("updated" if google else "lastModifiedDateTime")))
+                         _time(item.get("updated" if google else "lastModifiedDateTime")),
+                         series=series_key(uid if google else f"graph/{calendar}/{item.get('seriesMasterId')}")
+                         if recurring else "")
 
 
 def fetch(session, provider, account, access, token):
@@ -121,7 +124,7 @@ def fetch(session, provider, account, access, token):
         for row in pages(path, args, MAX_EVENTS):
             event = _event(row, provider, key)
             if event:
-                events.append(event)
+                events.append(replace(event, sources=(identifier,)))
                 if len(events) > MAX_EVENTS:
                     raise CalendarError("Получено больше 1000 событий. Уменьшите число выбранных календарей.")
     return {"calendars": [{"id": key, "name": label} for key, (_, label) in calendars.items()], "events": events}

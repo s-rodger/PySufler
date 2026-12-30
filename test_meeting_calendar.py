@@ -1,10 +1,13 @@
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from dataclasses import replace
 from pathlib import Path
 
 from pysufler.meeting_calendar import CalendarStore, IcsSource, conference_url, platform_for
 from pysufler.meeting_store import Library, Recorder
+from pysufler.meeting_memory import MeetingMemory, prepare_event
+from pysufler.streaming import CancellationToken
 
 
 def calendar(*events):
@@ -67,6 +70,52 @@ class CalendarTests(unittest.TestCase):
         self.assertEqual(store.events(), [])
         self.assertEqual(local.read(meta["id"])["calendar"]["title"], "Проверка")
         self.assertTrue(self.path.is_file())
+
+    def test_preparation_links_series_and_separates_conflicts_and_unconfirmed_facts(self):
+        events = IcsSource.parse(calendar(
+            "UID:demo\r\nDTSTART:20270107T100000Z\r\nRRULE:FREQ=WEEKLY;COUNT=3\r\nSUMMARY:Приёмка Маяка"),
+            now=self.now)
+        first, second, target = events
+        token = CancellationToken()
+        lib = Library(self.root, {"active_profile_id": "one"})
+        foreign = Library(self.root, {"active_profile_id": "two"})
+        def add(library, event, title, owner, due, delta):
+            task = f"{owner} сверит отчёт DEMO-12."
+            meta = library.create(title, ["file"], calendar=event.public())
+            when = datetime.fromisoformat(target.start) + timedelta(days=delta)
+            meta.update(date=when.isoformat(), status="ready", duration=20, segments=[
+                {"text":task,"speaker":"Спикер","start":0,"end":3},
+                {"text":"Кто повторит замер?","speaker":"Спикер","start":4,"end":7},
+            ], minutes={"actions":[{"text":task,"owner":owner,"due":due,"ref":1}],
+                        "questions":[{"text":"Кто повторит замер?","ref":2}]})
+            library.save(meta)
+            return meta["id"]
+        a = add(lib, first, "Проверка протокола", "Анна", "2027-01-19", -13)
+        b = add(lib, second, "Приёмка Маяка", "Ирина", "2027-01-20", -6)
+        add(foreign, second, "Приёмка Маяка", "Чужой профиль", "2027-01-20", -1)
+        index = MeetingMemory(lib)
+        index.refresh(token)
+        for identifier in (a, b):
+            task, = index.search({"meeting":identifier,"kind":"task"})["items"]
+            index.update(task["id"], {"confirmed":True,"status":"open","revision":task["revision"]})
+        result = prepare_event(index, target, token)
+        self.assertEqual([x["id"] for x in result["discussions"]], [b, a])
+        self.assertTrue(all(x["match"] == "series" for x in result["discussions"]))
+        self.assertEqual({row["owner"] for row in result["groups"]["conflicts"]}, {"Анна", "Ирина"})
+        self.assertEqual([row["refs"][0]["ref"] for row in result["groups"]["pending"]], [2, 2])
+        self.assertEqual(result["groups"]["questions"], [])
+        self.assertFalse(prepare_event(MeetingMemory(foreign), replace(target, series="", title="Другая встреча"), token)["discussions"])
+
+    def test_duplicate_in_local_and_remote_calendar_retains_both_sources(self):
+        token = CancellationToken()
+        self.path.write_bytes(calendar("UID:shared\r\nDTSTART:20261231T100000Z\r\nSUMMARY:Старое название"))
+        store = CalendarStore(Library(self.root, {"active_profile_id":"one"}))
+        store.import_file(self.path, token)
+        local, = store.events()
+        remote = replace(local, sequence=2, title="Перенесённое событие", sources=("other/calendar",))
+        merged, = store.events([remote])
+        self.assertEqual(merged.title, "Перенесённое событие")
+        self.assertEqual(merged.sources, ("local", "other/calendar"))
 
     def test_link_security_and_platform_domains(self):
         for bad in ("javascript:alert(1)", "file:///test", "https://teams.microsoft.com@evil.example/a",

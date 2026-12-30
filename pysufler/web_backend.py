@@ -1402,7 +1402,15 @@ class WebBackend(QObject):
             return '{"ok":true}'
         except Exception as exc:
             message = str(exc) if isinstance(exc, RuntimeError) else "Не удалось выполнить действие. Проверьте параметры и доступ к локальным файлам."
-            self._error(message)
+            if action.startswith("library:calendarSync"):
+                self.library.calendar_sync.error = message
+                self.library.refresh_calendar()
+            elif action.startswith("library:"):
+                self.library.notice_scope = "memory" if action.startswith("library:memory") and action != "library:memorySource" else "meetings"
+                self.library.error = message
+                self.library.emit_activity(include_scope=True)
+            else:
+                self._error(message)
             return '{"ok":false}'
 
     def _dispatch(self, action, data):

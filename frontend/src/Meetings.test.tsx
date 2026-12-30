@@ -61,6 +61,26 @@ it('показывает обзор сразу и открывает допол�
 })
 
 describe('Локальные совещания',()=>{
+  it('готовит встречу по источникам текущего профиля и открывает реплику без воспроизведения',()=>{
+    const state=fixture(),send=vi.fn().mockResolvedValue(true)
+    const event={id:'demo',title:'Приёмка Маяка',start:'2035-04-04T10:00:00+03:00',end:'2035-04-04T10:45:00+03:00',
+      allDay:false,timeZone:'Europe/Moscow',timeUncertain:false,platform:'Zoom',host:'zoom.us',invitees:[],sources:['local']}
+    const row={id:'demo-fact',meeting:'prev',kind:'task',title:'Предыдущая приёмка',day:'2035-03-28',
+      text:'Подготовить отчёт',owner:'Ирина',due:'2035-04-04',due_date:'2035-04-04',task:'DEMO-1',project:'',
+      status:'open',confirmed:1,active:1,revision:1,refs:[{ref:1,at:0,quote:'Подготовить отчёт'}]}
+    state.library={items:[],current:null,error:'',message:'',busy:'',query:'',folder:'qa',codecs:{flac:true,mp4:false},calendarEvents:[event],
+      calendarPreparation:{event:event.id,discussions:[{id:'prev',title:'Предыдущая приёмка',date:'2035-03-28T10:00:00+03:00',match:'series'}],
+        groups:{open:[row]}}}
+    render(<Meetings visible state={state} send={send}/>)
+    press('Календарь')
+    press('Подготовиться к совещанию')
+    expect(send).toHaveBeenLastCalledWith('library:calendarPrepare',{id:'demo'})
+    expect(screen.getByText('45 мин · Zoom',{exact:false})).toBeTruthy()
+    press('Предыдущая приёмка · реплика 1')
+    expect(send).toHaveBeenLastCalledWith('library:memorySource',{id:'demo-fact',ref:1,play:false})
+    expect(send.mock.calls.some(([action])=>['library:start','library:calendarOpen','library:calendarPrepareAI'].includes(action))).toBe(false)
+  })
+
   it('подготавливает карточку из календаря без захвата и открытия ссылки',()=>{
     const state=fixture(),send=vi.fn().mockResolvedValue(true)
     state.library={items:[],current:null,error:'',message:'',busy:'',query:'',folder:'qa',

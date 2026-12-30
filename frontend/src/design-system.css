@@ -65,7 +65,7 @@
 .assistant-body :is(.service-status,.workspace-actions,.source-toolbar,.dialogue-controls,.compact-sources,.meeting-controls) { margin-block:0 }
 .assistant-body .stage3-context:has(.stage3-status>b:only-child):not(:has(details)) { padding:0; margin:0 }
 .assistant-body .assistant-memory-controls { gap:var(--space-2); padding-block:var(--space-1) }
-.assistant-body .source-toolbar { gap:var(--space-2) }
+.assistant-body .source-toolbar { gap:var(--space-2); grid-template-columns:repeat(2,minmax(0,1fr)) }
 .app-shell .assistant-body .source-card { padding:var(--space-2); border-radius:var(--card-radius); min-width:0 }
 .app-shell .assistant-body .source-title {
   display:grid; grid-template-columns:auto auto minmax(0,1fr) auto auto; align-items:center; gap:var(--space-1);
@@ -75,10 +75,33 @@
 .app-shell .assistant-body .source-title small { grid-column:3; grid-row:1 }
 .app-shell .assistant-body .source-title .toggle { margin:0 }
 .app-shell .assistant-body .source-card>.combo { max-width:100%; min-height:30px }
-.app-shell .assistant-body .record-control { min-width:0; gap:var(--space-1) }
-.app-shell .assistant-body .record-control>.button { height:auto; min-height:var(--control-height); padding:var(--space-2) var(--space-3) }
 .assistant-body .work-panels { --afloor:calc(86px + 1.6 * var(--answer-font,17px)) }
 .assistant-actions { border-top:1px solid var(--line); gap:var(--space-2) }
+.assistant-tools-bar,.assistant-tools { min-width:0 }
+.assistant-tools-bar { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-2) }
+.assistant-tools-bar .button[aria-expanded=true]>svg { transform:rotate(90deg) }
+.assistant-tools:not([hidden]) { display:flex; flex-direction:column; gap:var(--space-2) }
+.assistant-layout-tight .assistant-tools:not([hidden]) {
+  max-height: min(38vh,240px); overflow:auto; padding:var(--space-1); border:1px solid var(--line);
+  border-radius:var(--card-radius); scroll-padding:var(--space-2);
+}
+.assistant-layout-tight .assistant-tools>* { flex-shrink:0 }
+.assistant-page.assistant-layout-tight .assistant-body .work-panels {
+  --qfloor:calc(55px + 1.4 * var(--question-font,17px));
+  --afloor:calc(60px + 1.55 * var(--answer-font,17px));
+}
+.assistant-page.assistant-layout-tight .assistant-body .work-panels:has(.transcript-preview) {
+  --qfloor:calc(85px + 1.4 * var(--question-font,17px));
+}
+.calendar-toolbar>.combo { flex:1 1 190px; width:auto; min-width:0; max-width:100% }
+.calendar-sync-summary,.calendar-origin { color:var(--muted); overflow-wrap:anywhere }
+.calendar-sync-summary { display:flex; flex-wrap:wrap; gap:var(--space-2) var(--space-4) }
+.calendar-event .calendar-origin { display:block; margin-top:var(--space-1) }
+.modal.meeting-brief { width:min(770px,100%); max-height:calc(100dvh - 32px); overflow:auto }
+.meeting-brief .modal-content { display:grid; gap:var(--space-3); padding-block:var(--space-3) }
+.meeting-brief :is(h3,strong,small,p) { overflow-wrap:anywhere }
+.meeting-brief-fact { padding:var(--space-2) 0; border-top:1px solid var(--line) }
+.meeting-brief-fact .rec-buttons { margin-top:var(--space-1) }
 .app-shell.compact { --control-height:34px }
 .compact .assistant-body { gap:var(--space-1); padding-inline:var(--space-1) }
 .compact .assistant-body .assistant-memory-controls { gap:var(--space-1); padding:var(--space-1) }
@@ -88,9 +111,7 @@
 .compact .assistant-body .work-panels { --afloor:calc(78px + 1.55 * var(--answer-font,17px)) }
 
 @media(max-width:680px) {
-  .app-shell .assistant-body .source-toolbar { grid-template-columns:repeat(2,minmax(0,1fr)) }
-  .app-shell .assistant-body .record-control { flex-direction:row; justify-content:flex-start; grid-column:1/-1 }
-  .app-shell .assistant-body .record-control>.button { width:auto; margin-right:var(--space-2) }
+  .assistant-actions kbd { display:none }
   .profile-cards { grid-template-columns:repeat(auto-fit,minmax(min(100%,165px),1fr)); max-height: min(34vh,240px) }
 }
 @media(max-width:490px) {

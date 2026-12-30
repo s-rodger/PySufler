@@ -783,6 +783,68 @@ def prepare(memory, filters, vocabulary=(), *, report=False):
     return result
 
 
+def prepare_event(memory, event, token):
+    """Find prior discussions and display only evidence from the current library."""
+    def terms(title):
+        return {word for word in re.findall(r"[a-zа-я0-9]+(?:-\d+)?", memory_query.fold(title))
+                if len(word) > 2 and not word.isdecimal() and word not in {
+                    "встреча", "совещание", "созвон", "еженедельная", "ежедневная", "синхронизация"}}
+
+    def affinity(title):
+        title = title or ""
+        words = terms(title)
+        shared = event_terms & words
+        if event_terms and memory_query.fold(title).strip() == event_title:
+            return 2
+        return 1 if len(shared) >= 2 and len(shared) * 3 >= 2 * len(event_terms | words) else 0
+
+    before = datetime.fromisoformat(event.start).astimezone()
+    event_title = memory_query.fold(event.title).strip()
+    event_terms = terms(event.title)
+    history = []
+    for row in memory.library.search(include_calendar=True):
+        token.check()
+        if row["status"] not in ("ready", "recovered") or not row["transcribed"]:
+            continue
+        try:
+            if datetime.fromisoformat(row["date"]).astimezone() >= before:
+                continue
+        except ValueError:
+            continue
+        calendar = row["calendar"]
+        score = 3 if event.series and event.series == calendar["series"] else max(
+            affinity(row["title"]), affinity(calendar["title"]))
+        if score:
+            history.append((score, row))
+    history.sort(key=lambda hit: (hit[0], hit[1]["date"]), reverse=True)
+
+    discussions, confirmed, pending = [], [], []
+    for score, meeting in history[:6]:
+        token.check()
+        identifier = meeting["id"]
+        try:
+            excerpt = next((_text(row.get("text", ""), 200) for row in memory.library.read(identifier)["segments"]
+                            if row.get("text", "").strip()), "")
+        except (OSError, RuntimeError, ValueError):
+            excerpt = ""
+        discussions.append({key: meeting[key] for key in ("id", "title", "date")} |
+                           {"match": {3: "series", 2: "title", 1: "terms"}[score], "excerpt": excerpt})
+        confirmed.extend(memory.search({"meeting": identifier}, confirmed=True, historical=True,
+                                       limit=60, include_meetings=False)["items"])
+        pending.extend(memory.search({"meeting": identifier, "queue": True}, limit=8,
+                                     include_meetings=False)["items"])
+    current = [row for row in confirmed if not row.get("superseded_by") and row["status"] != "cancelled"]
+    groups = {
+        "decisions": [row for row in current if row["kind"] == "decision"][:8],
+        "open": [row for row in current if row["kind"] == "task" and row["status"] in ("open", "progress")][:10],
+        "blockers": [row for row in current if row["kind"] == "blocker" and row["status"] == "open"][:6],
+        "questions": [row for row in current if row["kind"] == "question" and row["status"] == "open"][:6],
+        "conflicts": visible_conflicts(confirmed)[:12],
+        "pending": pending[:8],
+    }
+    return {"event": event.id, "discussions": discussions, "groups": groups}
+
+
 def overview_counts(memory, filters, vocabulary=()):
     base = {**filters, "offset": 0}
     for key in ("status", "kind", "queue", "deadline", "unfinished", "mine"):

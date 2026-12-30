@@ -33,7 +33,6 @@ export function CalendarAccounts({view,send,confirm}:{view:CalendarSyncView;send
   return <details className="calendar-accounts">
     <summary>Подключения календаря{view.accounts.length>0&&' · '+view.accounts.length}</summary>
     <p className="hint">PySufler читает события и хранит последнюю успешную копию для работы без сети.</p>
-    {view.error&&<p role="alert" className="calendar-connection-error">{view.error}</p>}
     {view.accounts.map(account=>{
       const current=view.busy===account.id
       return <section className="calendar-connection" key={account.id} aria-label={account.name}>
