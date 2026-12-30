@@ -250,6 +250,7 @@ def main(*, migration=None, migration_version=""):
     app.setWindowIcon(QIcon(str(ROOT / "meeting_helper.ico")))
     def create_window():
         if migration and not config.APP_DIR.exists() and (migration / "profiles.json").is_file():
+            from sqlite3 import Error as SQLiteError
             from PySide6.QtWidgets import QMessageBox
             from .profile_migration import migrate_profile
 
@@ -264,7 +265,7 @@ def main(*, migration=None, migration_version=""):
                 if not owner.try_reserve():
                     raise ValueError(f"Исходный профиль занят. Закройте PySufler {migration_version} и повторите запуск.")
                 migrate_profile(migration, config.APP_DIR)
-            except (OSError, RuntimeError, ValueError) as exc:
+            except (OSError, RuntimeError, SQLiteError, ValueError) as exc:
                 message = str(exc) if isinstance(exc, ValueError) else "Проверьте доступ к файлам и свободное место."
                 QMessageBox.warning(None, "Перенос не завершён", message)
                 return None

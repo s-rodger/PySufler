@@ -1,4 +1,6 @@
+from contextlib import closing
 import json
+import os
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
@@ -8,6 +10,34 @@ from pysufler.profile_migration import migrate_profile
 
 
 class ProfileMigrationTest(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows path compatibility")
+    def test_long_temporary_sqlite_path_and_early_destination_rejection(self):
+        with TemporaryDirectory() as work:
+            root = Path(work)
+            source = root / "stable"
+            source.mkdir()
+            (source / "profiles.json").write_text("{}", encoding="utf-8")
+            relative = Path("PySufler-Meetings") / ("personal-" + "0" * 24) / "memory-v1.sqlite3"
+            database = source / relative
+            database.parent.mkdir(parents=True)
+            with closing(sqlite3.connect(database)) as db:
+                db.execute("PRAGMA journal_mode=WAL")
+                db.execute("CREATE TABLE decisions (message TEXT)")
+                db.execute("INSERT INTO decisions VALUES ('sample')")
+                db.commit()
+                parent = root / ("x" * (225 - len(str(root / relative))))
+                target = parent / "PySufler"
+                self.assertLess(len(str(target / relative)), 252)
+                self.assertGreater(len(str(target / relative)) + 27, 260)
+                migrate_profile(source, target)
+            with closing(sqlite3.connect(target / relative)) as saved:
+                self.assertEqual(saved.execute("SELECT message FROM decisions").fetchone(), ("sample",))
+            rejected_root = root / ("y" * (260 - len(str(root / relative))))
+            with self.assertRaisesRegex(ValueError, "слишком длинный"):
+                migrate_profile(source, rejected_root / "PySufler")
+            self.assertFalse(rejected_root.exists())
+            self.assertTrue(database.exists())
+
     def test_snapshot_preserves_data_and_detaches_external_library(self):
         with TemporaryDirectory() as work:
             root = Path(work)

@@ -12,7 +12,7 @@ import time
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from zipfile import ZipFile
 
 import httpx
@@ -319,9 +319,29 @@ def _regular(path):
 def _io_path(path):
     """Keep nested package paths usable under long Windows data directories."""
     path = Path(path)
-    if os.name == "nt" and path.drive and not path.drive.startswith("\\"):
-        return Path("\\\\?\\" + str(path.absolute()))
+    if os.name == "nt":
+        absolute = os.path.abspath(path)
+        if absolute.startswith(("\\\\?\\", "\\\\.\\")):
+            return Path(absolute)
+        if absolute.startswith("\\\\"):
+            return Path("\\\\?\\UNC\\" + absolute[2:])
+        return Path("\\\\?\\" + absolute)
     return path
+
+
+def _backup_database(source, target):
+    from contextlib import closing
+
+    if os.name == "nt":
+        # Preserve the extended Windows path in the URI, including the '?'
+        # marker. SQLite also needs it for database sidecars.
+        source_uri = "file://" + quote(_io_path(source).as_posix(), safe="/:")
+        source_uri += "?mode=ro&vfs=win32-longpath"
+    else:
+        source_uri = source.resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(source_uri, uri=True)) as db:
+        with closing(sqlite3.connect(_io_path(target))) as copy:
+            db.backup(copy, pages=128)
 
 
 class UpdateStore:
@@ -396,12 +416,16 @@ class UpdateStore:
         return sorted((p.name for p in self.versions.iterdir() if _VERSION.fullmatch(p.name)
                        and p.is_dir() and not p.is_symlink() and (p/"PySufler.exe").is_file()), key=version, reverse=True)
 
-    def _backup(self, destination, cancel=None):
-        destination.mkdir()
-        _regular(self.state)
-        for folder, dirs, names in os.walk(self.state, followlinks=False):
+    def _backup_files(self, cancel=None):
+        def fail(exc):
+            raise exc
+
+        state = _io_path(self.state)
+        excluded = _io_path(self.root)
+        _regular(state)
+        for folder, dirs, names in os.walk(state, onerror=fail, followlinks=False):
             folder = Path(folder)
-            dirs[:] = [name for name in dirs if folder / name != self.root]
+            dirs[:] = [name for name in dirs if folder / name != excluded]
             for name in dirs:
                 _regular(folder / name)
             for name in names:
@@ -410,16 +434,22 @@ class UpdateStore:
                 _regular(source)
                 if name.endswith(("-wal", "-shm", "-journal")):
                     continue
-                target = destination / source.relative_to(self.state)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                with source.open("rb") as material:
-                    sqlite = material.read(16) == b"SQLite format 3\0"
-                if sqlite:
-                    from contextlib import closing
-                    with closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True)) as db, closing(sqlite3.connect(target)) as copy:
-                        db.backup(copy, pages=128)
-                else:
-                    shutil.copy2(source,target)
+                yield source.relative_to(state)
+
+    def _backup(self, destination, cancel=None):
+        destination = Path(destination)
+        _io_path(destination).mkdir()
+        for relative in self._backup_files(cancel):
+            source = self.state / relative
+            target = destination / relative
+            target_io = _io_path(target)
+            target_io.parent.mkdir(parents=True, exist_ok=True)
+            with _io_path(source).open("rb") as material:
+                sqlite = material.read(16) == b"SQLite format 3\0"
+            if sqlite:
+                _backup_database(source, target)
+            else:
+                shutil.copy2(_io_path(source), target_io)
 
     def stage(self, source, information, assets, current, running=None, *, cancel=None, progress=lambda *_: None):
         name = information["version"]
