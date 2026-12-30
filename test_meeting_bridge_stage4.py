@@ -84,7 +84,8 @@ class MeetingBridgeTest(unittest.TestCase):
             self.backend.meeting.new_capture(10)
             self.backend.meeting.ingest("Тема: резервное копирование.", "sys", final=True)
             self.backend.ask_archive({"question": question, "history": True})
-            search.assert_called_once_with("memory", question+" резервное копирование", local_only=True, details=False)
+            search.assert_called_once_with("memory", "Что обсуждалось на предыдущих встречах? резервное копирование",
+                                           local_only=True, details=False)
             self.assertEqual(self.backend.state["question"], question)
 
     def test_reopening_paused_dictionary_restores_unaccepted_proposals(self):

@@ -916,7 +916,8 @@ class WebBackend(QObject):
             raise RuntimeError("Дождитесь текущего ответа.")
         elif data.get("history") is True:
             lookup = question
-            if re.search(r"\bпо (?:этому вопросу|этой теме|этой задаче)\b", question, re.I):
+            reference = re.search(r"\bпо (?:этому вопросу|этой теме|этой задаче)\b", question, re.I)
+            if reference:
                 digest = self.meeting.intelligence.view()
                 subject = digest["selected"] or (digest["topic"] or {}).get("text")
                 if not subject:
@@ -924,7 +925,8 @@ class WebBackend(QObject):
                                       answer="Уточните тему или укажите номер задачи для поиска по прошлым встречам.",
                                       memoryAnswer={"status": "clarify", "sources": []}, error=None)
                     return
-                lookup += f" {subject}"
+                rest = question[:reference.start()] + question[reference.end():]
+                lookup = f"{' '.join(rest.split())} {subject}"
             self.library.assistant_memory("memory", lookup, local_only=True, details=details)
         else:
             self.library.assistant_copilot("current", question, details=details, archive=True)
