@@ -187,7 +187,8 @@ export interface State {
   updates?:UpdateState
   conversation?:{speaker:string;text:string;channel:string}[]
   workspacePlan?:boolean
-  generationUsage?:{limit?:number;completion?:number;reasoning?:number;visible?:number;reasoningSeen?:boolean;limitReached?:boolean}|null
+  generationUsage?:{limit?:number|null;completion?:number;estimatedVisible?:number;reasoning?:number;visible?:number;reasoningSeen?:boolean;limitReached?:boolean}|null
+  answerCanContinue?:boolean
   documents?:{items:{id:string;name:string;count:number;limited:boolean;format?:string;size?:number;image?:boolean}[];approved:boolean;busy:boolean;message:string;
     preview?:{id:string;index:number;count:number;name:string;location:string;text:string;image?:string}|null
     matches?:{docId:string;index:number;name:string;location:string}[];vision?:boolean;visionAvailable?:boolean

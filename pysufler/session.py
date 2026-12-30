@@ -4,6 +4,7 @@ import json
 import threading
 import time
 import inspect
+import uuid
 
 import numpy as np
 
@@ -53,6 +54,7 @@ class SessionController:
         self._continuous = None
         self._closed = False
         self.answer_serial = 0
+        self._answer_continuation = None
         self.answer_failure = None
         self.answer_from_provider = False
         self._answer_token = None
@@ -639,7 +641,7 @@ class SessionController:
                 status += "; достигнут лимит записи, продолжение не записано"
             self.on_status(generation, status)
 
-    def request_answer(self, question, *, prepare=None):
+    def request_answer(self, question, *, prepare=None, continue_from=None):
         question = question.strip()
         if not question:
             self.on_status(self.generation, "Ничего не распознано")
@@ -648,6 +650,20 @@ class SessionController:
             generation = self.generation
             if self._answer_pending == generation:
                 return False
+            prefix = ""
+            settings = dict(self.settings)
+            settings["_history_answer_id"] = uuid.uuid4().hex
+            unified = settings.get("_dialogue_context") or settings.get("_dialogue_answer")
+            history = [] if unified or settings.get("_history_private") or settings.get("_dialogue_documents") else self.history.get_messages()
+            if continue_from is not None:
+                saved = self._answer_continuation
+                if (saved is None or saved[0] != question or saved[1] != continue_from
+                        or connection_identity(saved[2]) != connection_identity(settings)):
+                    return False
+                budget = settings.get("max_tokens", 0)
+                _, prefix, settings, history = saved
+                settings = {**settings, "max_tokens": budget, "_continuing_answer": True, "_dialogue_expressive": False}
+            self._answer_continuation = None
             self._answer_pending = generation
             self.answer_failure = None
             self.answer_from_provider = False
@@ -655,15 +671,16 @@ class SessionController:
             serial = self.answer_serial
             token = CancellationToken()
             self._answer_token = token
-            settings = dict(self.settings)
-            unified = settings.get("_dialogue_context") or settings.get("_dialogue_answer")
-            history = [] if unified or settings.get("_history_private") or settings.get("_dialogue_documents") else self.history.get_messages()
         if self.on_generation is None:
             self.on_status(generation, "Запрашиваю ответ...")
         else:
             self.on_generation(generation, serial, "started", "")
-        self._spawn(self._answer_worker, generation, settings, question, history, serial, token, prepare)
+        self._spawn(self._answer_worker, generation, settings, question, history, serial, token, prepare, prefix)
         return True
+
+    @property
+    def answer_can_continue(self):
+        return self._answer_continuation is not None
 
     @property
     def is_generating(self):
@@ -679,13 +696,15 @@ class SessionController:
                 token.cancel()
             self._answer_token = None
             self._answer_pending = None
+            self._answer_continuation = None
             self.answer_serial += 1
             if notify and self.on_generation is not None:
                 self.on_generation(self.generation, self.answer_serial, "cancelled", "")
 
-    def _answer_worker(self, generation, settings, question, history, serial, token, prepare=None):
+    def _answer_worker(self, generation, settings, question, history, serial, token, prepare=None, prefix=""):
         started = time.monotonic()
         from_provider = True
+        usage = {}
         try:
             evidence = {}
             if prepare is not None and self.on_generation is not None:
@@ -708,17 +727,24 @@ class SessionController:
             else:
                 answer = ""
                 completed = False
-                for event in self.answers.generate(settings, question, history, token=token):
+                prompt, messages = question, history
+                if prefix:
+                    messages = [*history, {"role": "user", "content": question},
+                                {"role": "assistant", "content": prefix}]
+                    prompt = ("Продолжи предыдущий незавершённый ответ с места остановки. "
+                              "Выведи только новое продолжение, сохрани стиль и не повторяй написанное.")
+                for event in self.answers.generate(settings, prompt, messages, token=token):
                     token.check()
                     if not self.answer_is_current(generation, serial):
                         return
                     if event.kind == "text":
                         answer += event.text
-                        self.on_generation(generation, serial, "text", answer)
+                        self.on_generation(generation, serial, "text", prefix + "\n\n" + answer if prefix else answer)
                     elif event.kind == "speech":
                         self.on_generation(generation, serial, "speech", event.speech)
                     elif event.kind == "usage":
-                        self.on_generation(generation, serial, "usage", event.usage)
+                        usage = event.usage or {}
+                        self.on_generation(generation, serial, "usage", usage)
                     elif event.kind == "completed":
                         completed = True
                         from_provider = event.from_provider
@@ -726,12 +752,21 @@ class SessionController:
                     raise RuntimeError("Поток LLM оборвался до завершения ответа")
                 if not answer:
                     raise RuntimeError("LLM не вернула текст ответа")
+                if prefix:
+                    answer = prefix + "\n\n" + answer
             with self._lock:
                 if token.event.is_set() or not self.answer_is_current(generation, serial):
                     return
                 self.answer_from_provider = from_provider
+                if (from_provider and usage.get("limitReached") and not settings.get("_workspace_plan")
+                        and not settings.get("_agent_context") and not settings.get("_meeting_context")
+                        and not (settings.get("_agent_enabled") and
+                                 (settings.get("_agent_tools_verified") or settings.get("_meeting_automatic")))
+                        and not (evidence.get("sources") or evidence.get("copilotSources"))):
+                    self._answer_continuation = question, answer, settings, history
                 if not settings.get("_history_private") and not settings.get("_dialogue_documents"):
-                    self.history.add_exchange(question, answer)
+                    if not prefix or not self.history.replace_last_answer(question, prefix, answer):
+                        self.history.add_exchange(question, answer)
                 settings.update(_history_question=question, _generation_seconds=round(time.monotonic()-started, 2))
                 saved = self._save(settings, "suggestions.txt", answer)
                 self.on_answer(generation, answer)

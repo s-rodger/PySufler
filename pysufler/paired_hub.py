@@ -11,8 +11,8 @@ import config_manager as config
 from .app_info import VERSION
 from .hub_contract import CHAT_PATH
 from .hub_sdk import AsyncHubClient, HubClient, HubError, discover, endpoint
-from .provider_errors import ProviderError
-from .streaming import GenerationCancelled, GenerationEvent
+from .provider_errors import GenerationBudgetError, ProviderError
+from .streaming import GenerationCancelled, GenerationEvent, generation_usage, openai_usage
 from .mcp_client import HTTPTransport, MCPClient
 from .agent import validate_arguments
 
@@ -189,14 +189,14 @@ async def _answer(settings, payload, stream):
         if settings["llm_model"] != rows[0]["id"]:
             raise HubProblem("Назначение Hub изменилось. Обновите список, выберите модель и сохраните профиль.")
         parameters = dict(model=rows[0]["id"], messages=payload["messages"],
-                          max_tokens=payload["max_tokens"], temperature=payload.get("temperature"))
+                          max_tokens=payload.get("max_tokens"), temperature=payload.get("temperature"))
         if stream and rows[0]["stream"]:
-            async with aclosing(client.stream(**parameters)) as chunks:
+            async with aclosing(client.stream(**parameters, raw=True)) as chunks:
                 async for part in chunks:
                     yield part
         else:
             reply = await client.complete(**parameters)
-            yield reply["choices"][0]["message"]["content"]
+            yield reply
 
 
 def generate(settings, payload, stream, token):
@@ -211,6 +211,9 @@ def generate(settings, payload, stream, token):
 
     token.check()
     content = False
+    output_chars = 0
+    counts = {}
+    exhausted = False
     iterator = _answer(settings, payload, stream)
     try:
         with asyncio.Runner() as loop:
@@ -218,13 +221,18 @@ def generate(settings, payload, stream, token):
                 while True:
                     token.check()
                     try:
-                        chunk = loop.run(read_one())
+                        packet = loop.run(read_one())
                     except StopAsyncIteration:
                         break
                     token.check()
+                    counts.update(openai_usage(packet))
+                    choice = next(iter(packet.get("choices", ())), {})
+                    exhausted |= choice.get("finish_reason") == "length"
+                    chunk = (choice.get("delta") or choice.get("message") or {}).get("content") or ""
                     if not isinstance(chunk, str):
                         raise HubProblem("Hub вернул некорректный текст.")
                     if chunk:
+                        output_chars += len(chunk)
                         content = content or bool(chunk.strip())
                         yield GenerationEvent("text", chunk)
             finally:
@@ -237,6 +245,10 @@ def generate(settings, payload, stream, token):
     except (KeyError, AttributeError, IndexError, TypeError, ValueError):
         raise HubProblem("Не удалось прочитать ответ Hub.") from None
     token.check()
+    if stats := generation_usage(counts, output_chars, limit=payload.get("max_tokens"), exhausted=exhausted):
+        yield stats
     if not content:
+        if exhausted:
+            raise GenerationBudgetError("Лимит Hub исчерпан до появления текста.")
         raise HubProblem("Hub вернул пустой ответ.")
     yield GenerationEvent("completed")

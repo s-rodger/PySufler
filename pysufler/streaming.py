@@ -69,6 +69,28 @@ class GenerationEvent:
     usage: dict | None = None
 
 
+def openai_usage(packet):
+    counts = packet.get("usage")
+    if not isinstance(counts, dict):
+        return {}
+    details = counts.get("completion_tokens_details")
+    values = {"completion": counts.get("completion_tokens"),
+              "reasoning": details.get("reasoning_tokens") if isinstance(details, dict) else None}
+    return {key: value for key, value in values.items() if type(value) is int and value >= 0}
+
+
+def generation_usage(counts, output_chars, *, limit, exhausted, reasoning_seen=False):
+    usage = dict(counts)
+    if "completion" in usage and 0 <= usage.get("reasoning", -1) <= usage["completion"]:
+        usage["visible"] = usage["completion"] - usage["reasoning"]
+    if output_chars and "completion" not in usage:
+        usage["estimatedVisible"] = max(1, (output_chars + 3) // 4)
+    if usage or reasoning_seen or exhausted:
+        return GenerationEvent("usage", usage={**usage, "reasoningSeen": reasoning_seen,
+                                               "limitReached": exhausted, "limit": limit})
+    return None
+
+
 def parse_tool_calls(items):
     result = []
     for index, item in enumerate(items or []):

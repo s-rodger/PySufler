@@ -136,6 +136,7 @@ class WorkGatewayTests(unittest.TestCase):
 
     def test_spoken_option_does_not_mutate_tool_plans(self):
         identifier=self.profile()
+        self.store.update(identifier, {"max_tokens": 300})
         settings=self.store.runtime_settings(self.settings,identifier)
         provider=ChatProvider(settings)
         history=[{"role":"system","content":"plan"}]

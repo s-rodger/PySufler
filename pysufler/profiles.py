@@ -102,6 +102,8 @@ class ProfileStore:
     def update(self, identifier, settings, *, name=None, scope=None, api_key=None):
         item = self.record(identifier)
         settings = dict(settings)
+        if "max_tokens" in settings and (type(settings["max_tokens"]) is not int or settings["max_tokens"] < 0):
+            raise ValueError("Бюджет генерации должен быть целым числом от нуля.")
         if settings.get("openai_reasoning", "") not in ("", "none", "low"):
             raise ValueError("Неизвестный режим рассуждений.")
         for field in ("meeting_owner", "meeting_role"):

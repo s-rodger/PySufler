@@ -27,7 +27,7 @@ class HistoryStore:
         if not settings.get("save_history", False):
             return False
         path = self.path(settings["active_profile_id"])
-        entry = {"id": uuid.uuid4().hex, "session": settings.get("_history_session", ""),
+        entry = {"id": settings.get("_history_answer_id") or uuid.uuid4().hex, "session": settings.get("_history_session", ""),
                  "time": datetime.now(timezone.utc).isoformat(),
                  "kind": "question" if filename == "transcript.txt" else "answer", "text": text,
                  "question": settings.get("_history_question", "") if filename != "transcript.txt" else text,
@@ -56,15 +56,18 @@ class HistoryStore:
         with self._lock, path.open(encoding="utf-8") as source:
             lines = deque(source, maxlen=200)
         entries = []
-        for line in lines:
+        seen = set()
+        for line in reversed(lines):
             try:
                 item = json.loads(line)
-                if isinstance(item, dict) and isinstance(item.get("text"), str):
+                if isinstance(item, dict) and isinstance(item.get("text"), str) and item.get("id") not in seen:
+                    if item.get("id"):
+                        seen.add(item["id"])
                     entries.append({key: item.get(key, "") for key in ("id", "session", "time", "kind", "text", "question",
                                     "rawQuestion", "model", "seconds", "channel", "document", "private", "sources")})
             except (ValueError, TypeError):
                 continue
-        return list(reversed(entries))
+        return entries
 
     def clear(self, identifier):
         with self._lock:

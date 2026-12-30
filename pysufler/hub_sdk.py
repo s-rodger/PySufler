@@ -84,13 +84,13 @@ def auth_headers(identity, key, version=None):
     return headers
 
 
-def stream_packet(line):
+def stream_packet(line, *, raw=False):
     packet = json.loads(line[6:])
     if "error" in packet:
         error = packet["error"]
         code = error.get("code") if isinstance(error, dict) else None
         raise HubError(code if isinstance(code, str) and code in ERROR_CODES else "upstream_failed")
-    return [text for c in packet.get("choices", []) if (text := c.get("delta", {}).get("content"))]
+    return [packet] if raw else [text for c in packet.get("choices", []) if (text := c.get("delta", {}).get("content"))]
 
 
 def check(response):
@@ -154,7 +154,9 @@ def connection_options(base, identity, key, client_version, workspace):
 
 
 def chat_payload(model, messages, max_tokens, temperature, stream=False):
-    payload = {"model": model, "messages": messages, "max_tokens": max_tokens}
+    payload = {"model": model, "messages": messages}
+    if max_tokens is not None:
+        payload["max_tokens"] = max_tokens
     if stream:
         payload["stream"] = True
     if temperature is not None:
@@ -330,7 +332,7 @@ class AsyncHubClient:
         return await self.request("POST", "/chat/completions",
                                   json=chat_payload(model, messages, max_tokens, temperature))
 
-    async def stream(self, model, messages, *, max_tokens=128, temperature=None):
+    async def stream(self, model, messages, *, max_tokens=128, temperature=None, raw=False):
         payload = chat_payload(model, messages, max_tokens, temperature, stream=True)
         try:
             async with self.http.stream("POST", self.prefix + "/chat/completions", json=payload) as response:
@@ -339,8 +341,8 @@ class AsyncHubClient:
                     if line == "data: [DONE]":
                         return
                     if line.startswith("data: "):
-                        for text in stream_packet(line):
-                            yield text
+                        for item in stream_packet(line, raw=raw):
+                            yield item
             raise HubError("incomplete_stream")
         except httpx.TimeoutException:
             raise HubError("timeout") from None

@@ -16,6 +16,22 @@ const fixture = (): State => ({
 const sender = () => vi.fn().mockResolvedValue(true)
 const click = (name:string | RegExp) => fireEvent.click(screen.getByRole('button',{name}))
 
+it('keeps generation details collapsed and offers continuation only for an available answer', async () => {
+  const state={...fixture(),answer:'Первая часть.',answerCanContinue:true,
+    generationUsage:{limit:24,estimatedVisible:5,limitReached:true}}
+  const send=sender()
+  const {rerender}=render(<Workspace state={state} send={send}/>)
+  const details=screen.getByText('Бюджет генерации · исчерпан').closest('details')
+  expect(details?.open).toBe(false)
+  expect(within(details!).getByText(/≈ 5 токенов/)).toBeTruthy()
+  click('Продолжить ответ')
+  await waitFor(()=>expect(send).toHaveBeenCalledWith('answer:continue'))
+  rerender(<Workspace state={{...state,answer:'Встреча в среду.',answerSource:'calendar',
+    generationUsage:null,answerCanContinue:false}} send={send}/>)
+  expect(screen.queryByText(/Бюджет генерации/)).toBeNull()
+  expect(screen.queryByRole('button',{name:'Продолжить ответ'})).toBeNull()
+})
+
 describe('MCP runtime state updates', () => {
   it('lets enabled read-only tools opt in to automatic search independently of the allowlist', async () => {
     const state = fixture(), send = sender()

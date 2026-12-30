@@ -93,6 +93,10 @@ class DialogueContext:
         return [{"speaker": speaker, "text": text, "channel": channel}
                 for (speaker,text),(channel,_,_) in zip(self.turns,self._tags)][-20:]
 
+    def replace_last_answer(self, answer):
+        if self.turns and self.turns[-1][0] == "assistant":
+            self.turns[-1] = ("assistant", " ".join(answer.split())[:440])
+
     def topic(self, question="", *, access=None):
         explicit, _ = project_scope(question)
         if explicit:

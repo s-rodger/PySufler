@@ -34,7 +34,7 @@ DEFAULT_SETTINGS = {
     "last_lines": 3,
     "llm_timeout": 90,
     "temperature": 0.2,
-    "max_tokens": 300,
+    "max_tokens": 0,
     "system_audio_enabled": False,
     "system_audio_device": None,
     "auto_system_loopback": True,

@@ -209,6 +209,9 @@ class WebBackend(QObject):
         self._record_started = None
         self._closed = False
         self._pending_answer = None
+        self._budget_scope = None
+        self._budget_question = ""
+        self._continuation_prefix = ""
         self.meeting = self._meeting_context()
         self._intelligence_followup = ""
         self._meeting_selected = self._meeting_running = None
@@ -794,7 +797,7 @@ class WebBackend(QObject):
         if self.session.is_generating or self.library.job == "assistantMemory":
             return
         self.state["memoryAnswer"] = None
-        self.state["generationUsage"] = None
+        self._clear_generation_budget()
         try:
             require_chat(self.profiles.record(self.profiles.active_id), self.settings["llm_model"])
         except RuntimeError as exc:
@@ -857,6 +860,8 @@ class WebBackend(QObject):
         context = self._dialogue_context.prompt(access=access, question=question) if not uses_hub(self.settings) else ""
         previous = [{"text": text} for text in self._dialogue_context.source_turns(question)[-8:]]
         self._dialogue_context.add("user", question, channel=channel, private=private_context, access=access)
+        self._budget_scope = self._workspace_access()
+        self._budget_question = question
         runtime["_dialogue_context"] = context
         if document_context:
             runtime.update(_agent_context=[],_meeting_context="")
@@ -932,6 +937,7 @@ class WebBackend(QObject):
         self._end_meeting_answer("answered", response["text"])
 
     def _begin_memory_turn(self, question):
+        self._clear_generation_budget()
         self.settings.setdefault("_history_session", uuid.uuid4().hex)
         channel = "voice" if self._voice_draft else "text"
         self._memory_turn = question,channel,self._voice_draft
@@ -1001,6 +1007,8 @@ class WebBackend(QObject):
         if not isinstance(question, str) or not 1 <= len(question.strip()) <= 1600:
             raise RuntimeError("Введите вопрос до 1600 символов.")
         question = question.strip()
+        if not self.session.is_generating:
+            self._clear_generation_budget()
         details = data.get("details") is True
         if data.get("sources") is True:
             if data.get("confirmed") is not True:
@@ -1042,6 +1050,7 @@ class WebBackend(QObject):
         if self.session.is_generating or self.library.job == "assistantMemory":
             raise RuntimeError("Остановите текущий ответ перед новым вопросом.")
         kind, rows, empty = answer
+        self._clear_generation_budget()
         self._intelligence_followup = kind
         sources = []
         lines = []
@@ -1068,6 +1077,7 @@ class WebBackend(QObject):
             return
         key = generation, serial
         dialogue_reply = self.state.get("dialogue") and self.session.settings.get("_dialogue_answer")
+        previous = self._continuation_prefix
         if kind == "speech":
             if dialogue_reply and self._dialogue_speech.key == key:
                 self._dialogue_speech.style = text
@@ -1090,7 +1100,7 @@ class WebBackend(QObject):
             return
         if kind == "text":
             if dialogue_reply:
-                self._dialogue_speech.feed(key, text)
+                self._dialogue_speech.feed(key, text[len(previous)+2:] if previous else text)
                 self._pump_dialogue_speech()
             if self._ai_started and not self.state["answer"]:
                 self.diagnostics.timing("firstText", time.monotonic()-self._ai_started)
@@ -1104,19 +1114,25 @@ class WebBackend(QObject):
             if dialogue_reply:
                 self._dialogue_speech.start(key)
             self._ai_started = time.monotonic()
-            self.state.update(answer="", status="Готовлю ответ", error=None)
+            self.state.update(answer=previous, status="Готовлю ответ", error=None, answerCanContinue=False)
         elif kind == "completed":
             self._end_meeting_answer("answered", text)
-            self.state.update(answer=text, status="Ответ готов")
+            limited = (self.state.get("generationUsage") or {}).get("limitReached")
+            self.state.update(answer=text, status="Достигнут лимит генерации" if limited else "Ответ готов",
+                              answerCanContinue=self.state["answerSource"] == "llm" and self.session.answer_can_continue
+                              and self._budget_scope == self._workspace_access())
             self._dialogue_last_answer = text
             grounded = self.state.get("memoryAnswer") or {}
             external_context = bool(grounded.get("sources") or grounded.get("copilotSources"))
-            self._dialogue_context.add("assistant", text,
+            if previous:
+                self._dialogue_context.replace_last_answer(text)
+            else:
+                self._dialogue_context.add("assistant", text,
                                        channel=self.session.settings.get("_history_channel", "text"),
                                        private=external_context or bool(self.session.settings.get("_history_private")),
                                        access=None if external_context else self._workspace_access())
             if dialogue_reply:
-                self._dialogue_speech.feed(key, text, final=True)
+                self._dialogue_speech.feed(key, text[len(previous)+2:] if previous else text, final=True)
                 self._pump_dialogue_speech()
             if self.session.answer_from_provider:
                 record["availability"] = "online"
@@ -1129,10 +1145,13 @@ class WebBackend(QObject):
                 self.state["connection"] = connection_state(record)
             if not dialogue_reply and self.speech_profiles.profiles[self.speech_profiles.active].auto:
                 try:
-                    self._speak(text, answer=True)
+                    self._speak(text[len(previous)+2:] if previous else text, answer=True)
                 except ValueError as exc:
                     self._speech_result("error", str(exc))
         elif kind == "cancelled":
+            self.state["answerCanContinue"] = False
+            if previous:
+                self.state.update(answer=previous, generationUsage=None)
             if dialogue_reply:
                 self._dialogue_speech.cancel()
                 self.speech.stop()
@@ -1141,6 +1160,8 @@ class WebBackend(QObject):
             self.state["status"] = "Генерация остановлена. Частичный ответ не сохранён."
             self.state["connection"] = connection_state(record)
         else:
+            if previous:
+                self.state["answer"] = previous
             if dialogue_reply:
                 self._dialogue_speech.cancel()
                 self.speech.stop()
@@ -1156,6 +1177,8 @@ class WebBackend(QObject):
                     record.setdefault("checks", {})["generation"] = "FAIL"
                 self.state["connection"] = connection_state(record)
             self._error(text, "llm")
+        if kind != "started":
+            self._continuation_prefix = ""
         self.state["ai"] = {"state":"generating" if kind == "started" else kind,
                             "message":{"started":"Генерация","completed":"Ответ готов","cancelled":"Остановлено"}.get(kind,"Ошибка AI"),
                             "seconds":round(time.monotonic()-self._ai_started,1) if self._ai_started and kind != "started" else None}
@@ -1213,6 +1236,7 @@ class WebBackend(QObject):
             self.state["status"] = "Готов к работе"
         self.state.update(error=None, connection=connection_state(self.profiles.record(self.profiles.active_id)))
         self.state["ai"]={"state":"idle","message":"Готов","seconds":None}
+        self.state["answerCanContinue"] = False
         if changed or switched:
             self._new_meeting()
             self._reset_conversation()
@@ -1542,6 +1566,8 @@ class WebBackend(QObject):
         except ValueError as exc:
             raise RuntimeError(str(exc)) from exc
         if self.documents.dispatch(action, data):
+            if action in ("document:add", "document:paste", "document:remove", "document:allow", "document:revoke"):
+                self.state["answerCanContinue"] = False
             return
         if action.startswith("library:"):
             self.library.dispatch(action[8:], data)
@@ -1693,7 +1719,7 @@ class WebBackend(QObject):
             if mode not in ("llm", "memory", "mixed", "calendar", *copilot.MODES) or self.library.job == "assistantMemory" or self.session.is_generating:
                 raise RuntimeError("Остановите ответ перед изменением источника.")
             if mode != self.state["answerSource"]:
-                self.state.update(answerSource=mode,memoryAuto=False)
+                self.state.update(answerSource=mode,memoryAuto=False,answerCanContinue=False)
         elif action == "answer:memoryAuto":
             if data.get("enabled") is True and (data.get("confirmed") is not True or self.state["answerSource"] not in ("memory", "mixed")):
                 raise RuntimeError("Выберите память и подтвердите автоматическую передачу.")
@@ -1737,6 +1763,18 @@ class WebBackend(QObject):
                 if data.get("confirmed") is not True:
                     raise RuntimeError("Подтвердите использование памяти для этого ответа.")
                 self._memory_request(question, self.state["answerSource"],details=data.get("details") is True)
+        elif action == "answer:continue":
+            if (self.state["answerSource"] != "llm" or not self.state.get("answerCanContinue")
+                    or self._budget_scope != self._workspace_access()
+                    or self.session.is_generating or self.library.job == "assistantMemory"):
+                raise RuntimeError("Продолжение доступно для последнего ответа, остановленного по лимиту.")
+            previous = self.state["answer"]
+            self._continuation_prefix = previous
+            if not self.session.request_answer(self._budget_question, continue_from=previous):
+                self._continuation_prefix = ""
+                self.state["answerCanContinue"] = False
+                raise RuntimeError("Ответ уже недоступен для продолжения.")
+            self.state.update(generationUsage=None, answerCanContinue=False)
         elif action == "answer:cancel":
             if self.state["dialogue"]:
                 self._dialogue_speech.cancel()
@@ -2002,6 +2040,7 @@ class WebBackend(QObject):
         return None
 
     def _reset_conversation(self):
+        self._clear_generation_budget()
         self._dialogue_context.clear()
         self._dialogue_speech.cancel()
         self._dialogue_last_answer = ""
@@ -2010,6 +2049,12 @@ class WebBackend(QObject):
         self._memory_turn = None
         self.state["workspacePlan"] = False
         self.documents.reset()
+
+    def _clear_generation_budget(self):
+        self.state.update(generationUsage=None, answerCanContinue=False)
+        self._budget_scope = None
+        self._budget_question = ""
+        self._continuation_prefix = ""
 
     def _resume_conversation(self, entry):
         session_id = entry.get("session")

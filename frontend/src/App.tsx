@@ -236,8 +236,9 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
           {state.generationUsage&&<details className="assistant-citations">
             <summary>Бюджет генерации{state.generationUsage.limitReached?' · исчерпан':''}</summary>
             <p>{[
-              state.generationUsage.limit!=null?'Лимит '+state.generationUsage.limit:'',
-              state.generationUsage.completion!=null?'Сгенерировано '+state.generationUsage.completion:'',
+              state.generationUsage.limit!=null?'Бюджет запроса: '+state.generationUsage.limit+' токенов':'Бюджет задаёт провайдер',
+              state.generationUsage.completion!=null?'По данным провайдера: '+state.generationUsage.completion+' токенов':
+                state.generationUsage.estimatedVisible!=null?'Видимый текст: ≈ '+state.generationUsage.estimatedVisible+' токенов (оценка по длине текста)':'',
               state.generationUsage.reasoning!=null?'Рассуждения '+state.generationUsage.reasoning:
                 state.generationUsage.reasoningSeen?'Провайдер прислал рассуждения без счётчика':'',
               state.generationUsage.visible!=null?'Видимых токенов '+state.generationUsage.visible:'',
@@ -272,7 +273,8 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
             {state.memoryAnswer.status==='ready'?'Неполный результат':'Проверка недоступна'} · {state.memoryAnswer.unavailable.join(', ')}
           </p>}
         </div>
-        <footer>{(copilot||state.memoryAnswer?.copilot)&&state.answer&&!state.generating?<div className="copilot-answer-actions">
+        <footer>{state.answerCanContinue&&!state.generating?<button className="time-link" type="button" onClick={()=>void send('answer:continue')}>Продолжить ответ</button>:
+          (copilot||state.memoryAnswer?.copilot)&&state.answer&&!state.generating?<div className="copilot-answer-actions">
           <button type="button" className="time-link" onClick={()=>{
             const node=answer.current?.querySelector<HTMLDetailsElement>('.copilot-evidence,.assistant-citations')
             if(node){node.open=true;node.scrollIntoView({block:'nearest'})}
@@ -342,7 +344,7 @@ function Profiles({state,send}: {state:State;send:Send}) {
   const patch = (value:Partial<Profile>) => setDraft(previous=>previous?{...previous,...value}:null)
   const settings = (value:Partial<Profile['settings']>) => setDraft(previous=>previous?{...previous,settings:{...previous.settings,...value}}:null)
   const create = () => {
-    const value:Profile={id:'',name:'Новый профиль',scope:'personal',provider:'openai',hasKey:false,models:[],checks:{},settings:{llm_api_type:'openai',llm_url:'http://127.0.0.1:8000/v1',llm_model:'',temperature:0.2,max_tokens:500,llm_timeout:90,connect_timeout:10,stream_answers:true}}
+    const value:Profile={id:'',name:'Новый профиль',scope:'personal',provider:'openai',hasKey:false,models:[],checks:{},settings:{llm_api_type:'openai',llm_url:'http://127.0.0.1:8000/v1',llm_model:'',temperature:0.2,max_tokens:0,llm_timeout:90,connect_timeout:10,stream_answers:true}}
     setAdvanced(false)
     setDraft(value)
   }
@@ -414,7 +416,7 @@ function Profiles({state,send}: {state:State;send:Send}) {
         </div>
         <ModelCatalog profile={listing} selected={draft.settings.llm_model} select={model=>settings({llm_model:model})}/>
       </Section>
-      <Section title="Параметры ответа"><div className="form-grid three"><Field label="Температура"><input type="number" min={0} max={2} step={0.1} value={draft.settings.temperature} onChange={e=>settings({temperature:Number(e.target.value)})}/></Field><Field label="Лимит токенов"><input type="number" min={1} max={32768} value={draft.settings.max_tokens} onChange={e=>settings({max_tokens:Number(e.target.value)})}/></Field><Field label="Ожидание данных, сек"><input type="number" min={5} max={1200} value={draft.settings.llm_timeout} onChange={e=>settings({llm_timeout:Number(e.target.value)})}/></Field></div><div className="setting-row"><div><strong>Потоковый ответ</strong><p>Показывать текст по мере генерации</p></div><Toggle label="Потоковая генерация" checked={draft.settings.stream_answers} onChange={v=>settings({stream_answers:v})}/></div>
+      <Section title="Параметры ответа"><div className="form-grid three"><Field label="Температура"><input type="number" min={0} max={2} step={0.1} value={draft.settings.temperature} onChange={e=>settings({temperature:Number(e.target.value)})}/></Field><Field label="Бюджет генерации" hint={draft.settings.llm_api_type==='hub'?'0 — бюджет Hub по умолчанию. Максимум Hub — 512 токенов.' : '0 — бюджет по умолчанию у провайдера.'}><input type="number" min={0} step={1} value={draft.settings.max_tokens} onChange={e=>settings({max_tokens:Number(e.target.value)})}/></Field><Field label="Ожидание данных, сек"><input type="number" min={5} max={1200} value={draft.settings.llm_timeout} onChange={e=>settings({llm_timeout:Number(e.target.value)})}/></Field></div><div className="setting-row"><div><strong>Потоковый ответ</strong><p>Показывать текст по мере генерации</p></div><Toggle label="Потоковая генерация" checked={draft.settings.stream_answers} onChange={v=>settings({stream_answers:v})}/></div>
       <div className="setting-row"><div><strong>Ответ для устной речи</strong><p>Короткие фразы без сложной разметки. Озвучивание включается отдельно.</p></div><Toggle label="Ответ для устной речи" checked={!!draft.settings.spoken_answers} onChange={spoken_answers=>settings({spoken_answers})}/></div>
       {draft.settings.llm_api_type==='openai'&&<Field label="Бюджет рассуждений API" hint="Режимы none и low требуют поддержки reasoning_effort и max_completion_tokens на сервере.">
         <select value={draft.settings.openai_reasoning||''} onChange={e=>settings({openai_reasoning:e.target.value as ''|'none'|'low'})}>

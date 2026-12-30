@@ -194,6 +194,12 @@ class ConversationHistory:
     def get_messages(self) -> list:
         return list(self._msgs)
 
+    def replace_last_answer(self, question, prefix, answer):
+        if self._msgs[-2:] != [{"role": "user", "content": question}, {"role": "assistant", "content": prefix}]:
+            return False
+        self._msgs[-1] = {"role": "assistant", "content": answer}
+        return True
+
     def clear(self) -> None:
         self._msgs = []
 
@@ -493,14 +499,21 @@ def build_llm_request(settings, transcript_text, history: list | None = None):
     history: list of {"role": ..., "content": ...} dicts from ConversationHistory,
              inserted between the system prompt and the new user message.
     """
-    messages = [{"role": "system", "content": PROMPT}]
+    system = PROMPT
+    if settings.get("_continuing_answer") or settings.get("_meeting_details") or settings.get("_quick_answers") is False:
+        system = ("Ты помощник пользователя. Ответь на вопрос с учётом доступного контекста. "
+                  "Если данных недостаточно, скажи, что нужно уточнить. Не выдумывай факты.")
+    messages = [{"role": "system", "content": system}]
     if history:
         messages.extend(history)
     messages.append({"role": "user", "content": transcript_text})
 
     llm_api_type = settings["llm_api_type"]
     temperature = float(settings.get("temperature", 0.2))
-    max_tokens = int(settings.get("max_tokens", 300))
+    max_tokens = int(settings.get("max_tokens") or 0)
+    options = {"temperature": temperature}
+    if max_tokens > 0:
+        options["num_predict"] = max_tokens
 
     if llm_api_type in ("openai", "openwebui"):
         payload = {
@@ -515,6 +528,7 @@ def build_llm_request(settings, transcript_text, history: list | None = None):
             chat_id = str(settings.get("openwebui_chat_id") or "").strip()
             if chat_id and chat_id != "meeting-helper":
                 payload["chat_id"] = chat_id
+        if max_tokens > 0:
             payload["max_tokens"] = max_tokens
         return payload
 
@@ -523,7 +537,7 @@ def build_llm_request(settings, transcript_text, history: list | None = None):
             "model": settings["llm_model"],
             "messages": messages,
             "stream": False,
-            "options": {"temperature": temperature, "num_predict": max_tokens},
+            "options": options,
         }
 
     if llm_api_type == "ollama_generate":
@@ -536,9 +550,9 @@ def build_llm_request(settings, transcript_text, history: list | None = None):
             history_text += "\n"
         return {
             "model": settings["llm_model"],
-            "prompt": f"{PROMPT}\n\n{history_text}Пользователь: {transcript_text}",
+            "prompt": f"{system}\n\n{history_text}Пользователь: {transcript_text}",
             "stream": False,
-            "options": {"temperature": temperature, "num_predict": max_tokens},
+            "options": options,
         }
 
     print("Некорректный LLM_API_TYPE. Укажите openai, openwebui, ollama или ollama_generate.")

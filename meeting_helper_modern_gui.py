@@ -1112,7 +1112,8 @@ class SettingsDialog(ProfileSettingsMixin, QDialog):
         self.api_key.setToolTip("Сохранённое значение не отображается.")
         self.chat_id = self._line(settings["openwebui_chat_id"])
         self.temperature = self._double_spin(0.0, 2.0, float(settings.get("temperature", 0.2)), 0.1)
-        self.max_tokens = self._spin(1, 8192, int(settings.get("max_tokens", 300)))
+        self.max_tokens = self._spin(0, 2147483647, int(settings.get("max_tokens", 0)))
+        self.max_tokens.setSpecialValueText("По умолчанию у провайдера")
         self.llm_timeout = self._spin(5, 1200, int(settings["llm_timeout"]))
         self.connect_timeout = self._spin(1, 120, int(settings.get("connect_timeout", 10)))
 
@@ -2012,7 +2013,7 @@ class SettingsDialog(ProfileSettingsMixin, QDialog):
 
     def restore_defaults(self):
         self.temperature.setValue(0.2)
-        self.max_tokens.setValue(300)
+        self.max_tokens.setValue(0)
         self.llm_timeout.setValue(90)
         self.save_history.setChecked(False)
         self.diagnostic_mode.setChecked(False)

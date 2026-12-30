@@ -20,7 +20,7 @@ class AnswerService:
             self._revision += 1
 
     def answer(self, settings, question, history=()):
-        identity = connection_identity(settings)
+        identity = connection_identity(settings), settings.get("max_tokens"), settings.get("openai_reasoning")
         with self._lock:
             provider = self._provider if self._identity == identity else None
             revision = self._revision

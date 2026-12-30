@@ -10,8 +10,11 @@ class AgentAnswerService(AnswerService):
         self.integrations, self.notify, self.confirm = integrations, notify, confirm
 
     def generate(self, settings, question, history=(), *, token):
+        if settings.get("_continuing_answer"):
+            yield from super().generate(settings, question, history, token=token)
+            return
         if settings.get("_hub_link"):
-            yield from super().generate(settings, question, (), token=token)
+            yield from super().generate(settings, meeting_question(settings, question), (), token=token)
             return
         notify = lambda kind, payload: self.notify(settings, token, kind, payload)
         contexts = settings.get("_agent_context", [])
