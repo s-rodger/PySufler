@@ -448,9 +448,9 @@ function MeetingDetail({visible,item,lib,state,send,confirm,back,setDirty,initia
         void (queue?action('queueAdd',{...data,kind:name}):action(name,data))}})
   }
   const noteGroups:[string,Evidence[]][]=item.minutes?[
-    ['Ход обсуждения',item.minutes.details],['Принятые решения',item.minutes.decisions],
-    ['Поручения',item.minutes.actions],['Даты событий',item.minutes.milestones||[]],
-    ['Открытые вопросы',item.minutes.questions],['Задачи Jira',item.minutes.jira]]:[]
+    ['Ход обсуждения',item.minutes.details||[]],['Принятые решения',item.minutes.decisions||[]],
+    ['Поручения',item.minutes.actions||[]],['Даты событий',item.minutes.milestones||[]],
+    ['Открытые вопросы',item.minutes.questions||[]],['Задачи Jira',item.minutes.jira||[]]]:[]
   const briefView=item.minutes?.detail==='brief'
   const hasOutcomes=noteGroups.slice(1,-1).some(([,group])=>group.length>0)
   return <section className="meeting-detail" ref={viewRef}>

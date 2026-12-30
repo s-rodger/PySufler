@@ -97,8 +97,9 @@
 .calendar-sync-summary,.calendar-origin { color:var(--muted); overflow-wrap:anywhere }
 .calendar-sync-summary { display:flex; flex-wrap:wrap; gap:var(--space-2) var(--space-4) }
 .calendar-event .calendar-origin { display:block; margin-top:var(--space-1) }
-.modal.meeting-brief { width:min(770px,100%); max-height:calc(100dvh - 32px); overflow:auto }
-.meeting-brief .modal-content { display:grid; gap:var(--space-3); padding-block:var(--space-3) }
+.modal.meeting-brief { display:flex; flex-direction:column; width:min(770px,100%); max-height:calc(100dvh - 32px); overflow:hidden }
+.meeting-brief .modal-content { display:grid; gap:var(--space-3); padding-block:var(--space-3); overflow:auto; min-height:0 }
+.meeting-brief>footer { flex:none; padding-top:var(--space-3); border-top:1px solid var(--line); flex-wrap:wrap }
 .meeting-brief :is(h3,strong,small,p) { overflow-wrap:anywhere }
 .meeting-brief-fact { padding:var(--space-2) 0; border-top:1px solid var(--line) }
 .meeting-brief-fact .rec-buttons { margin-top:var(--space-1) }

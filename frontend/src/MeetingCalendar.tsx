@@ -148,14 +148,22 @@ export function MeetingBrief({event,data,busy,error,onClose,openMeeting,openQuot
   event:CalendarEvent;data?:CalendarPreparation;busy:boolean;error?:string;onClose:()=>void;
   openMeeting:(id:string)=>void;openQuote:(row:MemoryFact,ref:number)=>void;analyze?:()=>void;cancel:()=>void
 }){
-  function showFact(row:MemoryFact){
-    return <article className="meeting-brief-fact" key={row.id}>
+  function showFacts(rows:MemoryFact[]){
+    const groups=new Map<string,MemoryFact[]>()
+    for(const row of rows){
+      const signature=JSON.stringify([row.text,row.owner,row.due,row.task,row.status,row.conflict_fields])
+      const same=groups.get(signature)
+      if(same)same.push(row)
+      else groups.set(signature,[row])
+    }
+    return [...groups.values()].map(([row,...related])=><article className="meeting-brief-fact" key={row.id}>
       <p>{row.text}</p>
       <small>{[row.owner,row.due,row.task,row.conflict_fields?.join(', ')].filter(Boolean).join(' · ')}</small>
-      <div className="rec-buttons">{row.refs.slice(0,3).map(ref=><Button variant="ghost" key={ref.ref}
-        disabled={busy} title={ref.quote} onClick={()=>openQuote(row,ref.ref)}>
-        {row.title} · реплика {ref.ref}<ArrowUpRight size={14}/></Button>)}</div>
-    </article>
+      <div className="rec-buttons">{[row,...related].flatMap(source=>source.refs.slice(0,3)
+        .map(ref=><Button variant="ghost" key={source.id+'/'+ref.ref} disabled={busy}
+          title={ref.quote} onClick={()=>openQuote(source,ref.ref)}>
+          {source.title} · реплика {ref.ref}<ArrowUpRight size={14}/></Button>))}</div>
+    </article>)
   }
   return <Dialog title="Подготовка к совещанию" onClose={onClose} className="meeting-brief">
     <div className="modal-content">
@@ -171,9 +179,9 @@ export function MeetingBrief({event,data,busy,error,onClose,openMeeting,openQuot
         </div>)}
       </section>}
       {data&&briefGroups.map(([key,label])=>!!data.groups[key]?.length&&<section key={key}>
-        <h4>{label}</h4>{data.groups[key].map(showFact)}
+        <h4>{label}</h4>{showFacts(data.groups[key])}
       </section>)}
-      {data?.ai&&<section><h4>Подборка AI</h4><p>{data.ai.text}</p>{data.ai.items.map(showFact)}</section>}
+      {data?.ai&&<section><h4>Подборка AI</h4><p>{data.ai.text}</p>{showFacts(data.ai.items)}</section>}
     </div>
     <footer>
       {busy&&<Button onClick={cancel}>Отменить поиск</Button>}
