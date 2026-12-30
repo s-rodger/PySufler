@@ -214,6 +214,11 @@ class LocalRecognizer:
         except (wave.Error, EOFError) as exc:
             raise RuntimeError("Не удалось прочитать WAV для TinyASR.") from exc
 
+    def prepare(self, settings, token):
+        """Check model and language without claiming a speech recognition result."""
+        with self._session(settings, token) as request:
+            request("end")
+
     def health(self, identifier=MODEL_ID):
         try:
             installed = available(identifier)

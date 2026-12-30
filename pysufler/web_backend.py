@@ -1297,8 +1297,12 @@ class WebBackend(QObject):
         self._cancel_stt_probe()
         serial, settings = self._stt_serial, dict(self.settings)
         token = self._probe_token = CancellationToken()
-        settings.update(language="en",stt_timeout=45)
         local = settings.get("stt_api_type") == LOCAL
+        probe_speech = not local or "en" in tinyasr_models.model_for(
+            settings.get("stt_local_model", tinyasr_models.MODEL_ID)).languages
+        settings["stt_timeout"] = 45
+        if probe_speech:
+            settings["language"] = "en"
         self.state["stt"]={"state":"checking","message":"Загружаю и проверяю встроенный TinyASR…" if local
                            else "Проверяю синтетическую речь…","seconds":None}
         emit = weak_emit(self.events,"stt_result")
@@ -1310,6 +1314,11 @@ class WebBackend(QObject):
             if not local and initial_health["reachable"] and initial_health["loaded"] is False:
                 emit(serial,{"state":"checking","message":"Сервер доступен, модель ещё не загружена. Проверяю речь…","seconds":None})
             try:
+                if not probe_speech:
+                    RECOGNIZER.prepare(settings, token)
+                    emit(serial, {"state": "ready", "message": "Модель загружена, сеанс выбранного языка открыт",
+                                  "seconds": round(time.monotonic() - started, 1)})
+                    return
                 from scipy.io import wavfile
                 from meeting_helper import resample_audio
                 root=Path(getattr(sys,"_MEIPASS",Path(__file__).resolve().parents[1]))
