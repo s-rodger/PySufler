@@ -129,6 +129,24 @@ describe('Desktop workspace',()=>{
     fireEvent.click(screen.getByRole('switch',{name:'Включить SYS'}));
     expect(send).toHaveBeenCalledWith('settings:save',{system_audio_enabled:true});
   });
+  it('keeps the full names of a long active profile, model and audio device accessible',()=>{
+    const state=fixture(),send=vi.fn().mockResolvedValue(true)
+    const profile='Синтетический профиль интеграционных испытаний · контроль сборки'
+    const model='synthetic-research/demo-meeting-assistant-language-model-with-a-long-descriptive-version'
+    const device='Учебное устройство записи · виртуальный вход для проверки длинных подписей'
+    state.profiles[0].name=profile
+    state.profiles[0].models=[model]
+    state.profiles[0].settings.llm_model=model
+    state.config.input_device=42
+    state.devices.inputs=[{id:42,name:device}]
+    render(<Workspace state={state} send={send}/>)
+    for(const [label,name] of [['Активный AI-профиль',profile],['Активная модель',model],['Устройство микрофона',device]]){
+      expect(screen.getByRole('button',{name:label}).getAttribute('aria-description')).toBe(name)
+    }
+    fireEvent.click(screen.getByRole('button',{name:'Устройство микрофона'}))
+    expect(screen.getByRole('option',{name:device})).toBeTruthy()
+    expect(send.mock.calls.some(([action])=>action==='record:toggle')).toBe(false)
+  })
   it('exposes native secret entry without a key input',()=>{
     const send=vi.fn().mockResolvedValue(true);render(<Workspace state={fixture()} send={send}/>);
     fireEvent.click(screen.getByRole('button',{name:'AI-профили и модели'}));fireEvent.click(screen.getByRole('button',{name:/Test profile/}));
