@@ -7,7 +7,13 @@
 #ifndef ReleaseVersion
   #define ReleaseVersion "2.5.0-rc.1"
 #endif
-#ifdef Preview27
+#ifdef Final27
+  #define ProductName "PySufler 2.7.0"
+  #define ProductFolder "PySufler 2.7.0"
+  #define ProductId "833DA123-CCB8-49EB-B84D-EB627D8A87B4"
+  #define ProductNumeric "2.7.0.100"
+  #define DataName "PySufler-2.7-Stable\PySufler"
+#elif defined(Preview27)
   #ifdef RC27
     #define ProductName "PySufler 2.7 RC1"
     #define ProductFolder "PySufler 2.7 RC1"
@@ -107,7 +113,11 @@ Name: "{group}\{#ProductName}"; Filename: "{app}\PySufler.exe"; WorkingDir: "{ap
 Name: "{userdesktop}\{#ProductName}"; Filename: "{app}\PySufler.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
+#ifdef Final27
+Filename: "{app}\PySufler.exe"; Parameters: "--migrate-2.6.1"; Description: "{cm:LaunchProgram,{#ProductName}}"; Flags: nowait postinstall skipifsilent
+#else
 Filename: "{app}\PySufler.exe"; Description: "{cm:LaunchProgram,{#ProductName}}"; Flags: nowait postinstall skipifsilent
+#endif
 
 [Code]
 const
@@ -159,7 +169,7 @@ procedure CurUninstallStepChanged(Step: TUninstallStep);
 var
   DataPath, Prompt, Failed: String;
 begin
-  #if defined(Preview27) || defined(Preview26) || defined(RC26) || defined(Final26)
+  #if defined(Final27) || defined(Preview27) || defined(Preview26) || defined(RC26) || defined(Final26)
   { Keep the update store and user state available for rollback. }
   Exit;
   #endif
