@@ -5,6 +5,7 @@ import time
 
 from PySide6.QtCore import QObject, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import QInputDialog, QLineEdit
 
 from . import calendar_cloud, calendar_sources
 from .calendar_accounts import CalendarAccounts, now
@@ -63,6 +64,9 @@ class CalendarController(QObject):
         identifier = data.get("id")
         self.error = ""
         if action == "calendarSyncAdd":
+            data = self._credentials(data)
+            if data is None:
+                return
             identifier = self.store.add(data)
             if self.store.get(identifier)["authorized"]:
                 self._start(identifier)
@@ -82,6 +86,20 @@ class CalendarController(QObject):
         else:
             raise CalendarError("Неизвестное действие календаря.")
         self.bridge.refresh_calendar()
+
+    def _credentials(self, data):
+        provider = data.get("provider")
+        if provider == "ics":
+            key, label = "url", "URL подписки ICS"
+        elif provider in ("caldav", "nextcloud"):
+            key, label = "password", "Пароль приложения CalDAV"
+        elif provider == "google" and data.get("withClientSecret") is True:
+            key, label = "clientSecret", "Client secret настольного OAuth-приложения"
+        else:
+            return data
+        value, accepted = QInputDialog.getText(self.bridge.backend.parent(),
+            "PySufler · подключение календаря", label, QLineEdit.EchoMode.Password)
+        return {**data, key: value} if accepted else None
 
     def _automatic(self):
         if not self.store or self.active:
