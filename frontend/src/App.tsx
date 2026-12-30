@@ -125,9 +125,8 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
             if(await send('intelligence:mic')&&folded)void send('ui:update',{compactQuestionCollapsed:false})
           }else void send('record:voiceQuestion')
         }}><Mic size={15}/>{state.audio.recording?(state.voiceQuestion?'Остановить вопрос':'Последняя реплика MIC'):'Голосовой вопрос'}</Button>}
-      <Button disabled={!state.dialogue&&state.audio.recording} aria-pressed={!!state.dialogue}
-        onClick={()=>state.dialogue?void send('record:dialogue'):setDialogConfirm(true)}>
-        <Headphones size={15}/>{state.dialogue?'Завершить диалог':'Живой диалог'}</Button>
+      {state.dialogue?<span role="status">{state.dialoguePhase||'Слушаю'}</span>:
+        <Button disabled={state.audio.recording} onClick={()=>setDialogConfirm(true)}><Headphones size={15}/>Живой диалог</Button>}
       {(!toolsOpen||compact)&&<div className="compact-sources" aria-label="Состояние источников звука">
         <span>MIC: {captureLabel('mic',sourceState(state.config.mic_enabled,state.audio.micOpen,state.audio.micLevel,state.audio.recording))}</span>
         <span>SYS: {captureLabel('sys',sourceState(state.config.system_audio_enabled,state.audio.sysOpen,state.audio.sysLevel,state.audio.recording))}</span>
@@ -189,7 +188,6 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
     </div>}
     {(state.dialogue||state.sttRetry&&!state.audio.recording||state.generating&&state.lookupStatus)&&<div className="stage3-actions dialogue-controls">
       {state.dialogue&&<>
-        <span role="status">{state.dialoguePhase||'Слушаю'}</span>
         <IconButton label="Повторить последний ответ" disabled={!state.answer||state.generating}
           onClick={()=>void send('dialogue:repeat')}><Volume2 size={15}/></IconButton>
         <IconButton label="Объяснить подробнее" disabled={!state.answer||state.generating||['playing','synthesizing'].includes(state.speech?.state||'')}

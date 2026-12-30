@@ -127,6 +127,7 @@
 
 @media(max-width:680px) {
   .assistant-actions kbd { display:none }
+  .calendar-event { flex-wrap:wrap }
   .calendar-event>.rec-buttons { justify-content:flex-start; flex-basis:100% }
   .profile-cards { grid-template-columns:repeat(auto-fit,minmax(min(100%,165px),1fr)); max-height: min(34vh,240px) }
 }

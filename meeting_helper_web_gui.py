@@ -51,7 +51,7 @@ def main():
     previous = ""
     if release.startswith("2.7.") and (migration_option == "--migrate-2.6.1" or handoff):
         previous = "2.6.1"
-    elif release.startswith("2.8.") and migration_option == "--migrate-2.7.0":
+    elif release.startswith("2.8.") and (migration_option == "--migrate-2.7.0" or handoff):
         previous = "2.7.0"
     legacy = base / appdata_namespace(previous) / "PySufler" if previous else None
     return launch(migration=legacy, migration_version=previous)
