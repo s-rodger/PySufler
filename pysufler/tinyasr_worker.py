@@ -102,6 +102,7 @@ class Engine:
             raise RuntimeError("Не удалось загрузить встроенные веса TinyASR.")
         self.handle = None
         self.live = False
+        self.threads = 1
 
     def begin(self, params):
         self.end()
@@ -109,7 +110,9 @@ class Engine:
         threads = params["threads"]
         if language not in self.spec.languages or type(threads) is not int or not 1 <= threads <= 8:
             raise ValueError("Некорректный язык или число потоков TinyASR.")
-        self.set_threads(self.model, threads)
+        if self.threads != threads:
+            self.set_threads(self.model, threads)
+            self.threads = threads
         err = ctypes.create_string_buffer(768)
         self.live = params.get("live") is True
         options = [None, 4, 0] if self.live else [4]
