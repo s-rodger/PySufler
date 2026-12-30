@@ -5,6 +5,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 from PySide6.QtWidgets import QApplication
@@ -73,6 +74,18 @@ class MeetingBridgeTest(unittest.TestCase):
                 return True
             time.sleep(.01)
         return False
+
+    def test_smart_history_resolves_explicit_current_topic_and_keeps_search_local(self):
+        question = "Что по этому вопросу обсуждалось на предыдущих встречах?"
+        with patch.object(self.backend.library, "assistant_memory") as search:
+            self.backend.ask_archive({"question": question, "history": True})
+            search.assert_not_called()
+            self.assertIn("Уточните тему", self.backend.state["answer"])
+            self.backend.meeting.new_capture(10)
+            self.backend.meeting.ingest("Тема: резервное копирование.", "sys", final=True)
+            self.backend.ask_archive({"question": question, "history": True})
+            search.assert_called_once_with("memory", question+" резервное копирование", local_only=True, details=False)
+            self.assertEqual(self.backend.state["question"], question)
 
     def test_reopening_paused_dictionary_restores_unaccepted_proposals(self):
         bridge = self.backend.library
