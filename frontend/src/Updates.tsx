@@ -20,6 +20,7 @@ export function Updates({state, send}: {state: UpdateState; send: Send}) {
   const validInterval = Number.isInteger(interval)&&interval>=5&&interval<=1440
   const busy = !!state.busy
   const transfer = state.transfer
+  const throttled=!!state.retryAt&&state.retryAt*1000>Date.now()
   return <div id="update-center" tabIndex={-1}><Section title="Центр обновлений">
     {state.current&&<p className="hint">Запущенная версия · {state.current}</p>}
     <div className="form-grid">
@@ -39,11 +40,13 @@ export function Updates({state, send}: {state: UpdateState; send: Send}) {
       <Button disabled={busy||changed||!state.repo} onClick={()=>void send('update:token')}>{state.hasToken?'Изменить токен':'Ввести токен'}</Button>
       <Button disabled={busy} onClick={()=>void send(state.local?'update:github':'update:local')}>{state.local?'Использовать GitHub':'Выбрать локальный каталог'}</Button>
       <Button disabled={busy||changed||!state.key||(!state.local&&!state.repo)} onClick={()=>void send('update:check')}>Проверить обновления</Button>
-      {!!state.available&&!state.prepared&&<Button variant="primary" disabled={busy||changed} onClick={()=>confirmStage(true)}>
+      {!!state.available&&!state.prepared&&<Button variant="primary" disabled={busy||changed||throttled} onClick={()=>confirmStage(true)}>
         {state.downloaded?'Подготовить':'Скачать'} {state.available}</Button>}
       {(state.busy==='stage'||state.busy==='download')&&<Button onClick={()=>void send('update:cancel')}>{state.busy==='download'?'Отменить загрузку':'Отменить подготовку'}</Button>}
     </div>
     <p role="status">{state.message}</p>
+    {!!state.lastChecked&&<p className="hint">Последняя успешная проверка · {new Date(state.lastChecked*1000).toLocaleString('ru-RU')}</p>}
+    {throttled&&<p className="hint">GitHub разрешит повтор после {new Date(state.retryAt!*1000).toLocaleString('ru-RU')}</p>}
     {transfer&&transfer.received!==null&&<div className="voice-actions" aria-label="Загрузка обновления">
       {transfer.total&&<progress value={transfer.received} max={transfer.total}/>}
       <span>{(transfer.received/1024/1024).toFixed(1)} МБ{transfer.total?' / '+(transfer.total/1024/1024).toFixed(1)+' МБ':''}

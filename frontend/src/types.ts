@@ -103,14 +103,19 @@ export interface MeetingProcessing {
   modelStatus?:Partial<Record<'embedding'|'segmentation','unset'|'invalid'|'missing'|'selected'>>
 }
 export interface DictionaryEntry {term:string; kind:string; variants:string[]}
+export interface MemoryDocument {id:string;name:string;location:string;text:string}
 export interface MemoryFact {
   id:string; meeting:string; kind:string; title:string; day:string; text:string; owner:string; due:string
   due_date:string; task:string; project:string; status:string; confirmed:number; active:number; revision:number
   refs:{ref:number;at:number|null;quote:string;speaker?:string}[]; superseded_by?:string|null; proposed?:string
+  documents?:MemoryDocument[]; conflict_fields?:string[]
+  previous?:{text:string;owner:string;due:string;status:string}
+  event?:string
 }
 export interface MemoryView {
   items:MemoryFact[]; more:boolean; owner:string; fts:boolean; meetings:{id:string;title:string}[]
   overview?:Record<string,MemoryFact[]>
+  preparationSources?:{name:string;location:string;text:string;kind:string;url?:string|null}[]
   counts?:Record<string,number>
   embeddings?:{url:string;model:string;api:string;enabled:boolean;hasKey:boolean}
   embeddingIndex?:{indexed:number;total:number}|null
@@ -118,7 +123,8 @@ export interface MemoryView {
   answer?:{text:string;items:MemoryFact[];local?:MemoryFact[];status?:string;candidates?:number;
     retrievalMs?:number;contextBytes?:number;firstMs?:number|null;elapsedMs?:number}
   detail?:{id:string;history:{revision:number;changed:string;snapshot:MemoryFact}[];
-    related:MemoryFact[];linked:MemoryFact[];statusProposals:MemoryFact[]}
+    related:MemoryFact[];linked:MemoryFact[];statusProposals:MemoryFact[];
+    conflicts?:{item:MemoryFact;fields:string[]}[]}
 }
 export interface BatchJob {
   id:string; kind:string; title:string; meeting:string; status:string; message:string; seconds:number; stage?:string; engine?:string
@@ -154,6 +160,7 @@ export interface UpdateState {
   automatic?:boolean; interval?:number; notify?:boolean
   autoDownload?:boolean; downloaded?:boolean; prepared?:boolean
   transfer?:{received:number|null;total:number|null;attempt:number}|null
+  lastChecked?:number; retryAt?:number
 }
 export interface State {
   updates?:UpdateState

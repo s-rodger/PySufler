@@ -37,7 +37,7 @@ _QUESTION = {
     "discussed": re.compile(r"\b(?:что (?:мы )?уже обсудили|что (?:мы )?обсудили|о ч[её]м говорили)\b", re.I),
 }
 _PAST = re.compile(r"\b(?:раньше|ранее|прошл\w*|предыдущ\w*|в памяти)\b", re.I)
-MEMORY_KINDS = {"decision": "decision", "action": "task", "question": "question", "deadline": "milestone"}
+MEMORY_KINDS = {"decision": "decision", "action": "task", "question": "question", "deadline": "milestone", "blocker": "blocker"}
 MAX_TURNS = 480
 MAX_EVENTS = 320
 

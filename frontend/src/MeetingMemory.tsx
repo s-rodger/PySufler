@@ -7,15 +7,19 @@ import './memory.css'
 const tabs=[['overview','Обзор'],['search','Поиск'],['task','Поручения'],['decision','Решения'],['question','Открытые вопросы'],
   ['review','Проверка'],['report','Отчёт за период']] as const
 type Tab=typeof tabs[number][0]
-const statuses={pending:'Ожидает подтверждения',open:'Открыто',progress:'В работе',done:'Выполнено',cancelled:'Отменено'}
-const kinds={task:'Поручение',decision:'Решение',question:'Вопрос',jira:'Задача',system:'Система',fragment:'Фрагмент',milestone:'Дата события'}
+const statuses={pending:'Ожидает подтверждения',open:'Открыто',progress:'В работе',done:'Выполнено',cancelled:'Отменено',clarify:'Требует уточнения'}
+const kinds={task:'Поручение',decision:'Решение',question:'Вопрос',jira:'Задача',system:'Система',fragment:'Фрагмент',
+  milestone:'Дата события',blocker:'Блокер',project:'Проект'}
 const groups=[['open','Незавершённые поручения'],['deadlines','Ближайшие сроки'],['overdue','Просроченные поручения'],
-  ['questions','Открытые вопросы'],['decisions','Последние решения'],['changes','Изменения договорённостей'],['topics','Темы для обсуждения']] as const
+  ['questions','Открытые вопросы'],['blockers','Известные блокеры'],['decisions','Последние решения'],
+  ['changes','Изменения договорённостей'],['topics','Темы для обсуждения']] as const
 const reportGroups=[['completed','Выполненные поручения'],['open','Текущие задачи'],['decisions','Принятые решения'],
   ['questions','Оставшиеся проблемы'],['planned','Запланированные действия']] as const
 const metrics=[['meetings','Совещаний'],['open','Открытых поручений'],['decisions','Подтверждённых решений'],
   ['questions','Открытых вопросов'],['deadlines','Ближайших сроков'],['overdue','Просрочено'],['pending','К проверке']] as const
-const empty={query:'',since:'',until:'',meeting:'',project:'',owner:'',task:'',status:'',mine:false,offset:0,category:''}
+const empty={query:'',since:'',until:'',meeting:'',project:'',owner:'',task:'',status:'',deadline:'',mine:false,offset:0,category:''}
+const taskViews=[['','Все'],['open','Открытые'],['progress','В работе'],['done','Выполненные'],
+  ['overdue','Просроченные'],['cancelled','Отменённые'],['clarify','Требуют уточнения']] as const
 const categories=[{id:'',label:'Все категории'},{id:'decision',label:'Решения'},{id:'task',label:'Поручения'},
   {id:'question',label:'Открытые вопросы'},{id:'milestone',label:'Даты событий'},{id:'support',label:'Вспомогательные сведения'}]
 const time=(at:number)=>[at/3600,at/60%60,at%60].map(x=>String(Math.floor(x)).padStart(2,'0')).join(':')
@@ -33,6 +37,9 @@ export function MeetingMemory({state,send,visit}:{state:State;send:Send;visit:()
   const [comment,setComment]=useState('')
   const [advance,setAdvance]=useState<string|null>(null)
   const [edit,setEdit]=useState<MemoryFact|null>(null)
+  const [link,setLink]=useState<{row:MemoryFact;id:string;index:number}|null>(null)
+  const [prepDocs,setPrepDocs]=useState<string[]>([])
+  const [prepMcp,setPrepMcp]=useState(false)
   const [confirm,setConfirm]=useState<{title:string;body:string;run:()=>void}|null>(null)
   const [format,setFormat]=useState('docx')
   const [myName,setMyName]=useState('')
@@ -41,9 +48,12 @@ export function MeetingMemory({state,send,visit}:{state:State;send:Send;visit:()
   const [semanticApi,setSemanticApi]=useState('ollama')
   const [semanticEnabled,setSemanticEnabled]=useState(false)
   const busy=!!lib?.busy||!!state.capture?.active
+  const attachments=(state.documents?.items||[]).filter(doc=>doc.count>0&&!doc.image)
+  const availableMcp=!!state.memoryAnswer?.copilotSources?.some(source=>source.kind==='external')
   const initialized=useRef(false)
   const query=(target=tab,options=applied)=>({...options,kind:['task','decision','question'].includes(target)?target:'',
-    queue:target==='review',category:target==='review'?options.category:''})
+    queue:target==='review',category:target==='review'?options.category:'',
+    current:target==='task'&&['open','progress','clarify'].includes(options.status)})
   const execute=(action:string,data:object={},target=tab,options=filters)=>
     send('library:memory'+action,{...data,view:target,filters:query(target,options)})
   const command=(target:Tab)=>target==='overview'?'Overview':target==='report'?'Report':'Search'
@@ -70,7 +80,8 @@ export function MeetingMemory({state,send,visit}:{state:State;send:Send;visit:()
   }
   const select=(value:Tab)=>{
     setTab(value);setEdit(null)
-    const next={...applied,query:value==='overview'||value==='report'?'':applied.query,offset:0,mine:value==='task'&&applied.mine}
+    const next={...applied,query:value==='overview'||value==='report'?'':applied.query,offset:0,
+      status:value==='task'?applied.status:'',deadline:value==='task'?applied.deadline:'',mine:value==='task'&&applied.mine}
     setFilters(next);setApplied(next);setExcluded([])
     void execute(command(value),{},value,next)
   }
@@ -93,21 +104,31 @@ export function MeetingMemory({state,send,visit}:{state:State;send:Send;visit:()
       run:()=>{setTab('search');setApplied(next);void execute('Semantic',{confirmed:true},'search',next)}})
   }
   const jump=(row:MemoryFact,ref:number)=>{
-    visit();void send('library:memorySource',{id:row.id,ref})
+    visit();void send('library:memorySource',{id:row.id,ref,play:false})
   }
   const card=(row:MemoryFact,controls=true)=><article className="memory-card" key={row.id}>
     <header><span>{kinds[row.kind as keyof typeof kinds]||row.kind}</span>
-      <small>{row.superseded_by?'Есть более позднее решение':row.kind==='fragment'?'Расшифровка':
+      <small>{row.superseded_by?'Есть более поздняя запись':row.kind==='fragment'?'Расшифровка':
         row.confirmed?statuses[row.status as keyof typeof statuses]:'Предложение · ожидает подтверждения'}</small></header>
     <p>{row.text}</p>
+    {!!row.conflict_fields?.length&&<p role="note">Различаются · {row.conflict_fields.join(', ')}</p>}
+    {row.previous&&<details><summary>Предыдущая версия</summary><p>{row.previous.text}</p>
+      <small>{[row.previous.owner,row.previous.due,statuses[row.previous.status as keyof typeof statuses]].filter(Boolean).join(' · ')}</small></details>}
     {(row.owner||row.due||row.task||row.project)&&<small>{[row.owner,row.due,row.task,row.project].filter(Boolean).join(' · ')}</small>}
     <div className="memory-sources" aria-label="Источники">
       {row.refs.map(ref=><Button key={ref.ref} variant="ghost" title={ref.quote} disabled={busy||!row.active} onClick={()=>jump(row,ref.ref)}>
         <span>{row.title} · {row.day.slice(0,10)} · {ref.at===null?'Реплика '+ref.ref:time(ref.at)}</span><ArrowUpRight size={14}/></Button>)}
     </div>
+    {row.documents?.map(doc=><details key={doc.id}><summary>{doc.name} · {doc.location}</summary>
+      <blockquote>{doc.text}</blockquote>
+      {controls&&<Button disabled={busy} variant="ghost" onClick={()=>setConfirm({title:'Убрать связь с документом?',
+        body:'Цитата останется в истории этой записи.',
+        run:()=>void execute('UnlinkDocument',{id:row.id,revision:row.revision,document:doc.id})})}>Убрать связь</Button>}
+    </details>)}
     {controls&&row.kind!=='fragment'&&<div className="rec-buttons">
       <Button disabled={busy} onClick={()=>setEdit({...row})}>{row.confirmed?'Изменить':'Проверить и подтвердить'}</Button>
       <Button variant="ghost" disabled={busy} onClick={()=>void execute('Related',{id:row.id})}><History size={15}/>История и связи</Button>
+      {!!attachments.length&&<Button variant="ghost" disabled={busy} onClick={()=>setLink({row,id:attachments[0].id,index:1})}>Связать документ</Button>}
       {!!row.confirmed&&<Button variant="ghost" disabled={busy} onClick={()=>setConfirm({title:'Снять подтверждение?',
         body:'Запись вернётся в очередь проверки. История изменений сохранится.',
         run:()=>void execute('Update',{id:row.id,revision:row.revision,status:'pending',confirmed:false,withdraw:true},tab,applied)})}>Снять подтверждение</Button>}
@@ -124,7 +145,8 @@ export function MeetingMemory({state,send,visit}:{state:State;send:Send;visit:()
     ['project',applied.project?'Проект · '+applied.project:''],
     ['owner',applied.owner?'Ответственный · '+applied.owner:''],
     ['task',applied.task],['since',applied.since?'с '+applied.since:''],['until',applied.until?'до '+applied.until:''],
-    ['status',statuses[applied.status as keyof typeof statuses]],['mine',applied.mine?'Мои поручения':''],
+    ['status',statuses[applied.status as keyof typeof statuses]],['deadline',applied.deadline?'Просроченные':''],
+    ['mine',applied.mine?'Мои поручения':''],
   ] as const).filter(([,label])=>!!label)
   const remove=(key:typeof chips[number][0])=>{
     const next={...applied,[key]:key==='mine'?false:'',offset:0}
@@ -156,6 +178,11 @@ export function MeetingMemory({state,send,visit}:{state:State;send:Send;visit:()
     </form>
     <nav className="archive-tabs" aria-label="Разделы памяти">{tabs.map(([id,label])=><button key={id}
       disabled={busy} aria-pressed={tab===id} onClick={()=>select(id)}>{label}</button>)}</nav>
+    {tab==='task'&&<nav className="archive-tabs" aria-label="Состояние поручений">
+      {taskViews.map(([id,label])=><button key={id} disabled={busy} aria-pressed={(applied.deadline||applied.status)===id}
+        onClick={()=>{const next={...applied,status:id==='overdue'?'':id,deadline:id==='overdue'?'overdue':'',offset:0}
+          setApplied(next);setFilters(next);void execute('Search',{},tab,next)}}>{label}</button>)}
+    </nav>}
     <div className="archive-note" role={lib.error?'alert':'status'}>{lib.error||lib.message||(view?.fts===false?'Локальный поиск без FTS5':'Данные профиля · '+(active?.name||''))}
       {(lib.busy==='memory'||lib.busy==='memoryIndex')&&<Button onClick={()=>void send('library:cancel')}>Отменить</Button>}</div>
     {!!chips.length&&<div className="memory-chips" aria-label="Активные фильтры">{chips.map(([key,label])=><button type="button" key={key}
@@ -168,7 +195,7 @@ export function MeetingMemory({state,send,visit}:{state:State;send:Send;visit:()
           value={filters[field]} onChange={e=>setFilters({...filters,[field]:e.target.value})}/></Field>)}
       <Field label="Статус"><Combo label="Статус памяти" value={filters.status}
         options={[{id:'',label:'Любой'},...Object.entries(statuses).map(([id,label])=>({id,label}))]}
-        onChange={status=>setFilters({...filters,status})}/></Field>
+        onChange={status=>setFilters({...filters,status,deadline:''})}/></Field>
       {tab==='task'&&<div className="rec-buttons"><Toggle label="Мои поручения" checked={filters.mine}
         disabled={busy||!view?.owner} onChange={mine=>setFilters({...filters,mine})}/><span>Мои поручения</span></div>}
       <div className="rec-buttons"><Button type="submit" disabled={busy} variant="primary">Применить</Button>
@@ -217,8 +244,22 @@ export function MeetingMemory({state,send,visit}:{state:State;send:Send;visit:()
       <dl className="memory-metrics">{metrics.map(([key,label])=><div key={key}><dt>{label}</dt><dd>{view?.counts?.[key]??'—'}</dd></div>)}</dl>
       <div className="rec-buttons"><Combo label="Формат сводки" value={format} onChange={setFormat}
         options={['docx','md','txt'].map(id=>({id,label:id.toUpperCase()}))}/>
-        <Button disabled={busy||!view?.overview} onClick={()=>void execute('Export',{format},tab,applied)}><Download size={15}/>Экспорт сводки</Button>
+        <Button disabled={busy||!view?.overview} onClick={()=>void execute('Export',{format,documents:prepDocs,includeMcp:prepMcp},tab,applied)}><Download size={15}/>Экспорт сводки</Button>
         {!!view?.counts?.pending&&<Button onClick={()=>select('review')} disabled={busy}>Проверить предложения</Button>}</div>
+      {(attachments.length>0||availableMcp)&&<details className="processing-card">
+        <summary>Материалы к совещанию</summary>
+        {attachments.map(doc=><label key={doc.id} className="setting-row"><span>{doc.name}</span>
+          <input type="checkbox" checked={prepDocs.includes(doc.id)} onChange={e=>setPrepDocs(
+            e.target.checked?[...prepDocs,doc.id]:prepDocs.filter(id=>id!==doc.id))}/></label>)}
+        {availableMcp&&<label className="setting-row"><span>Уже полученные источники MCP</span>
+          <input type="checkbox" checked={prepMcp} onChange={e=>setPrepMcp(e.target.checked)}/></label>}
+        <Button disabled={busy} onClick={()=>void execute('Overview',{documents:prepDocs,includeMcp:prepMcp},tab,applied)}>
+          Обновить сводку</Button>
+      </details>}
+      {!!view?.preparationSources?.length&&<section className="memory-group"><h3>Выбранные материалы</h3>
+        {view.preparationSources.map((source,i)=><details className="memory-card" key={i}>
+          <summary>{source.name} · {source.location}</summary><p>{source.text}</p>
+        </details>)}</section>}
       {view?.overview&&!Object.values(view.overview).some(rows=>rows.length)&&<p>По выбранным условиям нет подтверждённых сведений. Измените фильтры или проверьте предложения.</p>}
       {groups.filter(([id])=>!!view?.overview?.[id]?.length).map(([id,title])=><section className="memory-group" key={id}><h3>{title}</h3>
         {view!.overview![id].slice(0,12).map(row=>card(row,false))}
@@ -289,14 +330,18 @@ export function MeetingMemory({state,send,visit}:{state:State;send:Send;visit:()
       {view.detail.history.map(item=><div className="memory-card" key={item.revision}>
         <small>Версия {item.revision} · {item.changed.slice(0,19).replace('T',' ')} · {statuses[item.snapshot.status as keyof typeof statuses]}</small>
         <p>{item.snapshot.text}</p><small>{[item.snapshot.owner,item.snapshot.due,item.snapshot.task].filter(Boolean).join(' · ')}</small>
+        {item.snapshot.event&&<small>{({document_linked:'Связан документ',document_removed:'Снята связь с документом',
+          superseded:'Заменено новой записью',supersedes:'Уточняет прежнюю запись'} as Record<string,string>)[item.snapshot.event]}</small>}
       </div>)}
       {view.detail.linked.map(row=>card(row,false))}
-      {!!view.detail.related.length&&<p>Связанные записи могут уточнять или противоречить этому решению. Сверьте обе встречи.</p>}
+      {!!view.detail.conflicts?.length&&<section className="memory-group"><h4>Различия по той же задаче</h4>
+        {view.detail.conflicts.map(({item,fields})=><div key={item.id}><p>{fields.join(' · ')}</p>{card(item,false)}</div>)}
+      </section>}
       {view.detail.related.map(row=><div key={row.id}>{card(row,false)}
-        {row.kind==='decision'&&!!row.confirmed&&<Button disabled={busy} onClick={()=>setConfirm({
-          title:'Связать решения?',body:'Оба источника сохранятся. Выбранная запись должна быть более поздним подтверждённым решением.',
+        {['decision','task'].includes(row.kind)&&!!row.confirmed&&<Button disabled={busy} onClick={()=>setConfirm({
+          title:'Подтвердить изменение?',body:'Оба источника сохранятся. Новая запись должна относиться к более поздней встрече.',
           run:()=>void execute('Supersede',{earlier:view.detail!.id,later:row.id,confirmed:true}),
-        })}>Отметить как новое решение</Button>}</div>)}
+        })}>Отметить как новую версию</Button>}</div>)}
       {view.detail.statusProposals.map(row=><div key={row.id}><p>Возможное изменение статуса · {statuses[row.proposed as keyof typeof statuses]}</p>
         {card(row,false)}
         <Button disabled={busy} onClick={()=>{const target=view.items.find(item=>item.id===view.detail?.id)
@@ -321,6 +366,15 @@ export function MeetingMemory({state,send,visit}:{state:State;send:Send;visit:()
           .map(([id,label])=>({id,label}))}/></Field>
       <p>Срок вроде «до пятницы» сохранится в исходной формулировке. Проверьте цитаты перед сохранением.</p>
     </div></Confirm>}
+    {link&&<Confirm title="Связать документ" confirm="Связать" variant="primary" onCancel={()=>setLink(null)}
+      onConfirm={()=>{void execute('Document',{id:link.row.id,revision:link.row.revision,document:link.id,index:link.index})
+        .then(ok=>{if(ok)setLink(null)})}}>
+      <Field label="Документ"><Combo label="Документ из разговора" searchable options={attachments.map(doc=>({id:doc.id,label:doc.name}))}
+        value={link.id} onChange={id=>setLink({...link,id,index:1})}/></Field>
+      <Field label="Номер фрагмента"><input type="number" min={1} max={attachments.find(doc=>doc.id===link.id)?.count||1}
+        value={link.index} onChange={e=>setLink({...link,index:Number(e.target.value)})}/></Field>
+      <p>Номер фрагмента доступен в предпросмотре вложения. В памяти сохранится цитата с указателем.</p>
+    </Confirm>}
     {confirm&&<Confirm title={confirm.title} confirm="Подтвердить" onCancel={()=>setConfirm(null)}
       onConfirm={()=>{setConfirm(null);confirm.run()}}><p>{confirm.body}</p></Confirm>}
   </section>

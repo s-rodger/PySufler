@@ -1,7 +1,7 @@
 """Grounded assistant responses with separate general knowledge."""
 import re
 
-from .meeting_memory import answer
+from .meeting_memory import answer, visible_conflicts
 from .memory_embeddings import VectorCache, allow_route, hybrid_rank
 from .memory_query import issue_id
 from .minutes import _generate
@@ -34,16 +34,17 @@ def respond(store, settings, scope, mode, question, dictionary, token, progress,
     if llm_allowed and (sources or mode == "mixed"):
         progress("Формирую ответ")
     selection = answer(settings, question, sources, token) if sources and llm_allowed else {}
-    verified = selection.get("items") if selection.get("status") == "selected" else []
+    conflicts = visible_conflicts(sources)
+    verified = selection.get("items") if selection.get("status") in ("selected","conflicts") else []
     literal = issue_id(question.upper())
     if not verified and literal:
         verified = [row for row in sources if row["task"] == literal[0]]
     if not llm_allowed:
         verified = sources
-    rows = ((verified or []) if mode == "mixed" else (verified or sources))[:8 if details else 2]
+    rows = (conflicts or ((verified or []) if mode == "mixed" else (verified or sources)))[:8 if details or conflicts else 2]
     parts = []
     if rows:
-        label = "По памяти совещаний" if verified else "Найденные записи для проверки"
+        label = "В источниках есть различия" if conflicts else "По памяти совещаний" if verified else "Найденные записи для проверки"
         def display(row):
             fact = row["text"] if details else sentences(row["text"])[0]
             if row["kind"] == "fragment":

@@ -1,0 +1,16 @@
+VSVersionInfo(
+  ffi=FixedFileInfo(filevers=(2, 8, 0, 1), prodvers=(2, 8, 0, 1), mask=0x3f,
+                    flags=0x0, OS=0x40004, fileType=0x1, subtype=0x0, date=(0, 0)),
+  kids=[
+    StringFileInfo([StringTable('040904B0', [
+      StringStruct('CompanyName', 'PySufler'),
+      StringStruct('FileDescription', 'PySufler 2.8.0-preview.1'),
+      StringStruct('FileVersion', '2.8.0.1'),
+      StringStruct('InternalName', 'PySufler'),
+      StringStruct('OriginalFilename', 'PySufler.exe'),
+      StringStruct('ProductName', 'PySufler'),
+      StringStruct('ProductVersion', '2.8.0-preview.1'),
+    ])]),
+    VarFileInfo([VarStruct('Translation', [1033, 1200])])
+  ]
+)

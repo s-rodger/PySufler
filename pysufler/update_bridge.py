@@ -2,6 +2,8 @@
 import subprocess
 import sys
 import threading
+import time
+from hashlib import sha256
 from pathlib import Path
 from zipfile import BadZipFile
 
@@ -12,7 +14,7 @@ from PySide6.QtWidgets import QFileDialog, QInputDialog, QLineEdit, QMessageBox
 import config_manager as config
 from .app_info import build_info
 from .meeting_store import atomic_json
-from .updates import PackageSource, UpdateCancelled, UpdateStore, github_repo, public_key, release_channel, version
+from .updates import GitHubRateLimit, PackageSource, UpdateCancelled, UpdateStore, github_repo, public_key, release_channel, version
 import json
 import os
 
@@ -31,6 +33,7 @@ class UpdateBridge(QObject):
         state = host.profiles.path.parent
         self.store = UpdateStore(state / "updates", state)
         self.settings = self.store.root / "feed.json"
+        self.check_path = self.store.root / "check-state.json"
         self.current = build_info()["version"]
         self.defaults = {"repo":PUBLIC_REPOSITORY,"key":RELEASE_VERIFY_KEY,"protected":"",
                          "channel":release_channel(self.current),
@@ -46,6 +49,15 @@ class UpdateBridge(QObject):
             self.feed["channel"] = self.defaults["channel"]
         if not 5 <= self.feed["interval"] <= 1440:
             self.feed["interval"] = DEFAULT_INTERVAL
+        self.check_state = {"sources": {}, "limits": {}}
+        try:
+            if not self.check_path.is_symlink() and self.check_path.stat().st_size <= 256 * 1024:
+                cached = json.loads(self.check_path.read_text(encoding="utf-8"))
+                for part in self.check_state:
+                    if isinstance(cached.get(part), dict):
+                        self.check_state[part] = cached[part]
+        except (OSError,ValueError,TypeError,AttributeError):
+            pass
         self.pending = None
         self.busy = ""
         self.message = ""
@@ -58,6 +70,30 @@ class UpdateBridge(QObject):
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self._automatic_check)
         self._schedule(1600)
+
+    def _identity(self):
+        source = [self.feed[k] for k in ("repo", "key", "protected", "channel", "localFolder")]
+        return sha256(json.dumps(source).encode()).hexdigest()
+
+    def _quota(self):
+        return sha256(self.feed["protected"].encode()).hexdigest()
+
+    def _retry_at(self):
+        value = self.check_state["limits"].get(self._quota(), 0)
+        if self.feed["localFolder"] or type(value) is not int or value <= time.time():
+            return 0
+        return value
+
+    def _last_check(self):
+        value = self.check_state["sources"].get(self._identity(), {})
+        return value if isinstance(value, dict) else {}
+
+    def _persist_checks(self):
+        try:
+            self.check_path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_json(self.check_path, self.check_state)
+        except OSError:
+            pass  # The current session still enforces the cooldown.
 
     def public(self):
         available = self.pending[1]["version"] if self.pending else ""
@@ -72,7 +108,8 @@ class UpdateBridge(QObject):
                 "versions": versions, "history": list(reversed(self.store.history()[-15:])),
                 "current": self.current, "channel": self.feed["channel"],
                 "notes": self.pending[1].get("notes","") if self.pending else "",
-                "transfer": self.transfer}
+                "transfer": self.transfer, "lastChecked": self._last_check().get("lastChecked", 0),
+                "retryAt": self._retry_at()}
 
     def _save(self, fields, *, reset=False):
         self.settings.parent.mkdir(parents=True,exist_ok=True)
@@ -86,7 +123,11 @@ class UpdateBridge(QObject):
     def _schedule(self, delay=None):
         self.timer.stop()
         if self.feed["automatic"] and self.feed["key"] and (self.feed["repo"] or self.feed["localFolder"]):
-            self.timer.start(delay if delay is not None else self.feed["interval"] * 60_000)
+            interval = delay if delay is not None else self.feed["interval"] * 60_000
+            wait = self._retry_at()
+            if wait:
+                interval = max(interval, int((wait-time.time())*1000)+1000)
+            self.timer.start(min(interval, 2_147_483_647))
 
     def _automatic_check(self):
         if self.host._closed or not self.feed["automatic"]:
@@ -98,16 +139,22 @@ class UpdateBridge(QObject):
             self.host._emit({"updates":self.public()})
 
     def _check(self):
+        if self._retry_at():
+            self.message = str(GitHubRateLimit(self._retry_at()))
+            self._schedule()
+            return
         feed = self.feed.copy()
+        identity = self._identity()
+        cached = self._last_check().get("cache")
+        cache = cached.copy() if isinstance(cached, dict) else {}
         folder = Path(feed["localFolder"]) if feed["localFolder"] else None
         def check():
             token = config._dpapi_unprotect(feed["protected"]) if feed["protected"] and not folder else ""
             source = PackageSource(folder=folder, repo=feed["repo"], key=feed["key"], token=token,
                                    channel=feed["channel"])
-            manifest, assets = source.check()
-            if version(manifest["version"]) > version(self.current):
-                return source, manifest, assets
-            return None
+            manifest, assets = source.check(cache)
+            pending = (source, manifest, assets) if version(manifest["version"]) > version(self.current) else None
+            return identity, cache, pending
         self._run("check", check)
 
     def close(self):
@@ -198,6 +245,8 @@ class UpdateBridge(QObject):
             self._check()
         elif action == "update:stage":
             self._idle()
+            if self._retry_at():
+                raise GitHubRateLimit(self._retry_at())
             if not self.pending:
                 raise RuntimeError("Сначала проверьте наличие подписанного обновления.")
             self._transfer(prepare=True)
@@ -247,9 +296,24 @@ class UpdateBridge(QObject):
         self.cancel = self.transfer = None
         if self.host._closed:
             return
-        if isinstance(value, ValueError):
+        if isinstance(value, GitHubRateLimit):
+            limits = self.check_state["limits"]
+            limits[self._quota()] = value.retry_at
+            self.check_state["limits"] = {key: deadline for key, deadline in limits.items()
+                                          if type(deadline) is int and deadline > time.time()}
+            self._persist_checks()
+            self.message = str(value)
+        elif isinstance(value, ValueError):
             self.message = str(value)
         elif operation == "check":
+            identity, cache, value = value
+            sources = self.check_state["sources"]
+            sources.pop(identity, None)
+            sources[identity] = {"cache": cache, "lastChecked": int(time.time())}
+            self.check_state["sources"] = dict(list(sources.items())[-6:])
+            if not self.feed["localFolder"]:
+                self.check_state["limits"].pop(self._quota(), None)
+            self._persist_checks()
             self.pending = value
             self.message = "Подпись проверена. Доступна новая версия." if value else "Более новой версии нет."
             if value:

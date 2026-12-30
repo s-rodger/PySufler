@@ -8,7 +8,9 @@ import shutil
 import sqlite3
 import stat
 import tempfile
+import time
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import urlsplit
 from zipfile import ZipFile
@@ -32,6 +34,44 @@ _TRANSIENT_HTTP = {408, 429, 502, 503, 504}
 
 class UpdateCancelled(Exception):
     pass
+
+
+class GitHubRateLimit(ValueError):
+    def __init__(self, retry_at):
+        super().__init__("Лимит запросов GitHub исчерпан. Доступность обновлений пока не проверена.")
+        self.retry_at = retry_at
+
+
+def _github_status(response):
+    if response.status_code in (403, 429):
+        headers = response.headers
+        retry = headers.get("Retry-After")
+        exhausted = headers.get("X-RateLimit-Remaining") == "0"
+        identified = retry is not None or exhausted or response.status_code == 429
+        if not identified:
+            try:
+                body = next(response.iter_bytes(chunk_size=4096), b"")
+                identified = b"rate limit" in body.lower()
+            except httpx.HTTPError:
+                pass
+        if identified:
+            now = int(time.time())
+            times = [now + 60]
+            if retry:
+                try:
+                    times.append(now + int(retry))
+                except ValueError:
+                    try:
+                        times.append(int(parsedate_to_datetime(retry).timestamp()))
+                    except (ValueError, TypeError, OverflowError):
+                        pass
+            if exhausted:
+                try:
+                    times.append(int(headers.get("X-RateLimit-Reset", "")))
+                except ValueError:
+                    pass
+            raise GitHubRateLimit(max(times))
+    response.raise_for_status()
 
 
 def _check_cancel(cancel):
@@ -137,7 +177,7 @@ class PackageSource:
                         raise ValueError("Перенаправление пакета за пределы GitHub.")
                     headers = {}
                     continue
-                response.raise_for_status()
+                _github_status(response)
                 size = 0
                 for chunk in response.iter_bytes(1024**2):
                     size += len(chunk)
@@ -151,13 +191,24 @@ class PackageSource:
     def _client():
         return httpx.Client(timeout=httpx.Timeout(45, connect=8), follow_redirects=False, trust_env=False)
 
-    def check(self):
+    def check(self, cache=None):
+        cache = {} if cache is None else cache
         with self._client() as client:
             assets, tag = {}, None
             if self.folder is None:
+                headers = self._headers("application/vnd.github+json")
+                etag = cache.get("etag", "")
+                if isinstance(etag, str) and len(etag) <= 256 and re.fullmatch(r'(?:W/)?"[^"\r\n]+"', etag):
+                    headers["If-None-Match"] = etag
                 with client.stream("GET", self._api("/releases?per_page=16"),
-                                  headers=self._headers("application/vnd.github+json")) as response:
-                    response.raise_for_status()
+                                  headers=headers) as response:
+                    if response.status_code == 304:
+                        raw = base64.b64decode(cache["manifest"], validate=True)
+                        signature = base64.b64decode(cache["signature"], validate=True)
+                        data = self._verified_release(raw, signature, cache["tag"])
+                        return data, cache["assets"]
+                    _github_status(response)
+                    etag = response.headers.get("ETag", "")
                     payload = bytearray()
                     for chunk in response.iter_bytes():
                         payload.extend(chunk)
@@ -180,12 +231,23 @@ class PackageSource:
                 _,tag,assets = max(candidates, key=lambda row: row[0])
             raw = b"".join(self._read_asset(client, assets, MANIFEST, MANIFEST_LIMIT))
             signature = b"".join(self._read_asset(client, assets, SIGNATURE, 160))
+        data = self._verified_release(raw, signature, tag)
+        if tag is not None and etag and len(etag) <= 256:
+            names = (MANIFEST, SIGNATURE, data["package"])
+            cache.update(etag=etag, tag=tag, assets={name: assets[name] for name in names if name in assets},
+                         manifest=base64.b64encode(raw).decode("ascii"),
+                         signature=base64.b64encode(signature).decode("ascii"))
+        else:
+            cache.clear()
+        return data,assets
+
+    def _verified_release(self, raw, signature, tag):
         data = signed_manifest(raw, signature, self.key)
         if tag is not None and tag != data["version"]:
             raise ValueError("Версия тега не совпадает с подписанным манифестом.")
         if self.channel is not None and release_channel(data["version"]) != self.channel:
             raise ValueError("Подписанный пакет относится к другому каналу.")
-        return data,assets
+        return data
 
     def download(self, checked, assets, file, *, cancel=None, progress=lambda *_: None):
         size = checked.get("size")

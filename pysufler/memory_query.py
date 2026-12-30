@@ -1,5 +1,6 @@
 """Local query expansion for Russian inflections and workspace terminology."""
 import re
+from datetime import date, timedelta
 
 from .meeting_facts import JIRA
 
@@ -26,6 +27,55 @@ def fold(value):
 
 def issue_id(value):
     return JIRA.search(fold(value).upper())
+
+
+_WEEK = r"\b(?:за\s+)?(?:последн\w*|прошл\w*)\s+недел\w*\b"
+_INTENTS = (
+    ("changes", r"\bчто\s+(?:изменилось|поменялось|обновилось)\b"),
+    ("preparation", r"\b(?:что\s+нужно\s+подготовить|подготовка)\s+к\s+(?:следующ\w+\s+)?(?:совещан|встреч)\w*"),
+    ("mine", r"\b(?:какие\s+)?(?:поручения|задачи)\s+(?:назначен\w+\s+мне|на\s+мне)\b|\bмои\s+поручения\b"),
+    ("questions", r"\b(?:какие\s+)?(?:открытые\s+вопросы|вопросы\s+(?:остались|остаются)\s+открытыми)\b"),
+    ("decision", r"\bкогда\s+(?:было\s+)?принят\w*\s+(?:конкретное\s+)?решение\b"),
+    ("discussion", r"\bчто\s+обсуждал\w*\b"),
+    ("conflicts", r"\b(?:какие\s+)?(?:противоречия|расхождения)(?:\s+есть)?\b"),
+)
+
+
+def natural_filters(filters, question, today=None):
+    """Recognize a small set of explicit local intents without guessing unknown terms."""
+    text = fold(question.strip())
+    kind, match = next(((kind, match) for kind, pattern in _INTENTS
+                        if (match := re.search(pattern, text))), ("", None))
+    yesterday = bool(re.search(r"\bвчера\b", text))
+    week = bool(re.search(_WEEK, text))
+    if not match or kind == "discussion" and not (yesterday or week):
+        return "", filters
+    if kind == "changes" and not (yesterday or week) and text[match.end():].strip(" ?.!,"):
+        return "", filters
+    today = today or date.today()
+    result = {**filters, "offset": 0}
+    rest = text[:match.start()] + " " + text[match.end():]
+    rest = re.sub(_WEEK + r"|\bвчера\b", " ", rest)
+    rest = re.sub(r"^\W*(?:(?:по|о|для)\s+)+", "", rest)
+    result["query"] = rest.strip(" \t?.!,:;«»")
+    if yesterday or week or kind == "changes":
+        end = today - timedelta(days=1) if yesterday else today
+        start = end if yesterday else end - timedelta(days=6)
+        first = max(result.get("since") or start.isoformat(), start.isoformat())
+        last = min(result.get("until") or end.isoformat(), end.isoformat())
+        if kind == "changes":
+            result.update(changed=(first, last), since="", until="")
+        else:
+            result.update(since=first, until=last)
+    if kind == "mine":
+        result.update(mine=True, unfinished=True, current=True)
+    if kind == "questions":
+        result.update(kind="question", status="open", current=True)
+    if kind == "decision":
+        result["kind"] = "decision"
+    if kind == "discussion":
+        result["discussion"] = True
+    return kind, result
 
 
 def _stem(token):

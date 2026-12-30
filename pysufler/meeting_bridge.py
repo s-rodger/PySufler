@@ -1284,7 +1284,7 @@ class MeetingBridge(QObject):
             self.suggestions = []
             self.memory_seek = {"index": ref["ref"]-1, "at": ref["at"], "nonce": round(time.monotonic()*1000)}
             at = ref["at"]
-            if at is not None:
+            if at is not None and data.get("play", True) is not False:
                 try:
                     track = meta.get("selection", "mix")
                     self.preview(lib, meta, track if track == "mix" or track in meta["tracks"] else "mix", at)
@@ -1331,12 +1331,43 @@ class MeetingBridge(QObject):
             store.save_embeddings(settings["url"],settings["model"],settings["api"],settings["enabled"],key=key.strip())
         vocabulary = self._dictionary()
         systems = [row["term"] for row in vocabulary if row["kind"] == "system"]
+        attachments = tuple(getattr(getattr(self.backend, "documents", None), "documents", ()))
+        extra_sources = []
+        if action in ("memoryOverview", "memoryExport") and not data.get("period"):
+            selected = data.get("documents", [])
+            if not isinstance(selected, list) or len(selected) > 8 or any(not isinstance(key, str) for key in selected):
+                raise ValueError()
+            for doc in attachments:
+                if doc.id in selected and doc.passages:
+                    for part in doc.passages[:2]:
+                        extra_sources.append({"name": doc.name, "location": part.location, "text": part.text[:750],
+                                              "kind": "document"})
+            if data.get("includeMcp") is True:
+                current = self.backend.state.get("memoryAnswer") or {}
+                for part in current.get("copilotSources", ())[:8]:
+                    if part.get("kind") == "external" and part.get("text"):
+                        extra_sources.append({"name": part.get("title", "MCP")[:240], "location": part.get("ref", "MCP"),
+                                              "text": part["text"][:750], "kind": "mcp",
+                                              "url": part.get("url") if str(part.get("url") or "").startswith("https://") else None})
 
         def operate(token, progress):
             store.refresh(token, systems)
             extra, message = {}, ""
             if action == "memoryUpdate":
                 store.update(data.get("id"), data)
+            elif action in ("memoryDocument", "memoryUnlinkDocument"):
+                if action == "memoryDocument":
+                    doc = next((doc for doc in attachments if doc.id == data.get("document")), None)
+                    index = data.get("index")
+                    if not doc or type(index) is not int or not 1 <= index <= len(doc.passages):
+                        raise RuntimeError("Выберите фрагмент вложения из этого разговора.")
+                    part = doc.passages[index-1]
+                    citation = {"name": doc.name[:240], "location": part.location[:200], "text": part.text[:1500]}
+                else:
+                    citation = data.get("document")
+                store.link_document(data.get("id"), data.get("revision"), citation,
+                                    remove=action == "memoryUnlinkDocument")
+                message = "Связь с документом сохранена" if action == "memoryDocument" else "Связь с документом удалена"
             elif action == "memoryOwner":
                 store.set_owner(data.get("owner"))
             elif action == "memoryEmbeddings":
@@ -1365,7 +1396,7 @@ class MeetingBridge(QObject):
                 extra["detail"] = {"id": data.get("id"), **store.related(data.get("id"))}
             elif action == "memorySupersede":
                 if data.get("confirmed") is not True:
-                    raise RuntimeError("Подтвердите связь решений.")
+                    raise RuntimeError("Подтвердите связь записей.")
                 store.supersede(data.get("earlier"), data.get("later"))
             elif action == "memoryAsk":
                 progress("Проверяю релевантные подтверждённые записи")
@@ -1376,8 +1407,11 @@ class MeetingBridge(QObject):
                 candidates = store.candidates(filters, question, vocabulary)
                 local = store.candidates(filters, question, vocabulary, confirmed=False)
                 retrieval_ms = round((time.perf_counter() - started) * 1000)
-                extra["answer"] = {**memory.answer(config, question, candidates, token),
-                                   "local": local, "retrievalMs": retrieval_ms}
+                intent, _ = memory.memory_query.natural_filters(filters, question)
+                answer = ({"text": "Для проверки расхождений показаны обе версии.",
+                           "items": candidates, "status": "local"}
+                          if intent == "conflicts" else memory.answer(config, question, candidates, token))
+                extra["answer"] = {**answer, "local": local, "retrievalMs": retrieval_ms}
             elif action == "memorySemantic":
                 query = memory._text(filters.get("query", ""), 500)
                 settings = store.embeddings(private=True)
@@ -1410,13 +1444,15 @@ class MeetingBridge(QObject):
                 else:
                     extra["overview"] = overview
                     extra["counts"] = memory.overview_counts(store, filters, vocabulary)
+                    extra["preparationSources"] = extra_sources
                 if action == "memoryExport":
                     reviewed = data.get("reviewed") if period else None
                     if period and (not isinstance(reviewed, dict) or len(reviewed) > 600
                                    or any(type(rev) is not int for rev in reviewed.values())):
                         raise RuntimeError("Проверьте состав отчёта перед экспортом.")
                     export_report(path, data["format"], overview, filters, period=period, reviewed=reviewed,
-                                  comment=memory._text(data.get("comment", ""), 4000) if period else "")
+                                  comment=memory._text(data.get("comment", ""), 4000) if period else "",
+                                  additional=extra_sources)
                     message = "Отчёт сохранён" if period else "Сводка сохранена"
             elif action == "memoryBackup":
                 store.backup(path)
@@ -1439,8 +1475,15 @@ class MeetingBridge(QObject):
                                    "period": report_period(filters)}
             route = store.embeddings()
             status = VectorCache(lib).status(route,store.embedding_records()) if route["model"] else None
-            return {"memory": {**store.search(filters, vocabulary=vocabulary),
-                               "embeddings": route,"embeddingIndex":status, **extra}, "message": message}
+            intent, parsed = memory.memory_query.natural_filters(filters, memory._text(filters.get("query", ""), 500))
+            found = store.search(filters, vocabulary=vocabulary) if not intent or action != "memorySearch" else {
+                **store.search({**filters, "query": ""}, limit=1, vocabulary=vocabulary),
+                "items": store.knowledge_rows(intent, parsed, vocabulary, confirmed=intent != "discussion"),
+                "more": False,
+            }
+            if intent and action == "memorySearch":
+                message = "Локальный поиск по источникам" if found["items"] else "По запросу нет подтверждённых сведений"
+            return {"memory": {**found, "embeddings": route,"embeddingIndex":status, **extra}, "message": message}
         self._run("memoryIndex" if action=="memoryEmbeddingIndex" else "memory", "Обновляю память встреч", operate)
 
     def dispatch(self, action, data):
