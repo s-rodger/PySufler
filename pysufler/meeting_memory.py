@@ -834,12 +834,15 @@ def prepare_event(memory, event, token):
         pending.extend(memory.search({"meeting": identifier, "queue": True}, limit=8,
                                      include_meetings=False)["items"])
     current = [row for row in confirmed if not row.get("superseded_by") and row["status"] != "cancelled"]
+    conflicts = visible_conflicts(confirmed)
+    differences = {row["id"]: row["conflict_fields"] for row in conflicts}
     groups = {
         "decisions": [row for row in current if row["kind"] == "decision"][:8],
-        "open": [row for row in current if row["kind"] == "task" and row["status"] in ("open", "progress")][:10],
+        "open": [dict(row, conflict_fields=differences[row["id"]]) if row["id"] in differences else row
+                 for row in current if row["kind"] == "task" and row["status"] in ("open", "progress")][:10],
         "blockers": [row for row in current if row["kind"] == "blocker" and row["status"] == "open"][:6],
         "questions": [row for row in current if row["kind"] == "question" and row["status"] == "open"][:6],
-        "conflicts": visible_conflicts(confirmed)[:12],
+        "conflicts": conflicts[:12],
         "pending": pending[:8],
     }
     return {"event": event.id, "discussions": discussions, "groups": groups}

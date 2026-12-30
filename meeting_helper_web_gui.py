@@ -39,17 +39,22 @@ def main():
     base = appdata_base()
     release = build_info()["version"]
     os.environ["APPDATA"] = str(base / appdata_namespace(release))
-    migration_requested = "--migrate-2.6.1" in sys.argv
-    if migration_requested:
-        sys.argv.remove("--migrate-2.6.1")
+    migration_option = next((arg for arg in ("--migrate-2.6.1", "--migrate-2.7.0") if arg in sys.argv), "")
+    if migration_option:
+        sys.argv.remove(migration_option)
     if "--classic" in sys.argv:
         sys.argv.remove("--classic")
         from meeting_helper_modern_gui import main as launch
         return launch()
     from pysufler.web_window import main as launch
 
-    legacy = base / appdata_namespace("2.6.1") / "PySufler"
-    return launch(migration=legacy if release.startswith("2.7.") and (migration_requested or handoff) else None)
+    previous = ""
+    if release.startswith("2.7.") and (migration_option == "--migrate-2.6.1" or handoff):
+        previous = "2.6.1"
+    elif release.startswith("2.8.") and migration_option == "--migrate-2.7.0":
+        previous = "2.7.0"
+    legacy = base / appdata_namespace(previous) / "PySufler" if previous else None
+    return launch(migration=legacy, migration_version=previous)
 
 if __name__ == "__main__":
     raise SystemExit(main())

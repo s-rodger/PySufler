@@ -17,7 +17,7 @@ from .profiles import _atomic_json
 from .web_backend import WebBackend
 from .app_info import APP_ID
 from .windows_brand import set_app_id, titlebar_theme
-from .instance_guard import run_desktop, show_existing
+from .instance_guard import InstanceGuard, run_desktop, show_existing
 
 ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
 FRONTEND = ROOT / "frontend" / "dist"
@@ -243,7 +243,7 @@ class WebWindow(QMainWindow):
         event.accept()
 
 
-def main(*, migration=None):
+def main(*, migration=None, migration_version=""):
     set_app_id(APP_ID)
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName("PySufler")
@@ -255,16 +255,21 @@ def main(*, migration=None):
 
             if QMessageBox.question(
                     None, "Перенос профиля PySufler",
-                    "Закройте PySufler 2.6.1 перед переносом. Скопировать его настройки и данные в отдельный профиль 2.7?",
+                    f"Закройте PySufler {migration_version} перед переносом. Скопировать его настройки и данные в отдельный профиль?",
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
                     QMessageBox.StandardButton.Cancel) != QMessageBox.StandardButton.Yes:
                 return None
+            owner = InstanceGuard(migration)
             try:
+                if not owner.try_reserve():
+                    raise ValueError(f"Исходный профиль занят. Закройте PySufler {migration_version} и повторите запуск.")
                 migrate_profile(migration, config.APP_DIR)
             except (OSError, RuntimeError, ValueError) as exc:
                 message = str(exc) if isinstance(exc, ValueError) else "Проверьте доступ к файлам и свободное место."
                 QMessageBox.warning(None, "Перенос не завершён", message)
                 return None
+            finally:
+                owner.close()
         return WebWindow()
 
     return run_desktop(app, config.APP_DIR, create_window)

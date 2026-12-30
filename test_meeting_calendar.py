@@ -102,6 +102,7 @@ class CalendarTests(unittest.TestCase):
         self.assertEqual([x["id"] for x in result["discussions"]], [b, a])
         self.assertTrue(all(x["match"] == "series" for x in result["discussions"]))
         self.assertEqual({row["owner"] for row in result["groups"]["conflicts"]}, {"Анна", "Ирина"})
+        self.assertTrue(all("ответственный" in row["conflict_fields"] for row in result["groups"]["open"]))
         self.assertEqual([row["refs"][0]["ref"] for row in result["groups"]["pending"]], [2, 2])
         self.assertEqual(result["groups"]["questions"], [])
         self.assertFalse(prepare_event(MeetingMemory(foreign), replace(target, series="", title="Другая встреча"), token)["discussions"])

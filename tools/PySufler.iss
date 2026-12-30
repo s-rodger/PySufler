@@ -8,7 +8,12 @@
   #define ReleaseVersion "2.5.0-rc.1"
 #endif
 #ifdef Preview28
-  #ifdef Preview28P4
+  #ifdef RC28
+  #define ProductName "PySufler 2.8 RC1"
+  #define ProductFolder "PySufler 2.8 RC1"
+  #define ProductId "6490EF89-7E3D-4F4F-89F8-F236E3AA2891"
+  #define ProductNumeric "2.8.0.10"
+  #elif defined(Preview28P4)
   #define ProductName "PySufler 2.8 Preview 4"
   #define ProductFolder "PySufler 2.8 Preview 4"
   #define ProductId "DA1BF565-BBD4-4BDA-BFD3-E6C4CD28D592"
@@ -138,6 +143,8 @@ Name: "{userdesktop}\{#ProductName}"; Filename: "{app}\PySufler.exe"; WorkingDir
 [Run]
 #ifdef Final27
 Filename: "{app}\PySufler.exe"; Parameters: "--migrate-2.6.1"; Description: "{cm:LaunchProgram,{#ProductName}}"; Flags: nowait postinstall skipifsilent
+#elif defined(RC28)
+Filename: "{app}\PySufler.exe"; Parameters: "--migrate-2.7.0"; Description: "{cm:LaunchProgram,{#ProductName}}"; Flags: nowait postinstall skipifsilent
 #else
 Filename: "{app}\PySufler.exe"; Description: "{cm:LaunchProgram,{#ProductName}}"; Flags: nowait postinstall skipifsilent
 #endif

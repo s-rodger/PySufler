@@ -99,6 +99,8 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
   },[state.answer,state.generating,state.memoryAnswer])
   useEffect(() => { if(!state.questionEdited&&state.transcript)questionArea.current?.scrollTo({top:questionArea.current.scrollHeight,behavior:'instant'}) },[state.transcript])
   const updateSource = (key: 'mic_enabled' | 'system_audio_enabled', value: boolean) => void send('settings:save',{[key]:value})
+  const captureLabel = (name:'mic'|'sys',fallback:string) =>
+    state.capture?.active&&state.capture.sources.includes(name)?(state.capture.paused?'Пауза встречи':'Запись встречи'):fallback
   const deviceOptions = (sys:boolean) => [{id:'auto',label:sys?'Авто WASAPI':'По умолчанию'}, ...(sys?state.devices.loopbacks:state.devices.inputs).map(d=>({id:String(d.id),label:d.name}))]
   const moveSplit = (event: React.PointerEvent) => {
     event.currentTarget.setPointerCapture(event.pointerId)
@@ -116,6 +118,21 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
       {!toolsOpen&&(state.stt?.state==='error'||state.ai?.state==='error')&&
         <span className="failed" role="status">{state.stt?.state==='error'?state.stt.message:state.ai?.message}</span>}
     </div>
+    <div className="assistant-voice-shortcuts" role="group" aria-label="Голосовые действия">
+      {!state.dialogue&&<Button disabled={state.generating||(state.audio.recording&&!state.voiceQuestion&&(!state.audio.micOpen||source==='llm'))}
+        onClick={async()=>{
+          if(state.audio.recording&&!state.voiceQuestion){
+            if(await send('intelligence:mic')&&folded)void send('ui:update',{compactQuestionCollapsed:false})
+          }else void send('record:voiceQuestion')
+        }}><Mic size={15}/>{state.audio.recording?(state.voiceQuestion?'Остановить вопрос':'Последняя реплика MIC'):'Голосовой вопрос'}</Button>}
+      <Button disabled={!state.dialogue&&state.audio.recording} aria-pressed={!!state.dialogue}
+        onClick={()=>state.dialogue?void send('record:dialogue'):setDialogConfirm(true)}>
+        <Headphones size={15}/>{state.dialogue?'Завершить диалог':'Живой диалог'}</Button>
+      {(!toolsOpen||compact)&&<div className="compact-sources" aria-label="Состояние источников звука">
+        <span>MIC: {captureLabel('mic',sourceState(state.config.mic_enabled,state.audio.micOpen,state.audio.micLevel,state.audio.recording))}</span>
+        <span>SYS: {captureLabel('sys',sourceState(state.config.system_audio_enabled,state.audio.sysOpen,state.audio.sysLevel,state.audio.recording))}</span>
+      </div>}
+    </div>
     <div id="assistant-tools" className="assistant-tools" hidden={!toolsOpen}>
     <ServiceStatus state={state} send={send}/>
     <ConversationWorkspace key={'workspace:'+state.activeProfile} state={state} send={send}/>
@@ -132,12 +149,6 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
           {id:'current',label:'Текущее совещание'},{id:'sources',label:'Подключённые источники'},
           {id:'copilot',label:'Copilot'},{id:'mixed',label:'Память и знания модели'}]}
         onChange={mode=>void send('answer:source',{mode})}/>
-      {!state.dialogue&&<Button disabled={state.generating||(state.audio.recording&&!state.voiceQuestion&&(!state.audio.micOpen||source==='llm'))}
-        onClick={async()=>{
-          if(state.audio.recording&&!state.voiceQuestion){
-            if(await send('intelligence:mic')&&folded)void send('ui:update',{compactQuestionCollapsed:false})
-          }else void send('record:voiceQuestion')
-        }}><Mic size={15}/>{state.audio.recording?(state.voiceQuestion?'Остановить вопрос':'Последняя реплика MIC'):'Голосовой вопрос'}</Button>}
       {(source==='memory'||source==='mixed')&&!compact&&<Button aria-pressed={!!state.memoryAuto} disabled={state.generating}
         onClick={()=>state.memoryAuto?void send('answer:memoryAuto',{enabled:false}):setApproveAuto(true)}>
         {state.memoryAuto?'Память по ходу встречи · вкл.':'Включить память по ходу встречи'}</Button>}
@@ -149,9 +160,6 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
       </small>}
       {copilot&&<IconButton label="Подготовить помощника" disabled={state.generating}
         onClick={()=>{setWarm(false);setPrepare(true)}}><RefreshCw size={16}/></IconButton>}
-      <Button disabled={!state.dialogue&&state.audio.recording} aria-pressed={!!state.dialogue}
-        onClick={()=>state.dialogue?void send('record:dialogue'):setDialogConfirm(true)}>
-        <Headphones size={15}/>{state.dialogue?'Завершить диалог':'Живой диалог'}</Button>
     </div>
     {(copilot||state.dialogue)&&<details className="copilot-availability">
       <summary>Доступные источники</summary>
@@ -175,7 +183,6 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
       onCancel={()=>setApproveAuto(false)} onConfirm={()=>{setApproveAuto(false);void send('answer:memoryAuto',{enabled:true,confirmed:true})}}>
       <p>Если включено обнаружение вопросов, подтверждённые записи могут передаваться выбранному AI-профилю, а фрагменты для поиска по смыслу — настроенному сервису embeddings. Разрешение действует до смены профиля или режима ответа.</p>
     </Confirm>}
-    {compact&&<div className="compact-sources">{state.capture?.active&&<strong>Суфлёр</strong>}<span>MIC: {sourceState(state.config.mic_enabled,state.audio.micOpen,state.audio.micLevel,state.audio.recording)}</span><span>SYS: {sourceState(state.config.system_audio_enabled,state.audio.sysOpen,state.audio.sysLevel,state.audio.recording)}</span></div>}
     {state.ui.mode !== 'compact' && <div className="source-toolbar">
       <div className="source-card"><div className="source-title"><Mic size={16}/><strong>MIC</strong><small>{sourceState(state.config.mic_enabled,state.audio.micOpen,state.audio.micLevel,state.audio.recording)}</small><Meter value={state.audio.micLevel}/><Toggle label="Включить MIC" checked={state.config.mic_enabled} disabled={state.audio.recording||state.capture?.active} onChange={v=>updateSource('mic_enabled',v)}/></div><Combo searchable label="Устройство микрофона" value={String(state.config.input_device ?? 'auto')} options={deviceOptions(false)} disabled={state.audio.recording||state.capture?.active} onChange={id=>void send('settings:save',{input_device:id==='auto'?null:Number(id)})}/></div>
       <div className="source-card"><div className="source-title"><Monitor size={16}/><strong>SYS</strong><small>{sourceState(state.config.system_audio_enabled,state.audio.sysOpen,state.audio.sysLevel,state.audio.recording)}</small><Meter value={state.audio.sysLevel}/><Toggle label="Включить SYS" checked={state.config.system_audio_enabled} disabled={state.audio.recording||state.capture?.active} onChange={v=>updateSource('system_audio_enabled',v)}/></div><Combo searchable label="Устройство системного звука" value={String(state.config.system_audio_device ?? 'auto')} options={deviceOptions(true)} disabled={state.audio.recording||state.capture?.active} onChange={id=>void send('settings:save',{system_audio_device:id==='auto'?null:Number(id)})}/></div>

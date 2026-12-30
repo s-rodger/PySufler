@@ -1,4 +1,4 @@
-"""Copy a 2.6.1 profile into a new desktop data directory."""
+"""Copy an existing profile into a new desktop data directory."""
 from pathlib import Path
 import re
 import shutil
@@ -16,7 +16,7 @@ def migrate_profile(source, target):
     if source.resolve() == target.resolve() or target.exists() or target.is_symlink():
         raise ValueError("Для переноса нужен новый каталог данных PySufler.")
     if not source.is_dir() or not (source / "profiles.json").is_file():
-        raise ValueError("Профиль PySufler 2.6.1 не найден.")
+        raise ValueError("Исходный профиль PySufler не найден.")
     redirect = read_json(source / "meeting_folders.json", {})
     if not isinstance(redirect, dict):
         raise ValueError("Не удалось прочитать расположение библиотек встреч.")

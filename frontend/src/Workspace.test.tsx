@@ -129,6 +129,19 @@ describe('Desktop workspace',()=>{
     fireEvent.click(screen.getByRole('switch',{name:'Включить SYS'}));
     expect(send).toHaveBeenCalledWith('settings:save',{system_audio_enabled:true});
   });
+  it('keeps voice actions and audio status reachable while auxiliary panels are folded',()=>{
+    const state=fixture(),send=vi.fn().mockResolvedValue(true)
+    state.ui.mode='compact'
+    render(<Workspace state={state} send={send}/>)
+    expect(screen.getByRole('button',{name:'Панели и устройства'}).getAttribute('aria-expanded')).toBe('false')
+    expect(screen.getByText('MIC: Выбран')).toBeTruthy()
+    expect(screen.getByText('SYS: Выключен')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button',{name:'Голосовой вопрос'}))
+    expect(send).toHaveBeenLastCalledWith('record:voiceQuestion')
+    fireEvent.click(screen.getByRole('button',{name:'Живой диалог'}))
+    expect(screen.getByRole('dialog',{name:'Начать живой диалог?'})).toBeTruthy()
+    expect(send).not.toHaveBeenCalledWith('record:dialogue',expect.anything())
+  })
   it('keeps the full names of a long active profile, model and audio device accessible',()=>{
     const state=fixture(),send=vi.fn().mockResolvedValue(true)
     const profile='Синтетический профиль интеграционных испытаний · контроль сборки'

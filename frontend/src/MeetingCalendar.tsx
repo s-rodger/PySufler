@@ -143,27 +143,39 @@ const briefGroups=[
   ['questions','Нерешённые вопросы'],['conflicts','Противоречия'],['pending','Требует подтверждения'],
 ] as const
 const matches={series:'Та же серия',title:'Совпало название',terms:'Похожие названия'}
+const briefCounts=[['decisions','Решения'],['open','Поручения'],['blockers','Блокеры'],['conflicts','Противоречия']] as const
+
+function groupBriefFacts(rows:MemoryFact[]){
+  const groups=new Map<string,MemoryFact[]>()
+  for(const row of rows){
+    const signature=JSON.stringify([row.text,row.owner,row.due,row.task,row.status,row.conflict_fields])
+    const same=groups.get(signature)
+    if(same)same.push(row)
+    else groups.set(signature,[row])
+  }
+  return [...groups.values()]
+}
 
 export function MeetingBrief({event,data,busy,error,onClose,openMeeting,openQuote,analyze,cancel}:{
   event:CalendarEvent;data?:CalendarPreparation;busy:boolean;error?:string;onClose:()=>void;
   openMeeting:(id:string)=>void;openQuote:(row:MemoryFact,ref:number)=>void;analyze?:()=>void;cancel:()=>void
 }){
-  function showFacts(rows:MemoryFact[]){
-    const groups=new Map<string,MemoryFact[]>()
-    for(const row of rows){
-      const signature=JSON.stringify([row.text,row.owner,row.due,row.task,row.status,row.conflict_fields])
-      const same=groups.get(signature)
-      if(same)same.push(row)
-      else groups.set(signature,[row])
-    }
-    return [...groups.values()].map(([row,...related])=><article className="meeting-brief-fact" key={row.id}>
+  const conflicts=data?.groups.conflicts||[]
+  const conflictFields=new Map(conflicts.map(row=>[row.id,row.conflict_fields]))
+  function showFacts(rows:MemoryFact[], markConflicts=false){
+    return groupBriefFacts(rows).map(([row,...related])=>{
+      const fields=[...new Set([row,...related].flatMap(item=>item.conflict_fields??conflictFields.get(item.id)??[]))]
+      const marked=markConflicts&&fields.length>0
+      return <article className={'meeting-brief-fact'+(marked?' meeting-brief-conflict':'')} key={row.id}>
+      {marked&&<strong className="meeting-conflict-label">Расхождение · {fields.join(', ')}</strong>}
       <p>{row.text}</p>
-      <small>{[row.owner,row.due,row.task,row.conflict_fields?.join(', ')].filter(Boolean).join(' · ')}</small>
+      <small>{[row.owner,row.due,row.task,!marked&&row.conflict_fields?.join(', ')].filter(Boolean).join(' · ')}</small>
       <div className="rec-buttons">{[row,...related].flatMap(source=>source.refs.slice(0,3)
         .map(ref=><Button variant="ghost" key={source.id+'/'+ref.ref} disabled={busy}
           title={ref.quote} onClick={()=>openQuote(source,ref.ref)}>
           {source.title} · реплика {ref.ref}<ArrowUpRight size={14}/></Button>))}</div>
-    </article>)
+    </article>
+    })
   }
   return <Dialog title="Подготовка к совещанию" onClose={onClose} className="meeting-brief">
     <div className="modal-content">
@@ -171,6 +183,11 @@ export function MeetingBrief({event,data,busy,error,onClose,openMeeting,openQuot
       {busy&&<p role="status">Подбираю материалы…</p>}
       {error&&<p className="failed" role="alert">{error}</p>}
       {data&&!data.discussions.length&&<p>В памяти этого профиля нет связанных предыдущих встреч.</p>}
+      {!!data?.discussions.length&&<dl className="meeting-brief-counts" aria-label="Сводка подготовки">
+        {briefCounts.map(([key,label])=><div key={key}><dt>{label}</dt>
+          <dd>{key==='conflicts'?new Set(conflicts.map(row=>row.task?row.kind+'/'+row.task.toUpperCase():row.id)).size:
+            groupBriefFacts(data.groups[key]||[]).length}</dd></div>)}
+      </dl>}
       {!!data?.discussions.length&&<section><h4>Предыдущие обсуждения</h4>
         {data.discussions.map(item=><div key={item.id} className="setting-row">
           <div><strong>{item.title}</strong><p>{fullDate(item.date)} · {matches[item.match]}</p>
@@ -179,7 +196,7 @@ export function MeetingBrief({event,data,busy,error,onClose,openMeeting,openQuot
         </div>)}
       </section>}
       {data&&briefGroups.map(([key,label])=>!!data.groups[key]?.length&&<section key={key}>
-        <h4>{label}</h4>{showFacts(data.groups[key])}
+        <h4>{label}</h4>{showFacts(data.groups[key],key==='open')}
       </section>)}
       {data?.ai&&<section><h4>Подборка AI</h4><p>{data.ai.text}</p>{showFacts(data.ai.items)}</section>}
     </div>

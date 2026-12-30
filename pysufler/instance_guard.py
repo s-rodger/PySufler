@@ -95,6 +95,10 @@ class InstanceGuard(QObject):
                 raise RuntimeError("Профиль уже открыт, но окно пока не ответило. Повторите запуск позднее.")
             time.sleep(.08)
 
+    def try_reserve(self):
+        """Hold profile ownership during a read-only migration, without activating a window."""
+        return self.mutex.try_lock() if self.mutex else self.lock.tryLock(0)
+
     def _activate_owner(self):
         socket = QLocalSocket()
         socket.connectToServer(self.name)
