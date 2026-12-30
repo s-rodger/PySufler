@@ -166,7 +166,7 @@ export function Voice({speech,send,...microphones}: {speech:SpeechState;send:Sen
         <summary>Локальные модели Piper</summary>
         <div className="stt-model-row">
           <div><strong>{piperName(draft)||'Голос не выбран'}</strong>
-            <p className="hint">{modelMissing?'Требуется установка Piper и голоса':'Подключена с диска · синтез на устройстве'}</p>
+            <p className="hint">{modelMissing?'Требуется установка Piper и голоса':'Выбрана с диска · синтез на устройстве'}</p>
             <details><summary>Параметры модели</summary>
               <p className="hint">{draft.piper_exe||'Не выбран piper.exe'}</p>
               <p className="hint">{draft.piper_model||'Укажите .onnx. Рядом должен быть файл .onnx.json.'}</p>
@@ -176,6 +176,13 @@ export function Voice({speech,send,...microphones}: {speech:SpeechState;send:Sen
           <div className="speech-controls"><Button onClick={()=>pickPiper('piper_exe')}>Выбрать Piper</Button>
             <Button onClick={()=>pickPiper('piper_model')}>Выбрать голос</Button></div>
         </div>
+        <details open={modelMissing||undefined}><summary>Как подключить Piper Local</summary>
+          <ol className="hint">
+            <li>Распакуйте <a href="https://github.com/rhasspy/piper/releases/tag/2023.11.14-2" target="_blank" rel="noreferrer">Windows x64 архив Piper</a> целиком.</li>
+            <li>Сохраните .onnx и .onnx.json из <a href="https://huggingface.co/rhasspy/piper-voices/tree/b4e358ffcb232591bf73a540e70f7de528e4174a/ru/ru_RU/denis/medium" target="_blank" rel="noreferrer">проверенной ревизии Denis</a> в одну папку.</li>
+            <li>Укажите piper.exe и .onnx. Нажмите «Проверить без звука», дождитесь получения PCM и сохраните профиль.</li>
+          </ol>
+        </details>
       </details>}
       {owner&&!home&&<Button onClick={()=>update({url:ownerURL,model:'xtts-v2',pcm_rate:24000})}>Подключить профиль к XTTS через SSH</Button>}
       {home&&!owner&&<div className="field"><span className="field-label">Демонстрационные голоса</span>

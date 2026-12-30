@@ -97,11 +97,17 @@ def recognition_hints(value):
 
 
 def correct(text, value):
+    return review(text, value)[0]
+
+
+def review(text, value):
+    """Keep ambiguous aliases intact and report competing contextual matches."""
     if not value:
-        return text
+        return text, ()
     pattern, rules = compile_rules(value)
     if pattern is None:
-        return text
+        return text, ()
+    conflicts = []
 
     def replace(match):
         candidates = rules[int(match.lastgroup[1:])]
@@ -111,6 +117,8 @@ def correct(text, value):
         if len(matching) == 1:
             return matching.pop()
         if matching:
+            if match[0] not in conflicts:
+                conflicts.append(match[0])
             return match[0]
         return next((target for target, context in candidates if context is None), match[0])
 
@@ -120,4 +128,4 @@ def correct(text, value):
         result.extend((pattern.sub(replace, text[last:boundary.start()]), boundary[0]))
         last = boundary.end()
     result.append(pattern.sub(replace, text[last:]))
-    return "".join(result)
+    return "".join(result), tuple(conflicts)

@@ -15,9 +15,34 @@ import requests
 import config_manager as config
 from pysufler.audio import AudioCapture
 from pysufler.session import SessionController
-from pysufler.stt_profiles import SttProfileStore, normalize_stt_settings
+from pysufler.stt_corrections import review
+from pysufler.stt_profiles import SttProfileStore, normalize_stt_settings, review_question
 from pysufler.streaming import CancellationToken, GenerationCancelled
 from pysufler.transcription import STTBusyError, TranscriptionService, merge_segment_text
+
+
+class TechnicalSpeechTest(unittest.TestCase):
+    def test_postgresql_alias_requires_the_configured_context(self):
+        rules = "постриск юэль = PostgreSQL | обновите"
+        source = "Перезапустите Docker и обновите постриск юэль."
+        self.assertEqual(review(source, rules), ("Перезапустите Docker и обновите PostgreSQL.", ()))
+        self.assertEqual(review("Слышно постриск юэль.", rules), ("Слышно постриск юэль.", ()))
+
+    def test_conflicting_contexts_leave_original_word_for_review(self):
+        rules = "куб = Kubernetes | кластер\nкуб = Docker | контейнер"
+        source = "Проверьте куб, кластер и контейнер."
+        self.assertEqual(review(source, rules), (source, ("куб",)))
+        self.assertEqual(review("Проверьте куб и кластер.", rules), ("Проверьте Kubernetes и кластер.", ()))
+
+    def test_hybrid_dialogue_corrects_live_only(self):
+        source = "Как обновить постриск юэль?"
+        expected = "Как обновить PostgreSQL?"
+        settings = {
+            "stt_api_type": "whisper", "stt_live_local": True,
+            "stt_corrections": "постриск юэль = PostgreSQL | обновить",
+        }
+        self.assertEqual(review_question(settings, source), (source, ()))
+        self.assertEqual(review_question(settings, source, preview=True), (expected, ()))
 
 
 def response(payload, status=200):

@@ -31,7 +31,7 @@ from .provider_errors import ProviderError
 from .model_catalog import CHAT_KINDS, NON_CHAT, catalog, chat_ids, profile_catalog, selected_kind
 from .session import SessionController
 from .streaming import CancellationToken, GenerationCancelled
-from .stt_profiles import SttProfileStore, STT_PROFILE_KEYS, has_separate_live, idp_headers, live_route, validate_idp_url
+from .stt_profiles import SttProfileStore, STT_PROFILE_KEYS, has_separate_live, idp_headers, live_route, review_question, validate_idp_url
 from .tinyasr_local import LOCAL, RECOGNIZER, verify_model
 from . import tinyasr_models
 from .shared_capture import SharedCapture
@@ -47,7 +47,7 @@ from .speech import SpeechProfile, SpeechProfiles, SpeechService, TEST_TEXT, ava
 from .voice_samples import MAX_SECONDS, SampleRecorder
 from .xtts_tunnel import HomeTunnel, OWNER_URL, DEMO_URL
 from . import dialogue, dialogue_sources, expressive, oral, pronunciation
-from .stt_corrections import compile_rules, correct
+from .stt_corrections import compile_rules, review as review_stt
 from .pronunciation_store import PronunciationStore
 from . import copilot
 from .meeting_intelligence import task_prefixes
@@ -527,9 +527,9 @@ class WebBackend(QObject):
                 self._emit({"transcript": text})
                 return
             if not self.state["questionEdited"] and not self.state["dialogue"]:
-                effective = self._correct_stt(text, preview=not final)
-                self.state["question"] = effective
-                self.state["sttCorrection"] = {"raw": text, "corrected": effective} if text != effective else None
+                self._set_stt_question(text, preview=not final, edited=False)
+                if final:
+                    self._voice_draft = text
             if final and generation == self._voice_question_generation:
                 self._voice_draft = text
                 self.state["voiceQuestion"] = False
@@ -552,11 +552,20 @@ class WebBackend(QObject):
                 self._meeting_flush[source] = (generation, time.monotonic() + 2.5)
             self._emit({"meeting": self._public_meeting()})
 
-    def _correct_stt(self, text, *, preview=False):
-        settings = self.session.settings
-        if settings.get("stt_api_type") not in {"tinyasr", LOCAL} and not (preview and has_separate_live(settings)):
-            return text
-        return correct(text, settings.get("stt_corrections", ""))
+    def _review_stt(self, text, *, preview=False):
+        return review_question(self.session.settings, text, preview=preview)
+
+    def _set_stt_question(self, text, *, preview=False, edited=True):
+        question, conflicts = self._review_stt(text, preview=preview)
+        self.state.update(question=question, questionEdited=edited)
+        self._show_stt_review(text, question, conflicts)
+        if edited:
+            self._voice_draft = text
+        return question, conflicts
+
+    def _show_stt_review(self, raw, corrected, conflicts):
+        self.state["sttCorrection"] = ({"raw": raw, "corrected": corrected, "conflicts": conflicts}
+                                       if raw != corrected or conflicts else None)
 
     def _edit_stt_dictionary(self, action, data):
         request = data.get("request", "")
@@ -583,7 +592,9 @@ class WebBackend(QObject):
                 text = data.get("text", "")
                 if not isinstance(text, str) or len(text) > 800:
                     raise ValueError("Тестовая фраза должна быть длиной до 800 символов.")
-                self._emit({"sttDictionary": {"request": request, "raw": text, "corrected": correct(text, rules)}})
+                corrected, conflicts = review_stt(text, rules)
+                self._emit({"sttDictionary": {"request": request, "raw": text,
+                                             "corrected": corrected, "conflicts": conflicts}})
         except UnicodeError as exc:
             raise RuntimeError("Выберите текстовый словарь в кодировке UTF-8.") from exc
         except ValueError as exc:
@@ -669,8 +680,15 @@ class WebBackend(QObject):
         raw = self._dialogue_utterance.accept(raw, time.monotonic())
         if not raw:
             return
-        phrase = self._correct_stt(raw)
+        phrase, conflicts = self._review_stt(raw, preview=True)
         decision = dialogue.intent(raw)
+        if conflicts and decision in (None, "question"):
+            self.state.update(question=phrase, questionEdited=True)
+            self._voice_draft = raw
+            self._show_stt_review(raw, phrase, conflicts)
+            self._emit({"question": self.state["question"], "questionEdited": True,
+                        "sttCorrection": self.state["sttCorrection"]})
+            return
         if decision is None and dialogue_sources.request_kind(raw) in ("action", "clarify"):
             decision = "question"
         if decision is None and dialogue.intent(phrase) == "question":
@@ -679,7 +697,7 @@ class WebBackend(QObject):
             self._dialogue_context.add("user", phrase, channel="voice",
                                        private=self.documents.authorized() or bool(self.state.get("workspacePlan")),
                                        access=self._workspace_access())
-            self.state["sttCorrection"] = {"raw": raw, "corrected": phrase} if raw != phrase else None
+            self._show_stt_review(raw, phrase, ())
             self._emit({"sttCorrection": self.state["sttCorrection"]})
         if decision:
             try:
@@ -740,7 +758,11 @@ class WebBackend(QObject):
         if not item:
             return
         self._meeting_selected = item["id"]
-        self.state.update(question=item["text"], questionEdited=True)
+        question, conflicts = self._set_stt_question(item["text"])
+        if conflicts:
+            self._meeting_user_edit = True
+            self._emit()
+            return
         if uses_hub(self.settings):
             self._meeting_user_edit = True
             self._emit()
@@ -751,7 +773,7 @@ class WebBackend(QObject):
                 self.meeting.finish(item["id"], "cancelled")
                 return
             try:
-                self._memory_request(item["text"], mode, automatic=True)
+                self._memory_request(question, mode, automatic=True)
                 self._meeting_running = item["id"]
                 self.meeting.finish(item["id"], "running")
             except RuntimeError as exc:
@@ -759,7 +781,7 @@ class WebBackend(QObject):
                 self._meeting_user_edit = True
                 self._error(str(exc))
         else:
-            self._request_answer(item["text"], automatic=True)
+            self._request_answer(question, automatic=True)
         self._emit()
 
     def _request_answer(self, question, *, automatic=False, details=False, dialogue_turn=False, raw_question=""):
@@ -1551,7 +1573,7 @@ class WebBackend(QObject):
             self.state.update(question=str(data.get("text", "")), questionEdited=True)
         elif action == "question:transcript":
             self._meeting_selected = None
-            self.state.update(question=self.state["transcript"], questionEdited=False)
+            self._set_stt_question(self.state["transcript"], preview=self.session.audio.running, edited=False)
         elif action == "meeting:mode":
             mode = data.get("mode")
             if mode not in ("manual", "assisted", "automatic"):
@@ -1571,7 +1593,7 @@ class WebBackend(QObject):
             if self.session.is_generating:
                 raise RuntimeError("Дождитесь ответа или остановите генерацию")
             self._meeting_selected = item["id"]
-            self.state.update(question=item["text"], questionEdited=True)
+            self._set_stt_question(item["text"])
         elif action == "meeting:stop":
             self.meeting.mode = "manual"
             self._end_meeting_answer("cancelled")
@@ -1593,7 +1615,7 @@ class WebBackend(QObject):
                 turn = next((turn for _, turn, _ in reversed(live.turns.values()) if turn["source"] == "mic"), None)
                 if not turn:
                     raise RuntimeError("Дождитесь завершённой реплики микрофона.")
-                self.state.update(question=turn["quote"], questionEdited=True)
+                self._set_stt_question(turn["quote"])
             elif action == "intelligence:ask":
                 question = data.get("question")
                 if not isinstance(question, str) or not 1 <= len(question.strip()) <= 1600:
@@ -1670,6 +1692,9 @@ class WebBackend(QObject):
             question = str(data.get("question", self.state["question"])).strip()
             if not question:
                 raise RuntimeError("Введите вопрос или запишите речь")
+            correction = self.state.get("sttCorrection")
+            if correction and correction.get("conflicts") and question == correction["corrected"].strip():
+                raise RuntimeError("Уточните спорный термин в поле вопроса перед отправкой.")
             if not self.state["workspacePlan"] and not self.documents.authorized() and self.state["answerSource"] != "sources" and self._quick_meeting_answer(
                     question, details=data.get("details") is True):
                 return

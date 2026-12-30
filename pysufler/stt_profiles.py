@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import config_manager as config
-from .stt_corrections import compile_rules
+from .stt_corrections import compile_rules, review
 from .tinyasr_local import DEFAULT_THREADS, LOCAL
 from .tinyasr_models import MODEL_ID, model_for
 
@@ -33,6 +33,12 @@ STT_PROFILE_KEYS = frozenset(STT_DEFAULTS)
 
 def has_separate_live(settings):
     return bool(settings.get("stt_live_local") or settings.get("stt_live_tiny_url"))
+
+
+def review_question(settings, text, *, preview=False):
+    if settings.get("stt_api_type") not in {"tinyasr", LOCAL} and not (preview and has_separate_live(settings)):
+        return text, ()
+    return review(text, settings.get("stt_corrections", ""))
 
 
 def live_route(settings):

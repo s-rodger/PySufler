@@ -224,7 +224,8 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
       <section className="text-panel question-panel"><header><div><span className="panel-icon"><MessageSquare size={16}/></span><h2>Вопрос</h2>{compact&&<IconButton label={folded?'Развернуть вопрос':'Свернуть вопрос'} onClick={()=>void send('ui:update',{compactQuestionCollapsed:!folded})}><ChevronRight size={16}/></IconButton>}{state.audio.recording&&<span className="badge live">LIVE</span>}</div><div>{state.questionEdited&&state.transcript&&state.transcript!==question&&<IconButton label="Вставить распознанный текст" onClick={()=>void send('question:transcript')}><ArrowDownToLine size={16}/></IconButton>}<IconButton label="Копировать вопрос" disabled={!question} onClick={()=>void send('clipboard:copy',{field:'question'})}><Copy size={16}/></IconButton></div></header>
         <textarea ref={questionArea} aria-label="Вопрос помощнику" placeholder="Напишите вопрос или включите запись…" value={question} onChange={e=>{setQuestion(e.target.value);void send('question:set',{text:e.target.value})}}/>
         {state.sttCorrection&&!folded&&<details className="transcript-preview">
-          <summary>Исправлено по словарю STT</summary>
+          <summary>{state.sttCorrection.conflicts?.length?'Уточните термин в вопросе':'Исправлено по словарю STT'}</summary>
+          {!!state.sttCorrection.conflicts?.length&&<p role="status">Совпали разные правила для «{state.sttCorrection.conflicts.join('», «')}». Отредактируйте вопрос перед отправкой.</p>}
           <div><strong>Как распознано</strong><p>{state.sttCorrection.raw}</p><strong>После правки</strong><p>{state.sttCorrection.corrected}</p></div>
         </details>}
         {state.questionEdited&&state.transcript&&state.transcript!==question&&<details className="transcript-preview"><summary>Распознанная речь · ручной вопрос сохранён</summary><div>{state.transcript}</div></details>}

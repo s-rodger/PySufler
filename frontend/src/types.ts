@@ -194,8 +194,8 @@ export interface State {
   lookupStatus?:string
   dialogue?: boolean
   dialoguePhase?: string
-  sttCorrection?: {raw:string; corrected:string}|null
-  sttDictionary?: {request:string; rules?:string; raw?:string; corrected?:string}
+  sttCorrection?: {raw:string; corrected:string; conflicts?:string[]}|null
+  sttDictionary?: {request:string; rules?:string; raw?:string; corrected?:string; conflicts?:string[]}
   sttRetry?: boolean
   library?:Library
   diagnostics?:{

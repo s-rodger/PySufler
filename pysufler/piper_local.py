@@ -23,11 +23,16 @@ def voice_files(profile):
     try:
         if not executable.is_file() or not model.is_file() or config.stat().st_size > 1024 * 1024:
             raise ValueError
-        rate = json.loads(config.read_text(encoding="utf-8-sig"))["audio"]["sample_rate"]
+        model_config = json.loads(config.read_text(encoding="utf-8-sig"))
+        rate = model_config["audio"]["sample_rate"]
         if type(rate) is not int or not 8000 <= rate <= 96000:
             raise ValueError
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise ValueError("Проверьте piper.exe и пару файлов голоса .onnx и .onnx.json.") from error
+    if profile.voice:
+        speakers = model_config.get("num_speakers", 1)
+        if type(speakers) is not int or int(profile.voice) >= speakers:
+            raise ValueError("В выбранной модели нет диктора с таким номером.")
     return executable, model, config, rate
 
 
@@ -92,7 +97,8 @@ def pcm(files, text, speed, pause_ms, speaker, token):
             except subprocess.TimeoutExpired as error:
                 raise TimeoutError("Piper Local не завершил синтез.") from error
             if status or not total:
-                raise ValueError("Piper Local не вернул звук. Проверьте голос и комплект движка.")
+                raise ValueError("Piper Local не вернул PCM. Проверьте версию голосовой модели "
+                                 "и наличие DLL и данных eSpeak в папке с Piper.")
         finally:
             done.set()
             if process.poll() is None:
