@@ -314,7 +314,10 @@ export function Meetings({state,send,visible}:{visible:boolean}&Props){
           </button>
           {!ready&&<Button disabled={busy} onClick={()=>void send('library:recover',{id:item.id})}><RotateCcw size={15}/>Восстановить</Button>}
         </div>})}
-        {!busy&&!lib.items.length&&<p className="archive-empty">{lib.query?'Ничего не найдено. Измените запрос.':'Здесь появятся записи и импортированные встречи.'}</p>}
+        {!busy&&!lib.items.length&&<div className="archive-empty">
+          <p>{lib.query?'По этому запросу нет встреч.':'В библиотеке пока нет встреч.'}</p>
+          {!lib.query&&tab!=='record'&&<Button onClick={()=>change('record')}><AudioLines size={15}/>Открыть запись и импорт</Button>}
+        </div>}
       </div>
       {tab!=='record'&&lib.items.length>pageSize&&<div className="rec-buttons">
         <Button disabled={!page||busy} onClick={()=>setListPage(page-1)}>Предыдущие встречи</Button>
