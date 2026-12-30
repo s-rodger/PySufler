@@ -23,6 +23,8 @@ const taskViews=[['','Все'],['open','Открытые'],['progress','В ра�
 const categories=[{id:'',label:'Все категории'},{id:'decision',label:'Решения'},{id:'task',label:'Поручения'},
   {id:'question',label:'Открытые вопросы'},{id:'milestone',label:'Даты событий'},{id:'support',label:'Вспомогательные сведения'}]
 const time=(at:number)=>[at/3600,at/60%60,at%60].map(x=>String(Math.floor(x)).padStart(2,'0')).join(':')
+const changeLabels:Record<string,string>={document_linked:'Связан документ',document_removed:'Снята связь с документом',
+  superseded:'Заменено новой записью',supersedes:'Уточняет прежнюю запись'}
 
 export function MeetingMemory({state,send,visit}:{state:State;send:Send;visit:()=>void}){
   const lib=state.library, view=lib?.memory
@@ -329,19 +331,22 @@ export function MeetingMemory({state,send,visit}:{state:State;send:Send;visit:()
     {view?.detail&&<section className="memory-group"><h3>История и связанные источники</h3>
       {view.detail.history.map(item=><div className="memory-card" key={item.revision}>
         <small>Версия {item.revision} · {item.changed.slice(0,19).replace('T',' ')} · {statuses[item.snapshot.status as keyof typeof statuses]}</small>
-        <p>{item.snapshot.text}</p><small>{[item.snapshot.owner,item.snapshot.due,item.snapshot.task].filter(Boolean).join(' · ')}</small>
-        {item.snapshot.event&&<small>{({document_linked:'Связан документ',document_removed:'Снята связь с документом',
-          superseded:'Заменено новой записью',supersedes:'Уточняет прежнюю запись'} as Record<string,string>)[item.snapshot.event]}</small>}
+        <p>{item.snapshot.text}</p><small>{[item.snapshot.owner,item.snapshot.due,item.snapshot.task,
+          changeLabels[item.snapshot.event||'']].filter(Boolean).join(' · ')}</small>
       </div>)}
       {view.detail.linked.map(row=>card(row,false))}
-      {!!view.detail.conflicts?.length&&<section className="memory-group"><h4>Различия по той же задаче</h4>
-        {view.detail.conflicts.map(({item,fields})=><div key={item.id}><p>{fields.join(' · ')}</p>{card(item,false)}</div>)}
-      </section>}
-      {view.detail.related.map(row=><div key={row.id}>{card(row,false)}
-        {['decision','task'].includes(row.kind)&&!!row.confirmed&&<Button disabled={busy} onClick={()=>setConfirm({
-          title:'Подтвердить изменение?',body:'Оба источника сохранятся. Новая запись должна относиться к более поздней встрече.',
-          run:()=>void execute('Supersede',{earlier:view.detail!.id,later:row.id,confirmed:true}),
-        })}>Отметить как новую версию</Button>}</div>)}
+      {!!view.detail.conflicts?.length&&<h4>Различия по той же задаче</h4>}
+      {view.detail.related.map(row=>{
+        const conflict=view.detail!.conflicts?.find(item=>item.item.id===row.id)
+        const current=view.detail!.history[0]?.snapshot
+        const canReplace=!!current?.confirmed&&!!row.confirmed&&['decision','task'].includes(row.kind)
+          &&row.day>current.day&&(!row.task||!current.task||row.task===current.task)
+        return <div key={row.id}>{card(conflict?{...row,conflict_fields:conflict.fields}:row,false)}
+          {canReplace&&<Button disabled={busy} onClick={()=>setConfirm({
+            title:'Подтвердить изменение?',body:'Оба источника сохранятся. Новая запись относится к более поздней встрече.',
+            run:()=>void execute('Supersede',{earlier:view.detail!.id,later:row.id,confirmed:true}),
+          })}>Отметить как новую версию</Button>}</div>
+      })}
       {view.detail.statusProposals.map(row=><div key={row.id}><p>Возможное изменение статуса · {statuses[row.proposed as keyof typeof statuses]}</p>
         {card(row,false)}
         <Button disabled={busy} onClick={()=>{const target=view.items.find(item=>item.id===view.detail?.id)
