@@ -24,6 +24,7 @@ class SharedCapture(AudioCapture):
         self._switch = threading.RLock()
         self._delivery = threading.Lock()
         self._assistant = set()
+        self._assistant_application = None
         self._writer = None
 
     def _distribute(self, source, samples, end):
@@ -44,18 +45,21 @@ class SharedCapture(AudioCapture):
             else:
                 self._append_sys(samples, end)
 
-    def _set_devices(self, settings, sources, *, require_all):
+    def _set_devices(self, settings, sources, *, require_all, application=None):
         device = self.devices
         if not sources:
             device.close()
             return "Готово"
         if not device.running:
-            result = device.start({**settings, "mic_enabled": "mic" in sources,
+            result = device.start({**settings, "_application_audio": application, "mic_enabled": "mic" in sources,
                                    "system_audio_enabled": "sys" in sources}, threading.Event())
             if require_all and "sys" in sources and not device.system_audio_active:
                 device.close()
                 raise RuntimeError("Не удалось открыть SYS. Проверьте устройство вывода.")
             return result
+        if ("sys" in sources and device.system_audio_active
+                and getattr(device, "application_source", None) != application):
+            raise RuntimeError("Завершите текущий захват SYS перед выбором другого источника.")
         # Open missing inputs before releasing others. Roll back only new ones.
         new_mic = "mic" in sources and device.stream is None
         new_sys = "sys" in sources and not device.system_audio_active
@@ -63,10 +67,15 @@ class SharedCapture(AudioCapture):
             if new_mic:
                 device._open_mic()
             if new_sys:
-                if device.system_stream is not None:
+                if device.system_stream is not None or getattr(device, "application_source", None):
                     device._close_system_audio()
-                device.start_system_audio()
-                device.system_audio_active = True
+                if application:
+                    device.start_system_audio(application)
+                    if not device.system_audio_active:
+                        raise RuntimeError("Выбранное приложение завершилось.")
+                else:
+                    device.start_system_audio()
+                    device.system_audio_active = True
         except Exception as exc:
             if new_sys:
                 device._close_system_audio()
@@ -86,10 +95,12 @@ class SharedCapture(AudioCapture):
                 raise RuntimeError("Выберите MIC или SYS перед записью")
             self._prepare(settings, stop_event)
             archive = self._writer.sources if self._writer else set()
-            status = self._set_devices(settings, archive | requested, require_all=False)
+            application = getattr(self._writer, "application", None)
+            status = self._set_devices(settings, archive | requested, require_all=False, application=application)
             with self._delivery:
                 self._origin = time.monotonic()
                 self._assistant = requested
+                self._assistant_application = application if "sys" in requested else None
                 self.running = True
                 self.stream = self.devices.stream if "mic" in requested else None
                 self.system_audio_active = "sys" in requested and self.devices.system_audio_active
@@ -99,16 +110,22 @@ class SharedCapture(AudioCapture):
         with self._switch:
             with self._delivery:
                 self._assistant = set()
+                self._assistant_application = None
                 self.running = self.system_audio_active = False
                 self.stream = None
                 self.stop_event.set()
-            self._set_devices(self.settings, self._writer.sources if self._writer else set(), require_all=True)
+            self._set_devices(self.settings, self._writer.sources if self._writer else set(), require_all=True,
+                              application=getattr(self._writer, "application", None))
 
     def attach(self, writer, settings):
         with self._switch:
             if self._writer is not None:
                 raise RuntimeError("Запись встречи уже идёт")
-            self._set_devices(settings, self._assistant | writer.sources, require_all=True)
+            application = (getattr(writer, "application", None) if "sys" in writer.sources
+                           else self._assistant_application)
+            if "sys" in self._assistant and application != self._assistant_application:
+                raise RuntimeError("Остановите SYS суфлёра перед выбором другого аудиоисточника.")
+            self._set_devices(settings, self._assistant | writer.sources, require_all=True, application=application)
             with self._delivery:
                 writer.resume()
                 self._writer = writer
@@ -120,4 +137,9 @@ class SharedCapture(AudioCapture):
                     return
                 writer, self._writer = self._writer, None
                 writer.pause()
-            self._set_devices(self.settings, self._assistant, require_all=False)
+            if self._assistant_application and not self.devices.system_audio_active:
+                with self._delivery:
+                    self._assistant.discard("sys")
+                    self._assistant_application = None
+                    self.system_audio_active = False
+            self._set_devices(self.settings, self._assistant, require_all=False, application=self._assistant_application)

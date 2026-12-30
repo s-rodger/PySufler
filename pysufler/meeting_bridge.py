@@ -16,6 +16,7 @@ from PySide6.QtWidgets import QFileDialog, QInputDialog, QLineEdit
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
 
 from . import meeting_media as media
+from . import application_audio
 from . import diarization
 from . import meeting_speakers as speakers
 from . import speaker_voices as voices
@@ -204,6 +205,7 @@ class MeetingBridge(QObject):
         self.reset()
 
     def reset(self):
+        self.application_sources = []
         self._intelligence_review = None
         if hasattr(self, "live_sources"):
             self.live_sources.revoke()
@@ -279,6 +281,7 @@ class MeetingBridge(QObject):
                     speakerVoices=self._speaker_voices(),
                     memory=self.memory_view, memorySeek=self.memory_seek, queue=self._batch_state(),
                     dictionary=self._dictionary(),
+                    applicationAudio=application_audio.supported(), audioApplications=self.application_sources,
                     folder=str(self.lib.root) if self.lib else "")
 
     def _speaker_voices(self):
@@ -454,6 +457,7 @@ class MeetingBridge(QObject):
         data = dict(active=bool(writer), paused=bool(writer and writer.started is None),
                     seconds=int(writer.seconds) if writer else 0,
                     title=writer.meta["title"] if writer else "", sources=sorted(writer.sources) if writer else [],
+                    application=getattr(writer, "application_name", "") if writer else "",
                     playing=bool(playing), position=self.player.position()/1000 if playing else 0,
                     previewTrack=self._played, micLevel=0, sysLevel=0)
         if writer and writer.started is not None:
@@ -488,7 +492,9 @@ class MeetingBridge(QObject):
                     self.writer.problem = "Микрофон отключился. Проверьте устройство и восстановите запись."
                     return
             if "sys" in self.writer.sources and not device.system_audio_active:
-                self.writer.problem = "Системный звук отключился. Проверьте устройство и восстановите запись."
+                self.writer.problem = ("Захват приложения завершился. Проверьте сохранённую часть записи."
+                                       if getattr(self.writer, "application", None) else
+                                       "Системный звук отключился. Проверьте устройство и восстановите запись.")
                 return
         if (self.writer or self._played) and now >= self._tick_at:
             self._tick_at = now + .12
@@ -810,6 +816,8 @@ class MeetingBridge(QObject):
         self.job, self.token = "", None
         self.workflow_state = None
         self.message, self.error = result.get("message", ""), result.get("error", "")
+        if kind == "audioApplications":
+            self.application_sources = result.get("audioApplications", [])
         if self.error and kind != "assistantMemory":
             self.backend.diagnostics.error("meeting")
         if kind == "assistantMemory":
@@ -1101,6 +1109,8 @@ class MeetingBridge(QObject):
                 raise RuntimeError("Запись слишком короткая. Не удалось получить аудио.")
             lib = self.lib
             self.message = "Встреча сохранена. После протокола проверьте решения и поручения в разделе «Память»."
+            if writer.problem:
+                self.error = writer.problem
             self.current = meta
             self.query = ""
             if meta["format"] == "flac":
@@ -1425,6 +1435,10 @@ class MeetingBridge(QObject):
         if action.startswith("memory"):
             self._memory(action, data, lib, config)
             return
+        if action == "audioApplications":
+            self._run("audioApplications", "Ищу приложения со звуком",
+                      lambda token, _: {"audioApplications": application_audio.discover()})
+            return
         if action == "downloadSegmentation":
             if data.get("confirmed") is not True:
                 raise RuntimeError("Подтвердите загрузку модели.")
@@ -1441,7 +1455,15 @@ class MeetingBridge(QObject):
                 raise RuntimeError("Завершите запись голосового образца.")
             self.stop_preview()
             sources = [k for k in ("mic", "sys") if data.get(k) is True]
+            source_id = data.get("application")
+            source = None
+            if source_id is not None:
+                source = next((row for row in self.application_sources if row["id"] == source_id), None)
+                if not source or "sys" not in sources or not application_audio.supported():
+                    raise RuntimeError("Обновите список и выберите приложение для дорожки SYS.")
             writer = Recorder(lib, data.get("title", ""), sources, fmt)
+            if source:
+                writer.application, writer.application_name = source["id"], source["name"]
             try:
                 capture.attach(writer, config)
             except Exception:

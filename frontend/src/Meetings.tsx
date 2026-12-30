@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, ArrowUpRight, AudioLines, BookOpen, Check, ChevronRight, Circle, Clock3, Download, FileAudio,
   FileText, FolderOpen, Headphones, ListChecks, LoaderCircle, LockKeyhole, MessageSquare, Mic, Monitor,
-  Pause, Pencil, Play, RotateCcw, Save, Search, Send as SendIcon, Sparkles, Square, Upload, Users, X } from 'lucide-react'
+  Pause, Pencil, Play, RotateCcw, Save, Search, Send as SendIcon, Sparkles, Square, Upload, Users, X, AppWindow, Globe, RefreshCw } from 'lucide-react'
 import { Button, Combo, Confirm, Field, IconButton, Toggle } from './components'
 import type { Evidence, Library, MeetingFile, MeetingStage, Recording, Segment, Send, State } from './types'
 import { SafeMarkdown } from './Markdown'
@@ -36,7 +36,7 @@ const trackOptions=(item:MeetingFile, mix=true)=>{
 export function RecordingBar({capture:c,send,visit}:{capture:Recording;send:Send;visit:()=>void}){
   if(!c.active)return null
   return <section className={'archive-indicator'+(c.paused?' paused':'')} aria-label="Состояние записи встречи">
-    <button className="archive-jump" onClick={visit} title={c.title}><span className="dot recording"/>
+    <button className="archive-jump" onClick={visit} title={c.application?`${c.title} · ${c.application}`:c.title}><span className="dot recording"/>
       <b>{c.paused?'Пауза':'Запись встречи'}</b><span>{time(c.seconds)}</span><small>{c.sources.join(' + ').toUpperCase()}</small></button>
     <div><IconButton label={c.paused?'Продолжить запись встречи':'Пауза записи встречи'} onClick={()=>void send(c.paused?'library:resume':'library:pause')}>
       {c.paused?<Play size={16}/>:<Pause size={16}/>}</IconButton>
@@ -59,6 +59,10 @@ function RecorderView({state,send,lib}:{state:State;send:Send;lib:Library}){
   const c=state.capture
   const [title,setTitle]=useState(''),[format,setFormat]=useState('wav')
   const [mic,setMic]=useState(state.config.mic_enabled), [sys,setSys]=useState(state.config.system_audio_enabled)
+  const [mode,setMode]=useState('system'), [application,setApplication]=useState('')
+  const apps=lib.audioApplications||[]
+  const selected=apps.find(source=>source.id===application)
+  const scoped=sys&&mode==='application'
   const active=!!c?.active, disabled=!!lib.busy||active
   const formats=[{id:'wav',label:'WAV',description:'Без сжатия, около 115 МБ/ч на дорожку'}]
   if(lib.codecs.flac)formats.push({id:'flac',label:'FLAC',description:'Сжатие без потерь после завершения'})
@@ -68,11 +72,28 @@ function RecorderView({state,send,lib}:{state:State;send:Send;lib:Library}){
         <Field label="Формат"><Combo label="Формат записи" disabled={disabled} options={formats} value={format} onChange={setFormat}/></Field></div>}
     <div className="rec-tracks">
       <Track label="Микрофон" sys={false} checked={active?c.sources.includes('mic'):mic} toggle={setMic} locked={active} paused={!!c?.paused} level={c?.micLevel||0}/>
-      <Track label="Системный звук" sys checked={active?c.sources.includes('sys'):sys} toggle={setSys} locked={active} paused={!!c?.paused} level={c?.sysLevel||0}/>
+      <Track label={active&&c.application?'Звук приложения':'Системный звук'} sys checked={active?c.sources.includes('sys'):sys} toggle={setSys} locked={active} paused={!!c?.paused} level={c?.sysLevel||0}/>
     </div>
-    {active?<p>{c.paused?'Запись встречи приостановлена.':'Каждая дорожка сохраняется отдельно.'} {state.audio.recording?'Суфлёр продолжает слушать.':'Суфлёр выключен.'}</p>:
+    {!active&&sys&&<div className="meeting-connect">
+      <Field label="Источник дорожки SYS">
+        <Combo label="Источник дорожки SYS" value={mode} disabled={disabled}
+          options={[{id:'system',label:'Весь звук устройства'},...(lib.applicationAudio?[{id:'application',label:'Выбранное приложение'}]:[])]}
+          onChange={value=>{setMode(value);if(value==='application')void send('library:audioApplications')}}/>
+      </Field>
+      {scoped&&<div className="meeting-app-picker">
+        <AppWindow size={18} aria-hidden="true"/>
+        <Combo label="Приложение для записи" value={selected?.id||''} disabled={disabled} searchable
+          options={apps.map(source=>({id:source.id,label:source.name,
+            description:`${source.active?'Активная аудиосессия':'Нет активной аудиосессии'} · PID ${source.pid}`,
+            icon:source.browser?<Globe size={16} aria-hidden="true"/>:<AppWindow size={16} aria-hidden="true"/>}))} onChange={setApplication}/>
+        <IconButton label="Обновить список приложений" disabled={disabled} onClick={()=>void send('library:audioApplications')}><RefreshCw size={17}/></IconButton>
+      </div>}
+      {scoped&&<small>{selected?.browser?'Захватывается звук дерева процессов браузера. Выбор отдельной вкладки недоступен.':
+        apps.length?'Записывается звук выбранного процесса и его дочерних процессов.':'Откройте приложение или запустите в нём звук, затем обновите список.'}</small>}
+    </div>}
+    {active?<p>{c.application&&<span>Источник SYS · {c.application}. </span>}{c.paused?'Запись встречи приостановлена.':'Каждая дорожка сохраняется отдельно.'} {state.audio.recording?'Суфлёр продолжает слушать.':'Суфлёр выключен.'}</p>:
       <div className="rec-buttons">
-        <Button variant="primary" disabled={disabled||(!mic&&!sys)} onClick={()=>void send('library:start',{title,mic,sys,format})}><Circle size={14} fill="currentColor"/>Записать встречу</Button>
+        <Button variant="primary" disabled={disabled||(!mic&&!sys)||(scoped&&!selected)} onClick={()=>void send('library:start',{title,mic,sys,format,...(scoped?{application:selected?.id}:{})})}><Circle size={14} fill="currentColor"/>Записать встречу</Button>
         <Button disabled={disabled} onClick={()=>void send('library:import',{title,format})}><Upload size={16}/>Импортировать</Button>
         <small>WAV, MP3, M4A, FLAC, MP4</small>
       </div>}

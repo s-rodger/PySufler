@@ -109,7 +109,7 @@ export function Confirm({ title, children, onCancel, onConfirm, confirm = 'По�
     <footer><Button onClick={onCancel}>Отмена</Button><Button variant={variant} onClick={onConfirm}>{confirm}</Button></footer>
   </Dialog>
 }
-export interface Option { id: string; label: string; description?: string }
+export interface Option { id: string; label: string; description?: string; icon?:ReactNode }
 export function Combo({ value, options, onChange, label, searchable = false, disabled = false }: {value: string; options: Option[]; onChange: (v: string) => void; label: string; searchable?: boolean; disabled?: boolean}) {
   const [open, setOpen] = useState(false), [query, setQuery] = useState('')
   const trigger = useRef<HTMLButtonElement>(null), popover = useRef<HTMLDivElement>(null)
@@ -203,7 +203,7 @@ export function Combo({ value, options, onChange, label, searchable = false, dis
       <div id={listId} role="listbox" aria-label={label} className="options">
         {filtered.map(option=><button type="button" key={option.id} role="option" aria-selected={value===option.id}
           onClick={()=>{onChange(option.id);close()}}>
-          <span><strong>{option.label}</strong>{option.description&&<small>{option.description}</small>}</span>
+          {option.icon}<span><strong>{option.label}</strong>{option.description&&<small>{option.description}</small>}</span>
           {value===option.id&&<Check size={15}/>}</button>)}
         {!filtered.length&&<p className="empty-inline" role="status">Ничего не найдено</p>}
       </div>

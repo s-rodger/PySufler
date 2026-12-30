@@ -205,7 +205,7 @@ class TestSharedCapture(LibraryCase):
 
     def test_two_consumers_one_stream_and_independent_stop(self):
         with self.hardware() as (shared, mic, sys):
-            writer = Mock(sources={"mic", "sys"})
+            writer = Mock(sources={"mic", "sys"}, application=None)
             shared.attach(writer, self.cfg)
             self.assertFalse(shared.running)
             shared.start(self.cfg, threading.Event())
@@ -226,7 +226,7 @@ class TestSharedCapture(LibraryCase):
     def test_join_archive_to_stt_and_release_unused_inputs(self):
         with self.hardware() as (shared, mic, sys):
             shared.start(self.cfg, threading.Event())
-            shared.attach(Mock(sources={"sys"}), self.cfg)
+            shared.attach(Mock(sources={"sys"}, application=None), self.cfg)
             self.assertTrue(shared.devices.system_audio_active)
             shared.detach()
             self.assertTrue(shared.running)
@@ -239,9 +239,33 @@ class TestSharedCapture(LibraryCase):
             shared.start(self.cfg, threading.Event())
             sys.side_effect = OSError("Unavailable")
             with self.assertRaises(RuntimeError):
-                shared.attach(Mock(sources={"sys"}), self.cfg)
+                shared.attach(Mock(sources={"sys"}, application=None), self.cfg)
             self.assertTrue(shared.running)
             mic.return_value.close.assert_not_called()
+
+    def test_application_failure_never_opens_system_loopback(self):
+        with self.hardware() as (shared, mic, sys):
+            shared.start(self.cfg, threading.Event())
+            sys.side_effect = OSError("Application unavailable")
+            with self.assertRaises(RuntimeError):
+                shared.attach(Mock(sources={"mic", "sys"}, application="42:7"), self.cfg)
+            sys.assert_called_once_with("42:7")
+            self.assertTrue(shared.running)
+            mic.return_value.close.assert_not_called()
+
+    def test_end_of_application_does_not_replace_scoped_assistant_audio(self):
+        with self.hardware() as (shared, _, sys):
+            device = shared.devices
+            def open_application(source):
+                device.application_source = source
+                device.system_audio_active = True
+            sys.side_effect = open_application
+            shared.attach(Mock(sources={"sys"}, application="42:7"), self.cfg)
+            shared.start({**self.cfg, "system_audio_enabled": True}, threading.Event())
+            device.system_audio_active = False
+            shared.detach()
+            sys.assert_called_once_with("42:7")
+            self.assertFalse(shared.system_audio_active)
 
 
 class IntelligenceTests(LibraryCase):

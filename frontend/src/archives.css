@@ -74,6 +74,10 @@
 .track-level i.lit:nth-last-child(-n+5){background:var(--accent)}
 .track-level i.lit:last-child{background:var(--red)}
 .rec-buttons{gap:12px;flex-wrap:wrap}
+.meeting-connect{display:grid;gap:8px;margin-block:12px;min-width:0}
+.meeting-connect>.field{margin-bottom:0}
+.meeting-app-picker{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px}
+.meeting-connect>small{color:var(--muted);overflow-wrap:anywhere}
 .rec-buttons .button{min-height:40px;padding-inline:16px}
 .archive-folder{gap:12px;border-top:1px solid var(--line);padding-top:18px}
 .archive-folder b{font-size:13px;font-weight:550}

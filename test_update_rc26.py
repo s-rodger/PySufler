@@ -36,6 +36,9 @@ class Host(QObject):
 
 class UpdateCandidate(unittest.TestCase):
     def setUp(self):
+        baseline = patch("pysufler.update_bridge.build_info", return_value={"version": "2.6.1"})
+        baseline.start()
+        self.addCleanup(baseline.stop)
         self.app = QApplication.instance() or QApplication([])
         self.temp = tempfile.TemporaryDirectory()
         self.base = Path(self.temp.name)

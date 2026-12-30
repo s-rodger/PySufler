@@ -59,6 +59,7 @@ export interface SpeechState {
 export interface Recording {
   active:boolean; paused:boolean; title:string; seconds:number; sources:string[]; micLevel:number; sysLevel:number
   playing:boolean; position:number; previewTrack:string
+  application?:string
 }
 export interface MeetingEntry {
   id:string; title:string; status:string; date:string; duration:number; tracks:Record<string,string>
@@ -126,6 +127,8 @@ export interface Library {
   items:MeetingEntry[]; current:MeetingFile|null; message:string; error:string; busy:string; folder:string
   codecs:{mp4:boolean;flac:boolean}; query:string
   processing?:MeetingProcessing|null
+  applicationAudio?:boolean
+  audioApplications?:{id:string;name:string;pid:number;active:boolean;browser:boolean}[]
   queue?:MeetingQueueState
   dictionary?:DictionaryEntry[]
   suggestions?:{index:number; before:string; after:string}[]

@@ -18,6 +18,7 @@ except ImportError:
     pyaudio = None
 
 from meeting_helper import get_system_audio_device, mix_audio_tracks, resample_audio
+from . import application_audio
 
 SAMPLE_RATE = 16000
 CHANNELS = 1
@@ -456,6 +457,7 @@ class AudioCapture:
         self.full_frames, self.full_system_frames = [], []
         self.running = False
         self.system_audio_active = self.system_audio_seen = False
+        self.application_source = None
         self.system_audio_has_signal = self._system_status_reported = False
         self.mic_signal_at = self.sys_signal_at = 0.0
         self.audio_level = 0.0
@@ -529,17 +531,25 @@ class AudioCapture:
             self.running = True
             if system_enabled:
                 try:
-                    self.start_system_audio()
-                    self.system_audio_active = True
-                    return "Системный звук: обнаружен"
+                    application = settings.get("_application_audio")
+                    if application:
+                        self.start_system_audio(application)
+                    else:
+                        self.start_system_audio()
+                        self.system_audio_active = True
+                    return "Захватываю звук приложения" if application else "Системный звук: обнаружен"
                 except Exception:
                     self._close_system_audio()
+                    if settings.get("_application_audio"):
+                        raise
                     if not mic_enabled:
                         raise RuntimeError("Звук системы недоступен")
                     return "Звук системы недоступен, слушаю микрофон"
             return "Слушаю..."
-        except Exception:
+        except Exception as exc:
             self.close()
+            if settings.get("_application_audio"):
+                raise RuntimeError("Не удалось открыть выбранное приложение. Обновите список источников.") from exc
             raise RuntimeError("Не удалось начать запись. Проверьте выбранные аудиоустройства.")
 
     def audio_callback(self, indata, frames, time_info, status):
@@ -563,7 +573,10 @@ class AudioCapture:
         if full:
             self._buffer_full()
 
-    def start_system_audio(self):
+    def start_system_audio(self, application=None):
+        if application:
+            self._start_application_audio(application)
+            return
         if pyaudio is None:
             raise RuntimeError("pyaudiowpatch не установлен")
         self.system_pa = pyaudio.PyAudio()
@@ -587,6 +600,36 @@ class AudioCapture:
         )
         self._system_reader_thread.start()
 
+    def _start_application_audio(self, application):
+        self._system_stop_event = stop = threading.Event()
+        opened = threading.Event()
+        errors = []
+
+        def deliver(samples, end):
+            chunk = np.asarray(resample_audio(samples, application_audio.RATE, SAMPLE_RATE), dtype=np.int16)
+            self._deliver_sys(chunk, end)
+
+        def ready():
+            self.system_audio_active = True
+            opened.set()
+
+        def run():
+            try:
+                application_audio.capture(application, stop, ready, deliver)
+            except Exception as exc:
+                errors.append(exc)
+                self.system_audio_active = False
+                if opened.is_set() and not stop.is_set():
+                    self.on_status("Захват приложения завершён. Запись всего системного звука не включалась.")
+            finally:
+                opened.set()
+
+        self.application_source = application
+        self._system_reader_thread = threading.Thread(target=run, daemon=True, name="application-loopback")
+        self._system_reader_thread.start()
+        if not opened.wait(5) or errors:
+            raise RuntimeError("Windows не запустила захват выбранного приложения.") from (errors[0] if errors else None)
+
     def _system_audio_reader(self, channels, source_rate, stream, stop_event):
         divisor = source_rate // gcd(source_rate, SAMPLE_RATE)
         pending = np.empty((0, channels), dtype=np.int16)
@@ -608,24 +651,26 @@ class AudioCapture:
                     continue
                 chunk = chunk[:count]
                 chunk = np.asarray(resample_audio(chunk, source_rate, SAMPLE_RATE), dtype=np.int16)
-                self.system_audio_seen = True
-                peak = int(np.max(np.abs(chunk))) if chunk.size else 0
-                if peak > 120:
-                    self.sys_signal_at = time.monotonic()
-                    self.system_audio_has_signal = True
-                    if not self._system_status_reported:
-                        self._system_status_reported = True
-                        self.on_status("Системный звук: запись идёт")
-                self._update_audio_level(chunk, "sys")
-                end = received - len(pending) / source_rate
-                if self.tap is not None:
-                    self.tap("sys", chunk, end)
-                else:
-                    self._append_sys(chunk, end)
+                self._deliver_sys(chunk, received - len(pending) / source_rate)
             except Exception:
                 self.system_audio_active = False
                 self.on_status("Звук системы недоступен: ошибка захвата")
                 break
+
+    def _deliver_sys(self, chunk, end):
+        self.system_audio_seen = True
+        peak = int(np.max(np.abs(chunk.astype(np.int32)))) if chunk.size else 0
+        if peak > 120:
+            self.sys_signal_at = time.monotonic()
+            self.system_audio_has_signal = True
+            if not self._system_status_reported:
+                self._system_status_reported = True
+                self.on_status("Звук приложения: есть сигнал" if self.application_source else "Системный звук: запись идёт")
+        self._update_audio_level(chunk, "sys")
+        if self.tap is not None:
+            self.tap("sys", chunk, end)
+        else:
+            self._append_sys(chunk, end)
 
     def _append_sys(self, chunk, end):
         with self.system_frames_lock:
@@ -649,6 +694,7 @@ class AudioCapture:
                 if reader.is_alive():
                     raise RuntimeError("системный аудиопоток ещё завершается; повторите остановку")
             self._system_reader_thread = None
+        self.application_source = None
         stream, self.system_stream = self.system_stream, None
         driver, self.system_pa = self.system_pa, None
         try:
