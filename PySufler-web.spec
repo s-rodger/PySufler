@@ -60,7 +60,7 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon=['meeting_helper.ico'],
-    version='version_info_29.txt',
+    version='version_info_30.txt',
 )
 coll = COLLECT(
     exe,

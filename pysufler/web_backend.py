@@ -195,6 +195,7 @@ class WebBackend(QObject):
         self._dialogue_stopped_until = 0.
         self.state.update(dialoguePhase="", dialogueLookup="", sttCorrection=None)
         self._dialogue_sources_enabled = False
+        self._last_audio_state = None
         self._dialogue_focus = ""
         self._dialogue_interrupted = False
         self.diagnostics = SessionDiagnostics()
@@ -476,7 +477,8 @@ class WebBackend(QObject):
         self._advance_meeting()
         if self.session.audio.running:
             audio = self.audio_state()
-            update = {"audio": audio}
+            update = {"audio": audio} if audio != self._last_audio_state else {}
+            self._last_audio_state = audio
             if self.state["dialogue"]:
                 self._pump_dialogue_speech()
                 if audio["micLevel"] > .045:
@@ -497,7 +499,10 @@ class WebBackend(QObject):
                     phase = "Слушаю"
                 if phase != self.state["dialoguePhase"]:
                     self.state["dialoguePhase"] = update["dialoguePhase"] = phase
-            self._emit(update)
+            if update:
+                self._emit(update)
+        else:
+            self._last_audio_state = None
         if self._pending_answer is not None:
             generation, serial, text = self._pending_answer
             self._pending_answer = None
@@ -694,9 +699,10 @@ class WebBackend(QObject):
         if decision is None and dialogue.intent(phrase) == "question":
             decision = "question"
         if decision in (None, "question"):
-            self._dialogue_context.add("user", phrase, channel="voice",
-                                       private=self.documents.authorized() or bool(self.state.get("workspacePlan")),
-                                       access=self._workspace_access())
+            if decision is None:
+                self._dialogue_context.add("user", phrase, channel="voice",
+                                           private=self.documents.authorized() or bool(self.state.get("workspacePlan")),
+                                           access=self._workspace_access())
             self._show_stt_review(raw, phrase, ())
             self._emit({"sttCorrection": self.state["sttCorrection"]})
         if decision:
@@ -712,7 +718,7 @@ class WebBackend(QObject):
                         self.session.cancel_answer()
                     self._request_answer(prompt.get(decision, phrase), automatic=True,
                                          details=decision == "detail", dialogue_turn=True,
-                                         raw_question=raw if decision == "question" and raw != phrase else "")
+                                         raw_question=raw if decision == "question" else "")
             except (RuntimeError, ValueError) as exc:
                 self._error(str(exc), "dialogue")
 
@@ -821,7 +827,8 @@ class WebBackend(QObject):
         runtime["_dialogue_schema_compatible"] = bool(voice_options.get("schema_compatible"))
         channel = "voice" if dialogue_turn and automatic or self._voice_draft else "text"
         runtime["_history_channel"] = channel
-        runtime["_stt_raw_question"] = raw_question or (self._voice_draft if self._voice_draft != question else "")
+        recognized = raw_question or self._voice_draft
+        runtime["_stt_raw_question"] = recognized if recognized != question else ""
         self._voice_draft = ""
         runtime["_meeting_details"] = details or length == "detailed"
         runtime["_meeting_context"] = self.meeting.context() if self.meeting.mode != "manual" and not uses_hub(self.settings) else ""
@@ -841,11 +848,13 @@ class WebBackend(QObject):
         runtime["_workspace_images"] = self.documents.images() if (dialogue_turn or not automatic) and not voice_action else []
         private_context = bool(document_context or runtime["_workspace_images"] or workspace)
         runtime["_history_private"] = private_context
-        access = self._workspace_access() if workspace else None
+        access = (self._workspace_access()
+                  if not voice_action and (workspace or document_context or runtime["_workspace_images"]) else None)
         runtime["_history_sources"] = [{k: row[k] for k in ("ref","name","location")} for row in self.documents.sources]
-        if not (dialogue_turn and automatic):
-            self._dialogue_context.add("user", question, channel=channel, private=private_context, access=access)
-        runtime["_dialogue_context"] = self._dialogue_context.prompt(access=access) if workspace or dialogue_turn and not private_context else ""
+        context = self._dialogue_context.prompt(access=access) if not uses_hub(self.settings) else ""
+        previous = [{"text": text} for text in self._dialogue_context.source_turns()[-8:]]
+        self._dialogue_context.add("user", question, channel=channel, private=private_context, access=access)
+        runtime["_dialogue_context"] = context
         if document_context:
             runtime.update(_agent_context=[],_meeting_context="")
         if private_context and not workspace:
@@ -860,13 +869,11 @@ class WebBackend(QObject):
         runtime["_history_session"] = self.settings["_history_session"]
         self._retry = None if automatic else ("answer:request", {"question": question})
         if workspace and not voice_action:
-            previous = [{"text": text} for text in self._dialogue_context.source_turns()]
-            lookup = self.library.dialogue_lookup(previous[-8:], enabled=True, length=length, focus=self._dialogue_focus,
+            lookup = self.library.dialogue_lookup(previous, enabled=True, length=length, focus=self._dialogue_focus,
                                                    workspace=True)
             self.session.request_answer(question, prepare=lookup)
         elif dialogue_turn and not private_context or voice_action:
-            previous = [{"text": text} for text in self._dialogue_context.source_turns()]
-            lookup = self.library.dialogue_lookup(previous[-8:], enabled=self._dialogue_sources_enabled,
+            lookup = self.library.dialogue_lookup(previous, enabled=self._dialogue_sources_enabled,
                                                    length=length, focus=self._dialogue_focus)
             if voice_action:
                 prepare = None if runtime["_agent_enabled"] else lambda *_: {
@@ -1099,10 +1106,12 @@ class WebBackend(QObject):
             self._end_meeting_answer("answered", text)
             self.state.update(answer=text, status="Ответ готов")
             self._dialogue_last_answer = text
+            grounded = self.state.get("memoryAnswer") or {}
+            external_context = bool(grounded.get("sources") or grounded.get("copilotSources"))
             self._dialogue_context.add("assistant", text,
                                        channel=self.session.settings.get("_history_channel", "text"),
-                                       private=bool(self.session.settings.get("_history_private")),
-                                       access=self._workspace_access())
+                                       private=external_context or bool(self.session.settings.get("_history_private")),
+                                       access=None if external_context else self._workspace_access())
             if dialogue_reply:
                 self._dialogue_speech.feed(key, text, final=True)
                 self._pump_dialogue_speech()
@@ -1486,6 +1495,7 @@ class WebBackend(QObject):
             data = json.loads(payload or "{}")
             if not isinstance(data, dict) or contains_secret(data):
                 raise ValueError("credentials cannot cross QWebChannel")
+            meeting_paused = self._meeting_user_edit
             self._dispatch(action, data)
             if action.startswith(("profile:", "secret:")) or action == "model:select":
                 self._job += 1
@@ -1493,7 +1503,12 @@ class WebBackend(QObject):
                     self._job_token.cancel()
                 if self.state["connection"]["state"] == "busy" and not self.session.is_generating:
                     self.state["connection"]["state"] = "unknown"
-            if action in ("library:play", "library:stopPreview", "library:cancel"):
+            if action == "question:set":
+                patch = {"question": self.state["question"], "questionEdited": self.state["questionEdited"]}
+                if meeting_paused != self._meeting_user_edit:
+                    patch["meeting"] = self._public_meeting()
+                self._emit(patch)
+            elif action in ("library:play", "library:stopPreview", "library:cancel"):
                 self.library.emit_activity()
             elif not action.startswith("stt:dictionary"):
                 # Dictionary actions emit a transient result for the open editor.
@@ -1672,7 +1687,7 @@ class WebBackend(QObject):
                 raise RuntimeError("Не удалось открыть ссылку в браузере.")
         elif action == "answer:source":
             mode = data.get("mode")
-            if mode not in ("llm", "memory", "mixed", *copilot.MODES) or self.library.job == "assistantMemory" or self.session.is_generating:
+            if mode not in ("llm", "memory", "mixed", "calendar", *copilot.MODES) or self.library.job == "assistantMemory" or self.session.is_generating:
                 raise RuntimeError("Остановите ответ перед изменением источника.")
             if mode != self.state["answerSource"]:
                 self.state.update(answerSource=mode,memoryAuto=False)
@@ -1695,6 +1710,13 @@ class WebBackend(QObject):
             correction = self.state.get("sttCorrection")
             if correction and correction.get("conflicts") and question == correction["corrected"].strip():
                 raise RuntimeError("Уточните спорный термин в поле вопроса перед отправкой.")
+            if self.state["answerSource"] == "calendar":
+                if self.session.is_generating or self.library.token:
+                    raise RuntimeError("Дождитесь завершения текущего действия.")
+                self.library.assistant_calendar(question)
+                self._begin_memory_turn(question)
+                self.state.update(question=question, answer="", memoryAnswer=None, error=None)
+                return
             if not self.state["workspacePlan"] and not self.documents.authorized() and self.state["answerSource"] != "sources" and self._quick_meeting_answer(
                     question, details=data.get("details") is True):
                 return
@@ -1970,8 +1992,9 @@ class WebBackend(QObject):
             raise ValueError("unknown action")
 
     def _workspace_access(self):
-        if self.state.get("workspacePlan"):
-            return self.documents.identity(), self.documents.approved, self.documents.vision
+        workspace = bool(self.state.get("workspacePlan"))
+        if workspace or self.documents.authorized():
+            return self.documents.identity(), self.documents.approved, self.documents.vision, workspace
         return None
 
     def _reset_conversation(self):

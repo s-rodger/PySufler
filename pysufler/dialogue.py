@@ -65,8 +65,8 @@ class DialogueContext:
         name = match["name"]
         first, surname = name.split()
         candidates = set()
-        for speaker, previous in list(self.turns)[-8:]:
-            if speaker != "user":
+        for (speaker, previous), (_, private, _) in list(zip(self.turns, self._tags))[-8:]:
+            if speaker != "user" or private:
                 continue
             for found in re.finditer(r"(?<!\w)" + re.escape(first) + r" ([а-яё-]+)(?!\w)", previous, re.I):
                 older = found[1].casefold()

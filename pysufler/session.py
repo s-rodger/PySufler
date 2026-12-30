@@ -656,7 +656,8 @@ class SessionController:
             token = CancellationToken()
             self._answer_token = token
             settings = dict(self.settings)
-            history = [] if settings.get("_dialogue_answer") or settings.get("_history_private") or settings.get("_dialogue_documents") else self.history.get_messages()
+            unified = settings.get("_dialogue_context") or settings.get("_dialogue_answer")
+            history = [] if unified or settings.get("_history_private") or settings.get("_dialogue_documents") else self.history.get_messages()
         if self.on_generation is None:
             self.on_status(generation, "Запрашиваю ответ...")
         else:
@@ -696,6 +697,8 @@ class SessionController:
                 evidence = prepare(question, token, report)
                 token.check()
                 settings["_dialogue_evidence"] = evidence.get("prompt", "")
+                if evidence.get("sources") or evidence.get("copilotSources"):
+                    settings["_history_private"] = True
                 report("progress", "Формирую ответ" if "local" not in evidence else "")
             if "local" in evidence:
                 answer = evidence["local"]

@@ -55,6 +55,37 @@ class CalendarEvent:
                     "host": urlsplit(self.url).hostname or ""}
 
 
+def agenda(events, question, *, now=None):
+    """Return bounded calendar evidence without attendees, links or credentials."""
+    now = now or datetime.now().astimezone()
+    query = question.casefold().replace("ё", "е")
+    day = (now.date() + timedelta(days=1) if re.search(r"\bзавтра\b", query)
+           else now.date() if re.search(r"\bсегодня\b", query) else None)
+    if day is None and not re.search(r"\b(ближайш\w+|следующ\w+|предстоящ\w+|дальше)\b", query):
+        return "Уточните день или спросите о ближайших встречах.", []
+    rows = []
+    for event in events:
+        start = datetime.fromisoformat(event.start.replace("Z", "+00:00"))
+        start = start.astimezone(now.tzinfo) if not event.allDay else start
+        if day is not None and start.date() != day:
+            continue
+        if day is None and (start.date() < now.date() if event.allDay else start < now):
+            continue
+        stamp = start.strftime("%d.%m.%Y")
+        if event.allDay:
+            stamp += " · весь день"
+        elif event.timeUncertain:
+            stamp += start.strftime(" %H:%M") + " · часовой пояс не подтверждён"
+        else:
+            stamp += start.strftime(" %H:%M")
+        rows.append({"kind": "calendar", "ref": f"K{len(rows)+1}", "title": "Календарь",
+                     "text": f"{stamp} · {event.title}"})
+        if len(rows) == 5:
+            break
+    result = "\n".join(row["text"] for row in rows) or "В сохранённом календаре подходящих встреч нет."
+    return result, rows
+
+
 @dataclass(frozen=True)
 class MeetingArtifact:
     id: str

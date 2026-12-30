@@ -35,7 +35,7 @@ from .optional_models import download_segmentation
 from .memory_query import issue_id
 from .meeting_processing import MeetingProcessing, entries, export_dictionary, hints, load_dictionary, suggest
 from .meeting_store import Library, Recorder, clock_text, lock_record, partition
-from .meeting_calendar import CalendarStore, conference_url
+from .meeting_calendar import CalendarStore, agenda, conference_url
 from .calendar_controller import CalendarController
 from .providers import ProviderRegistry, uses_hub
 from .meeting_stt import transcribe
@@ -954,7 +954,33 @@ class MeetingBridge(QObject):
                        store=memory.MeetingMemory(self.lib) if memory_available else None,
                        vocabulary=self._dictionary() if memory_available else [],
                        access=access, tools=self.copilot_tools() if enabled and not workspace else [], route=route,
-                       focus=focus, length=length, enabled=enabled, workspace=workspace)
+                       focus=focus, length=length, enabled=enabled, workspace=workspace,
+                       calendar=self.calendar_lookup())
+
+    def calendar_lookup(self):
+        lib = self.lib
+        settings = self.backend.settings
+        if lib is None or lib.key != partition(settings):
+            return None
+        accounts = self.calendar_sync.store
+
+        def find(question):
+            return agenda(CalendarStore(lib).events(accounts.events() if accounts else ()), question)
+
+        return find
+
+    def assistant_calendar(self, question):
+        lookup = self.calendar_lookup()
+        if not lookup:
+            raise RuntimeError("Локальный календарь этого профиля недоступен.")
+
+        def work(token, _):
+            token.check()
+            text, sources = lookup(question)
+            return {"assistant": {"text": text, "status": "ready", "sources": [],
+                                  "copilot": True, "copilotSources": sources}}
+
+        self._run("assistantMemory", "Проверяю сохранённый календарь", work)
 
     def assistant_copilot(self, mode, question, *, details=False, confirmed=False, exact_resource=False, archive=False):
         settings = dict(self.backend.settings)

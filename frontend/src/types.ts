@@ -206,10 +206,10 @@ export interface State {
     resources:{cpuThreads:number|null;audioBufferBytes:number|null;localGpu?:{freeMiB?:number;totalMiB?:number;loadPercent?:number}|null}
     latencySeconds:Record<string,number>;recentErrors:{code:string;at:number}[]
   }
-  answerSource?:'llm'|'memory'|'mixed'|'current'|'sources'|'copilot'
+  answerSource?:'llm'|'memory'|'mixed'|'current'|'sources'|'copilot'|'calendar'
   memoryAuto?:boolean
   memoryAnswer?:{status:string;sources:MemoryFact[];degraded?:boolean;details?:boolean;copilot?:boolean;
-    unavailable?:string[];copilotSources?:{kind:'external'|'current';title:string;text:string;
+    unavailable?:string[];copilotSources?:{kind:'external'|'current'|'calendar';title:string;text:string;
       received?:string;url?:string;source?:string;turn?:number;viaHub?:boolean;at?:number|null;ref?:string}[]}|null
   copilotAvailability?:{external:string[];turns:number;sources?:CopilotSource[]}
   preparation?:string[]|null

@@ -23,10 +23,10 @@ class DialogueSourcesTests(unittest.TestCase):
             {"text":"Не принято", "day":"2026-03-07", "confirmed":False},
         ]
 
-    def collect(self, question, *, enabled=True, context=()):
+    def collect(self, question, *, enabled=True, context=(), **options):
         return sources.collect(question, self.token, self.report, context=list(context), turns=[],
                                store=self.store, vocabulary=[], access=self.access, tools=[self.tool],
-                               route=self.route, focus="", length="normal", enabled=enabled)
+                               route=self.route, focus="", length="normal", enabled=enabled, **options)
 
     def test_ordinary_talk_and_ungranted_source(self):
         self.assertNotIn("prompt", self.collect("Что такое Jira?"))
@@ -74,3 +74,13 @@ class DialogueSourcesTests(unittest.TestCase):
         self.assertEqual(sources.answer_length("Объясни подробно", "brief"), "detailed")
         self.assertEqual(sources.answer_length("Коротко напомни", "natural"), "brief")
         self.assertEqual(sources.answer_length("Как это устроено?", "natural"), "normal")
+
+    def test_calendar_keeps_local_reply_separate_from_opted_in_workspace(self):
+        lookup = Mock(return_value=("Встреча в 10:30", [{"kind": "calendar", "ref": "K1", "text": "10:30"}]))
+        local = self.collect("Что в календаре сегодня?", calendar=lookup)
+        self.assertEqual(local["local"], "Встреча в 10:30")
+        self.assertNotIn("prompt", local)
+        evidence = self.collect("Что в календаре сегодня?", calendar=lookup, workspace=True)
+        self.assertIn("K1", evidence["prompt"])
+        self.route.call.assert_not_called()
+        self.store.refresh.assert_not_called()

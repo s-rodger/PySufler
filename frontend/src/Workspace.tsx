@@ -31,7 +31,7 @@ export function Workspace({state,send}: {state:State;send:Send}) {
     </div>
     {authorizePlan&&<Confirm title="Включить многоэтапные запросы?" onCancel={()=>setAuthorizePlan(false)} onConfirm={()=>{
       setAuthorizePlan(false);void send('workspace:plan',{enabled:true})
-    }} confirm="Включить"><p>По явному запросу текущая модель получит подтверждённые фрагменты памяти этого профиля. Перед вызовом MCP будет показано подтверждение. Для вложений действует отдельное разрешение.</p></Confirm>}
+    }} confirm="Включить"><p>По явному запросу текущая модель получит подтверждённые фрагменты памяти или события сохранённого календаря этого профиля. Перед вызовом MCP будет показано подтверждение. Для вложений действует отдельное разрешение.</p></Confirm>}
     {dialog==='conversation'&&<Dialog title="Текущий разговор" onClose={()=>setDialog(null)}>
       <div className="modal-content">
         {heading&&<strong className="workspace-title">{heading}</strong>}

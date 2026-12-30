@@ -7,7 +7,13 @@
 #ifndef ReleaseVersion
   #define ReleaseVersion "2.5.0-rc.1"
 #endif
-#ifdef Final29
+#ifdef Preview30
+  #define ProductName "PySufler 3.0 Preview 1"
+  #define ProductFolder "PySufler 3.0 Preview 1"
+  #define ProductId "98576B03-6410-4A66-8AA1-F1A1D8A5E767"
+  #define ProductNumeric "3.0.0.1"
+  #define DataName "PySufler-3.0-Preview\PySufler"
+#elif defined(Final29)
   #define ProductName "PySufler 2.9.0"
   #define ProductFolder "PySufler 2.9.0"
   #define ProductId "18D57FD4-F1BD-4D09-B8C0-2B3FD18D4CA1"
@@ -219,7 +225,7 @@ procedure CurUninstallStepChanged(Step: TUninstallStep);
 var
   DataPath, Prompt, Failed: String;
 begin
-  #if defined(Final29) || defined(Preview29) || defined(Final28) || defined(Preview28) || defined(Final27) || defined(Preview27) || defined(Preview26) || defined(RC26) || defined(Final26)
+  #if defined(Preview30) || defined(Final29) || defined(Preview29) || defined(Final28) || defined(Preview28) || defined(Final27) || defined(Preview27) || defined(Preview26) || defined(RC26) || defined(Final26)
   { Keep the update store and user state available for rollback. }
   Exit;
   #endif

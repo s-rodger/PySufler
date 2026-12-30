@@ -145,7 +145,7 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
     <div className="assistant-memory-controls" role="group" aria-label="Режим ответа">
       <Combo label="Источник ответа" value={source} disabled={state.generating}
         options={[{id:'llm',label:'Обычный ответ'},{id:'memory',label:'Память встреч'},
-          {id:'current',label:'Текущее совещание'},{id:'sources',label:'Подключённые источники'},
+          {id:'current',label:'Текущее совещание'},{id:'calendar',label:'Календарь · локально'},{id:'sources',label:'Подключённые источники'},
           {id:'copilot',label:'Copilot'},{id:'mixed',label:'Память и знания модели'}]}
         onChange={mode=>void send('answer:source',{mode})}/>
       {(source==='memory'||source==='mixed')&&!compact&&<Button aria-pressed={!!state.memoryAuto} disabled={state.generating}
@@ -511,7 +511,7 @@ export function Workspace({state,send}: {state:State;send:Send}) {
   const request=(details=false)=>{
     const text=questionRef.current.trim()
     if(!text||state.generating)return
-    if(!state.answerSource||state.answerSource==='llm'||state.answerSource==='current'){
+    if(!state.answerSource||state.answerSource==='llm'||state.answerSource==='current'||state.answerSource==='calendar'){
       void send('answer:request',details?{question:text,details:true}:{question:text})
     }else if((state.answerSource==='sources'||state.answerSource==='copilot')&&
              state.copilotAvailability?.sources?.some(source=>source.tools.some(tool=>tool.granted))){

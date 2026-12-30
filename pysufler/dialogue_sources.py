@@ -22,6 +22,7 @@ _BRIEF = re.compile(r"\b(?:кратко|коротко|в двух словах|
 _TEXT_TASK = re.compile(r"\b(?:орфографи\w*|грамматик\w*|арифметик\w*|пунктуаци\w*)\b", re.I)
 _MEETING_TIME = re.compile(r"\b(?:время|дат[ауе]|начал[оа])\s+(?:этой\s+|текущей\s+)?(?:встречи|совещания)\b", re.I)
 _ACTION = re.compile(r"^(?:(?:помощник|пожалуйста)[, ]+)*(?:создай|измени|обнови|удали|назначь|переназначь|отправь|закрой|переоткрой|добавь)\b", re.I)
+_CALENDAR = re.compile(r"\b(?:календар\w*|(?:ближайш\w+|следующ\w+|предстоящ\w+)\s+(?:встреч|совещан)\w*)\b", re.I)
 
 
 def request_kind(question):
@@ -48,6 +49,8 @@ def source_intent(question):
     """Local classification so ordinary speech never triggers an MCP call."""
     if _GENERAL.search(question) or _TEXT_TASK.search(question):
         return "conversation"
+    if _CALENDAR.search(question):
+        return "calendar"
     history = bool(_HISTORY.search(question))
     named = copilot.JIRA.search(question.upper()) or copilot.MR.search(question) or copilot.ISSUE.search(question)
     if not (history or named or _CONNECTOR.search(question)) and _MEETING_TIME.search(question):
@@ -65,8 +68,16 @@ def source_intent(question):
 
 
 def collect(question, token, report, *, context, turns, store, vocabulary, access, tools, route, focus,
-            length, enabled, workspace=False):
+            length, enabled, workspace=False, calendar=None):
     intent = source_intent(question)
+    if intent == "calendar" and calendar:
+        token.check()
+        text, sources = calendar(question)
+        metadata = {"status": "ready" if sources else "unavailable", "copilot": True,
+                    "sources": [], "copilotSources": sources}
+        report("sources", metadata)
+        return ({**metadata, "prompt": json.dumps(sources, ensure_ascii=False)}
+                if workspace and sources else {**metadata, "local": text})
     prior = turns + context
     routed, next_focus, ambiguous = question, "", False
     if intent in ("external", "combined", "memory"):
