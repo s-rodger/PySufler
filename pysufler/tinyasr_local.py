@@ -15,7 +15,8 @@ import numpy as np
 
 from .app_info import ROOT
 from .streaming import CancellationToken
-from .tinyasr_worker import LANGUAGES, MAX_SAMPLES, MODEL_ID, available, read_message, write_message
+from .tinyasr_worker import MAX_SAMPLES, MODEL_ID, available, read_message, write_message
+from .stt_corrections import recognition_hints
 
 LOCAL = "tinyasr_local"
 DEFAULT_THREADS = max(1, min(4, os.cpu_count() or 1))
@@ -25,10 +26,12 @@ class Worker:
     def __init__(self):
         self.process = None
         self.ready = self.loading = False
+        self.model = None
 
     def close(self):
         process, self.process = self.process, None
         self.ready = self.loading = False
+        self.model = None
         if process is not None:
             if process.poll() is None:
                 # EOF lets the worker free the model. Bound the wait if the DLL
@@ -46,6 +49,8 @@ class Worker:
         token.check()
         if self.process is None or self.process.poll() is not None:
             self.close()
+            if action not in {"begin", "verify_model"}:
+                raise RuntimeError("Процесс TinyASR завершился. Можно повторить распознавание локально.")
             command = [sys.executable, "--tinyasr-worker"] if getattr(sys, "frozen", False) else [
                 sys.executable, "-m", "pysufler.tinyasr_worker"]
             try:
@@ -68,7 +73,7 @@ class Worker:
                 response.put(None)
 
         if action == "begin":
-            self.loading = not self.ready
+            self.loading = not self.ready or self.model != options.get("model", MODEL_ID)
         threading.Thread(target=transact, daemon=True, name="tinyasr-io").start()
         deadline = time.monotonic() + timeout
         try:
@@ -89,6 +94,7 @@ class Worker:
                 raise RuntimeError(result["error"])
             if action == "begin":
                 self.ready = True
+                self.model = options.get("model", MODEL_ID)
             return result.get("result")
         except Exception:
             # Cancellation must not wait on a native call or let a stale reply
@@ -109,6 +115,12 @@ def _render(words):
     return result.strip()
 
 
+def uncommitted_text(words, overlap_samples):
+    """Keep distinct repetitions using each word's position in the audio."""
+    boundary = overlap_samples / 16000
+    return _render(word for word in words if (word["start"] + word["end"]) * .5 >= boundary)
+
+
 def _payload(words, language):
     segments, run = [], []
     for word in words:
@@ -126,8 +138,18 @@ def _payload(words, language):
 
 
 def _params(settings, live=False):
+    hints = recognition_hints(settings.get("stt_corrections", "")) if settings.get("stt_local_context") else ""
+    context = " ".join(filter(None, (settings.get("_stt_terms"), hints)))
     return {"language": settings.get("language", "ru"), "threads": settings.get("stt_local_threads", DEFAULT_THREADS),
-            "context": settings.get("_stt_terms") or "", "live": live}
+            "model": settings.get("stt_local_model", MODEL_ID), "context": context, "live": live}
+
+
+def verify_model(identifier, token):
+    worker = Worker()
+    try:
+        worker.exchange("verify_model", token, 90, model=identifier)
+    finally:
+        worker.close()
 
 
 class LocalRecognizer:
@@ -141,6 +163,16 @@ class LocalRecognizer:
             if self.idle is threading.current_thread():
                 self.worker.close()
                 self.idle = None
+
+    def close(self):
+        if self.lock.acquire(timeout=.3):
+            try:
+                if self.idle is not None:
+                    self.idle.cancel()
+                    self.idle = None
+                self.worker.close()
+            finally:
+                self.lock.release()
 
     @contextmanager
     def _session(self, settings, token):
@@ -182,11 +214,15 @@ class LocalRecognizer:
         except (wave.Error, EOFError) as exc:
             raise RuntimeError("Не удалось прочитать WAV для TinyASR.") from exc
 
-    def health(self):
-        installed = available()
-        return {"reachable": installed, "loaded": self.worker.ready, "ready": self.worker.ready,
+    def health(self, identifier=MODEL_ID):
+        try:
+            installed = available(identifier)
+        except (OSError, RuntimeError):
+            installed = False
+        loaded = self.worker.ready and self.worker.model == identifier
+        return {"reachable": installed, "loaded": loaded, "ready": loaded,
                 "inference_ready": None, "state": "unreachable" if not installed else
-                "loading" if self.worker.loading else "health_ok" if self.worker.ready else "cold"}
+                "loading" if self.worker.loading else "health_ok" if loaded else "cold"}
 
 
 class LiveReader:
@@ -210,7 +246,7 @@ class LiveReader:
                 tail = event.get("open", []) + event.get("tail", [])
         self.windows[source] = (start, seen, committed, tail)
 
-    def read(self, source, start, samples, complete):
+    def read(self, source, start, samples, complete, *, overlap=0):
         worker = self.workers.setdefault(source, Worker())
         timeout = self.settings.get("stt_timeout", 120)
         window = self.windows.get(source)
@@ -229,7 +265,7 @@ class LiveReader:
                 self.windows.pop(source)
             else:
                 self.windows[source] = (start, len(samples), committed, tail)
-            return _render(committed + tail)
+            return uncommitted_text(committed if complete else committed + tail, overlap)
         except Exception:
             self.windows.pop(source, None)
             worker.close()
@@ -246,4 +282,4 @@ class LiveReader:
 
 
 RECOGNIZER = LocalRecognizer()
-atexit.register(RECOGNIZER.worker.close)
+atexit.register(RECOGNIZER.close)

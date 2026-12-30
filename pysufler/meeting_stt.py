@@ -8,6 +8,7 @@ import numpy as np
 
 from .meeting_store import RATE
 from .transcription import TranscriptionService
+from .stt_corrections import correct
 
 
 def _time(value):
@@ -176,4 +177,9 @@ def transcribe(settings, audio, duration, token, progress, service=None):
     token.check()
     if not rows:
         raise RuntimeError("Речь не найдена. Проверьте дорожку и язык STT.")
+    if cfg.get("stt_api_type") in {"tinyasr", "tinyasr_local"} and cfg.get("stt_corrections"):
+        for row in rows:
+            corrected = correct(row["text"], cfg["stt_corrections"])
+            if corrected != row["text"]:
+                row["stt_correction"] = {"raw": row["text"], "text": corrected}
     return rows

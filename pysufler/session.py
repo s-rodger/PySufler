@@ -1,5 +1,6 @@
 """Meeting orchestration. Callbacks carry a generation, never Qt objects."""
 
+import json
 import threading
 import time
 import inspect
@@ -18,7 +19,7 @@ from .transcription import TranscriptionService, merge_transcription_chunks, mer
 from .transcription import STTBusyError, retry_status
 from .streaming import CancellationToken, GenerationCancelled
 from .stt_profiles import has_separate_live, live_route
-from .tinyasr_local import LOCAL, LiveReader
+from .tinyasr_local import LOCAL, LiveReader, uncommitted_text
 
 
 class SessionController:
@@ -297,15 +298,24 @@ class SessionController:
                 self.on_status(generation, f"Сервис распознавания занят. Ожидание {remaining:.1f} с.")
                 token.event.wait(remaining)
                 token.check()
+            local = settings.get("stt_api_type") == LOCAL
+            overlap = max(0, progress.committed - window.start)
             if native is not None:
                 span = self._audio_span(window.spans, source)
                 origin = round(span[0] * SAMPLE_RATE) if span else window.start
-                text = native.read(source, origin, samples, window.complete)
+                text = native.read(source, origin, samples, window.complete, overlap=overlap)
+            elif local:
+                raw, _ = self._stt_call(self.transcription.transcribe_with_raw, settings, samples, token, waiting)
+                text = uncommitted_text(json.loads(raw).get("words", ()), overlap)
             else:
                 text = self._stt_call(self.transcription.transcribe, settings, samples, token, waiting)
             parts[source] = self._exclude_echo(_clean_live_transcription_text(text), window.spans, source)
         if native is not None and window.complete:
             native.finish_window()
+        if settings.get("stt_api_type") == LOCAL:
+            seconds = max(0, progress.committed - window.start) / SAMPLE_RATE
+            window.spans = {source: (min(end, start + seconds), end)
+                            for source, (start, end) in window.spans.items()}
         return parts
 
     def _continuous_live(self, generation, settings, stop_event, token, progress, native=None):
@@ -351,7 +361,8 @@ class SessionController:
                 if not self.is_current(generation) or stop_event.is_set() or token.event.is_set():
                     return
                 was_lost = progress.lost
-                text, sources, ranges = progress.update(window, parts, speech_boundary=speech_boundary)
+                text, sources, ranges = progress.update(window, parts,
+                                                       speech_boundary=speech_boundary or native is not None)
                 # Unfinished preview text belongs in the editor only. Feeding it to
                 # the agent's pause timer creates questions out of clipped words.
                 if window.complete and not settings.get("_preview_only"):
@@ -538,6 +549,8 @@ class SessionController:
             if settings.get("_local_preview_failed"):
                 raise RuntimeError("Встроенный TinyASR не завершил Live. Запись не отправлена в сетевой STT. "
                                    "Сохраните её локально или подтвердите повтор вручную.")
+            if progress is None and settings.get("stt_api_type") == LOCAL and hasattr(chunks, "tail_window"):
+                progress = ContinuousTranscript()
             if progress is not None:
                 while window := chunks.tail_window(progress.committed):
                     token.check()
@@ -546,7 +559,8 @@ class SessionController:
                         window.skip_committed_overlap(progress.committed)
                     window.settle(progress.committed)
                     parts = self._read_window(generation, settings, token, window, progress)
-                    progress.update(window, parts, speech_boundary=speech_boundary)
+                    progress.update(window, parts,
+                                    speech_boundary=speech_boundary or settings.get("stt_api_type") == LOCAL)
                 self._finish_transcript(generation, settings, token, progress.text, progress.sources,
                                         progress.ranges, progress.lost)
                 return

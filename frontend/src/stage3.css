@@ -2,6 +2,11 @@
 .stage3-editor{margin-top:18px;border-top:1px solid var(--line);padding-top:16px}
 .stage3-editor fieldset{border:0;padding:0;min-width:0;margin:0}
 .stage3-editor legend{font-size:13px;font-weight:600;margin-bottom:16px}
+.stt-models,.stt-advanced{margin:12px 0}
+.stt-models summary,.stt-advanced summary{cursor:pointer;padding:7px 0;font-weight:600}
+.stt-model-row{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px 16px;padding:10px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.stt-model-row .hint{margin:4px 0}
+.stt-model-row progress{max-width:100%;accent-color:var(--accent)}
 .stage3-editor textarea{width:100%;min-height:84px;resize:vertical;font:inherit;color:var(--text);background:var(--input);border:1px solid var(--line);border-radius:8px;padding:10px}
 .stage3-tools{display:flex;flex-direction:column;gap:10px;margin-top:12px}
 .stage3-tools article{border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}

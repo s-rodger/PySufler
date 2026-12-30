@@ -1,8 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
 import { Download, Plus, Trash2, Upload } from 'lucide-react'
 import { Button, Combo, Confirm, Field, Section, Toggle } from './components'
-import type { Send, State, STTProfile, STTSettings } from './types'
+import type { LocalSTTModel, Send, State, STTProfile, STTSettings } from './types'
 import { ServiceStatus } from './Status'
+
+const builtIn='tinyasr-en-ru-uk'
+const names:Record<string,string>={ru:'Русский',en:'Английский',uk:'Украинский',es:'Испанский',it:'Итальянский',
+  pt:'Португальский',fr:'Французский',de:'Немецкий'}
+const languages=(model?:LocalSTTModel)=>(model?.languages||['ru','en','uk']).map(id=>({id,label:names[id]||id}))
+const transferText:Record<string,string>={downloading:'Загружается',verifying:'Проверяются SHA256 и C API',
+  cancelling:'Отменяется',installed:'Установлена',cancelled:'Загрузка отменена',error:'Ошибка загрузки',removed:'Удалена'}
 
 export function STTProfiles({state, send}: {state: State; send: Send}) {
   const [draft, setDraft] = useState<STTProfile | null>(null)
@@ -10,7 +17,7 @@ export function STTProfiles({state, send}: {state: State; send: Send}) {
   const [key, setKey] = useState<string|null>(null)
   const [confirm, setConfirm] = useState<{title: string; run: () => void} | null>(null)
   const [sample, setSample] = useState('')
-  const [preview, setPreview] = useState<string|null>(null)
+  const [preview, setPreview] = useState<{raw:string; corrected:string}|null>(null)
   const request = useRef('')
   useEffect(() => {
     const result = state.sttDictionary
@@ -18,7 +25,7 @@ export function STTProfiles({state, send}: {state: State; send: Send}) {
     if (result.rules !== undefined) {
       setDraft(previous => previous && {...previous, settings:{...previous.settings,stt_corrections:result.rules}})
       setPreview(null)
-    } else if (result.corrected !== undefined) setPreview(result.corrected)
+    } else if (result.corrected !== undefined) setPreview({raw:result.raw??'',corrected:result.corrected})
   }, [state.sttDictionary])
   const data = state.sttProfiles
   if (!data) return null
@@ -30,8 +37,14 @@ export function STTProfiles({state, send}: {state: State; send: Send}) {
   const localLive = !!draft?.settings.stt_live_local
   const dictionary = local || localLive || (scope === 'personal' && (tiny || !!draft?.settings.stt_live_tiny_url))
   const activeSettings=data.profiles.find(p=>p.id===data.activeId)?.settings
+  const models=data.models||[], transfer=data.transfer
+  const transferring=!!transfer&&['downloading','verifying','cancelling'].includes(transfer.state)
+  const selectedModel=models.find(m=>m.id===(draft?.settings.stt_local_model||builtIn))
+  const installed=models.filter(m=>m.installed||m.id===selectedModel?.id)
+  const modelOptions=installed.length?installed.map(m=>({id:m.id,label:m.id,description:m.bundled?'Встроенная':m.installed?'Установлена':'Отсутствует'})):
+    [{id:builtIn,label:builtIn}]
   const localState=state.stt?.state==='checking'&&activeSettings?.stt_api_type==='tinyasr_local'?'Проверка модели':
-    ({cold:'Модель доступна · загрузка по требованию',loading:'Модель загружается',health_ok:'Модель готова',unreachable:'Встроенная модель недоступна'} as Record<string,string>)[data.localStatus||'']
+    ({cold:'Модель доступна · загрузка по требованию',loading:'Модель загружается',health_ok:'Модель готова',unreachable:'Выбранная модель недоступна'} as Record<string,string>)[data.localStatus||'']
   const profiles = data.profiles.filter(p => p.scope === scope)
   const original = profiles.find(p => p.id === draft?.id)
   const dirty = !!draft && (key!==null || JSON.stringify(draft) !== JSON.stringify(original))
@@ -44,7 +57,7 @@ export function STTProfiles({state, send}: {state: State; send: Send}) {
     if (dirty) setConfirm({title: 'Отменить изменения STT-профиля?', run}); else run()
   }
   const create = () => edit({id: '', name: 'TinyASR Local', scope, settings: {
-    stt_api_type:'tinyasr_local', stt_local_threads:4,
+    stt_api_type:'tinyasr_local', stt_local_threads:4, stt_local_model:builtIn,
     whisper_url: '', language: 'ru', stt_model: 'tinyasr-en-ru-uk', stt_timeout: 120,
     live_chunk_seconds: state.config.live_chunk_seconds, live_transcription: state.config.live_transcription,
     chunk_seconds: state.config.chunk_seconds, stt_connect_timeout: 10,
@@ -65,7 +78,28 @@ export function STTProfiles({state, send}: {state: State; send: Send}) {
   return <Section title="STT-профили" description="Привяжите STT к активному AI-профилю. Библиотека отправляет аудио только после подтверждения." action={<Button disabled={locked} onClick={create}><Plus size={15}/>Добавить STT-профиль</Button>}>
     <p className="hint">В режиме Live звук поступает в STT во время разговора. Кольцевой буфер в памяти ограничивает объём аудио, запись продолжается. Если STT долго недоступен, возможен пропуск. Без Live отправка начинается после остановки, а длительность записи ограничена буфером.</p>
     <ServiceStatus state={state} send={send} check/>
-    {activeSettings&&<p className="hint" role="status">{activeSettings.stt_api_type==='tinyasr_local'?('Локальная обработка · '+(localState||'TinyASR')):activeSettings.stt_live_local?'Live на этом ПК · финальное распознавание через выбранный API':'Сетевая обработка через выбранный STT API'}</p>}
+    {activeSettings&&<p className="hint" role="status">{activeSettings.stt_api_type==='tinyasr_local'?
+      `TinyASR Local · ${activeSettings.stt_local_model||builtIn} · аудио остаётся на устройстве · ${localState||'Не проверено'}`:
+      activeSettings.stt_live_local?`Live на устройстве · ${activeSettings.stt_local_model||builtIn} · финальный проход через сеть · ${activeSettings.stt_model}`:
+      `${activeSettings.stt_api_type==='tinyasr'?'TinyASR Remote':activeSettings.stt_api_type==='idp'?'STT по HTTPS':'Whisper / совместимый API'} · ${activeSettings.stt_model} · аудио передаётся серверу`}</p>}
+    {!!models.length&&<details className="stt-models">
+      <summary>Локальные модели TinyASR</summary>
+      {models.map(m=>{
+        const job=transfer?.id===m.id?transfer:null
+        const working=transferring&&!!job
+        return <div key={m.id} className="stt-model-row">
+          <div><strong>{m.id}</strong><p className="hint">{languages(m).map(x=>x.label).join(', ')} · {(m.size/1048576).toFixed(1)} МиБ ·
+            <a href={m.licenseUrl} target="_blank" rel="noreferrer"> {m.license}</a> · C API {m.abi} · {m.revision.slice(0,8)}</p>
+            <p className="hint" role={job?.state==='error'?'alert':undefined}>{m.bundled&&m.installed?'Встроенная':m.installed?'Установлена':'Доступна для загрузки'}
+              {job&&` · ${transferText[job.state]} ${job.message||''}`}</p>
+            {job?.state==='downloading'&&<progress aria-label={`Загрузка ${m.id}`} max={m.size} value={job.received||0}/>}
+          </div>
+          {!m.bundled&&(working?<Button disabled={job?.state==='cancelling'} onClick={()=>void perform('stt:modelCancel',{})}>Отменить загрузку</Button>:
+            m.installed?<Button disabled={locked||transferring} onClick={()=>setConfirm({title:`Удалить ${m.id}?`,run:()=>{setConfirm(null);void perform('stt:modelRemove',{id:m.id})}})}>Удалить модель</Button>:
+            <Button disabled={locked||transferring} onClick={()=>void perform('stt:modelDownload',{id:m.id})}>{job?.state==='error'||job?.state==='cancelled'?'Повторить загрузку':'Скачать модель'}</Button>)}
+        </div>
+      })}
+    </details>}
     <Field label="Активный STT-профиль"><Combo label="Активный STT-профиль" disabled={locked || !profiles.length} value={data.activeId} options={profiles.map(p => ({id: p.id, label: p.name, description: p.scope === 'work' ? 'Рабочий' : 'Личный'}))} onChange={id => {
       const run = () => {setConfirm(null); setDraft(null); void perform('stt:select', {id})}
       if (dirty) setConfirm({title: 'Отменить изменения и выбрать STT-профиль?', run}); else run()
@@ -83,7 +117,7 @@ export function STTProfiles({state, send}: {state: State; send: Send}) {
                 const origin=profile?.gateway&&URL.canParse(url)?new URL(url).origin:''
                 update({stt_api_type:'idp',whisper_url:origin?origin+'/audio/transcriptions':'',stt_model:'',stt_vad:null,live_transcription:false,stt_processing_mode:'final',stt_live_local:false,stt_live_tiny_url:''})
               }else if(value==='tinyasr_local'){
-                update({stt_api_type:'tinyasr_local',whisper_url:'',language:'ru',stt_model:'tinyasr-en-ru-uk',
+                update({stt_api_type:'tinyasr_local',whisper_url:'',language:'ru',stt_model:builtIn,stt_local_model:builtIn,
                   stt_diarize:false,stt_vad:null,stt_hint:'',stt_word_times:true,stt_live_local:false,stt_live_tiny_url:''})
               }else if(value==='tinyasr') update({stt_api_type:'tinyasr',stt_diarize:false,whisper_url:'',stt_model:'tinyasr-en-ru-uk',stt_vad:null,stt_hint:''})
               else update({stt_api_type:'whisper',stt_diarize:false,whisper_url:'',stt_model:'whisper-1'})
@@ -92,9 +126,9 @@ export function STTProfiles({state, send}: {state: State; send: Send}) {
         {!local&&<Field label="Endpoint STT-профиля"><input required type="url" value={draft.settings.whisper_url} onChange={e => update({whisper_url: e.target.value})}/></Field>}
         {dictionary&&<details>
           <summary>Словарь коррекции TinyASR</summary>
-          <Field label="Правила TinyASR" hint="Одна строка на правило. Формат «как распознано = верный термин | контекст». Для замены русского слова сокращением нужен контекст в той же фразе.">
+          <Field label="Правила TinyASR" hint="Формат «как распознано = верный термин | контекст». Для неоднозначных слов и номеров нужен контекст в той же фразе.">
             <textarea rows={4} maxLength={6000} value={draft.settings.stt_corrections||''}
-              onChange={e=>{setPreview(null);update({stt_corrections:e.target.value})}} placeholder={'докер = Docker | контейнер\nпосгрес кью эл = PostgreSQL'}/>
+              onChange={e=>{setPreview(null);update({stt_corrections:e.target.value})}} placeholder={'докер = Docker | контейнер\nпостгрес кью эл = PostgreSQL\nдемо сорок два = DEMO-42 | задача'}/>
           </Field>
           <Field label="Фраза для проверки"><input type="text" maxLength={800} value={sample}
             onChange={e=>{setSample(e.target.value);setPreview(null)}}/></Field>
@@ -103,16 +137,18 @@ export function STTProfiles({state, send}: {state: State; send: Send}) {
             <Button type="button" onClick={()=>setConfirm({title:'Заменить правила в черновике?',run:()=>{setConfirm(null);useDictionary('Import')}})}><Upload size={15}/>Импорт</Button>
             <Button type="button" onClick={()=>useDictionary('Export')}><Download size={15}/>Экспорт</Button>
           </div>
-          {preview!==null&&<p role="status">{preview===sample?'Без изменений':preview}</p>}
+          {preview&&<div className="form-grid" role="status"><div><strong>Исходный текст</strong><p>{preview.raw}</p></div>
+            <div><strong>Исправленный текст</strong><p>{preview.raw===preview.corrected?'Без изменений':preview.corrected}</p></div></div>}
         </details>}
-        {(tiny||local)&&<p className="hint">{local?'Встроенная INT4-модель работает на этом ПК. Для разделения спикеров выберите отдельный движок.':'Подключите собственный TinyASR API. Диаризацию можно выполнить отдельным движком.'}</p>}
+        {(tiny||local)&&<p className="hint">{local?'Локальная INT4-модель работает на этом ПК. Для разделения спикеров выберите отдельный движок.':'Подключите собственный TinyASR API. Диаризацию можно выполнить отдельным движком.'}</p>}
+        <details className="stt-advanced"><summary>Расширенные параметры STT</summary>
         {!idp&&draft.settings.live_transcription&&<div className="setting-row">
           <div><strong>Финальный проход по всей записи</strong><p>Запись ограничена размером буфера. Обычный Live обрабатывает после остановки только остаток.</p></div>
           <Toggle label="Финальный проход по всей записи" checked={!!draft.settings.stt_full_repass||!!draft.settings.stt_live_tiny_url||localLive}
             disabled={locked||!!draft.settings.stt_live_tiny_url||localLive} onChange={stt_full_repass=>update({stt_full_repass})}/>
         </div>}
         {!local&&!idp&&draft.settings.live_transcription&&<div className="setting-row"><div><strong>Встроенный TinyASR для Live</strong><p>Финальный проход использует настроенный сетевой API. При отказе локального Live автоматическая отправка прекращается.</p></div>
-          <Toggle label="Встроенный TinyASR для Live" checked={localLive} onChange={stt_live_local=>update({stt_live_local,stt_live_tiny_url:'',language:stt_live_local?'ru':draft.settings.language})}/></div>}
+          <Toggle label="Встроенный TinyASR для Live" checked={localLive} onChange={stt_live_local=>update({stt_live_local,stt_live_tiny_url:'',stt_local_model:builtIn,language:stt_live_local?'ru':draft.settings.language})}/></div>}
         {!local&&!localLive&&scope==='personal'&&draft.settings.live_transcription&&<Field label="TinyASR Live · отдельный endpoint" hint="Необязательно. Live использует этот TinyASR, а после остановки весь буфер обрабатывает основной STT-профиль. Длительность ограничена настройкой буфера. Оба адреса получают аудио.">
           <input type="url" value={draft.settings.stt_live_tiny_url||''} onChange={e=>update({stt_live_tiny_url:e.target.value})}/>
         </Field>}
@@ -120,9 +156,18 @@ export function STTProfiles({state, send}: {state: State; send: Send}) {
           <div className="profile-secret"><input aria-label="Выделенный ключ STT" type="password" autoComplete="new-password" value={key??''} onChange={e=>setKey(e.target.value)}/>
           {!!draft.hasKey&&<Button type="button" onClick={()=>setKey('')}>Очистить ключ</Button>}</div>
         </Field>}
-        <div className="form-grid"><Field label="Модель STT"><input disabled={local} required value={draft.settings.stt_model} onChange={e => update({stt_model: e.target.value})}/></Field><Field label="Язык STT">
-          {local||localLive?<Combo label="Язык STT" value={draft.settings.language} options={[{id:'ru',label:'Русский'},{id:'en',label:'Английский'},{id:'uk',label:'Украинский'}]} onChange={language=>update({language})}/>:<input disabled={idp} required value={idp?'Авто':draft.settings.language} onChange={e => update({language:e.target.value})}/>}
+        </details>
+        <div className="form-grid">
+          {!local&&<Field label="Модель STT"><input required value={draft.settings.stt_model} onChange={e => update({stt_model: e.target.value})}/></Field>}
+          {(local||localLive)&&<Field label="Локальная модель"><Combo label="Локальная модель" value={draft.settings.stt_local_model||builtIn} options={modelOptions}
+            onChange={stt_local_model=>{const next=models.find(m=>m.id===stt_local_model);if(next&&!next.installed)return
+              const langs=languages(next);update({stt_local_model,language:langs.some(x=>x.id===draft.settings.language)?draft.settings.language:langs[0].id})}}/></Field>}
+          <Field label="Язык STT">
+          {local||localLive?<Combo label="Язык STT" value={draft.settings.language} options={languages(selectedModel)} onChange={language=>update({language})}/>:<input disabled={idp} required value={idp?'Авто':draft.settings.language} onChange={e => update({language:e.target.value})}/>}
         </Field>
+        </div>
+        <details className="stt-advanced"><summary>Производительность и параметры распознавания</summary>
+        <div className="form-grid">
           {(local||localLive)&&<Field label="Потоки CPU"><input required type="number" min={1} max={8} value={draft.settings.stt_local_threads??4} onChange={e=>update({stt_local_threads:Number(e.target.value)})}/></Field>}
           {([
             {key:'stt_connect_timeout',label:'Подключение, сек',max:120,initial:10},
@@ -146,6 +191,9 @@ export function STTProfiles({state, send}: {state: State; send: Send}) {
           <div className="setting-row"><div><strong>Запрашивать время слов</strong><p>Если API поддерживает timestamp_granularities.</p></div>
             <Toggle label="Временные метки слов" checked={!!draft.settings.stt_word_times} onChange={v=>update({stt_word_times:v})}/></div>
         </div>}
+        {(local||localLive)&&<div className="setting-row"><div><strong>Локальные подсказки словаря</strong><p>Передаёт однозначные термины декодеру TinyASR на этом устройстве. Идентификаторы задач остаются правилами постобработки.</p></div>
+          <Toggle label="Локальные подсказки словаря" checked={!!draft.settings.stt_local_context} onChange={stt_local_context=>update({stt_local_context})}/></div>}
+        </details>
         <div className="stage3-actions"><Button type="submit" variant="primary" disabled={!dirty || !draft.name.trim()}>Сохранить STT-профиль</Button><Button type="button" onClick={() => edit(null)}>Закрыть</Button>{draft.id && <Button type="button" variant="danger" onClick={() => setConfirm({title: 'Удалить STT-профиль?', run: () => {setConfirm(null); void perform('stt:delete', {id: draft.id}, true)}})}><Trash2 size={14}/>Удалить STT-профиль</Button>}</div>
       </fieldset>
     </form>}

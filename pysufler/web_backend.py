@@ -32,7 +32,8 @@ from .model_catalog import CHAT_KINDS, NON_CHAT, catalog, chat_ids, profile_cata
 from .session import SessionController
 from .streaming import CancellationToken, GenerationCancelled
 from .stt_profiles import SttProfileStore, STT_PROFILE_KEYS, has_separate_live, idp_headers, live_route, validate_idp_url
-from .tinyasr_local import LOCAL, RECOGNIZER
+from .tinyasr_local import LOCAL, RECOGNIZER, verify_model
+from . import tinyasr_models
 from .shared_capture import SharedCapture
 from .meeting_bridge import MeetingBridge
 from .transcription import retry_status, STTBusyError
@@ -93,6 +94,7 @@ class Events(QObject):
     generation = Signal(int, int, str, object)
     task = Signal(int, str, object)
     stt_result = Signal(int, object)
+    stt_model_result = Signal(object, object)
 
 
 def weak_emit(target, name):
@@ -141,6 +143,9 @@ class WebBackend(QObject):
         self.events.generation.connect(self._generation)
         self.events.task.connect(self._task_result)
         self.events.stt_result.connect(self._stt_result)
+        self.events.stt_model_result.connect(self._stt_model_result)
+        self._stt_model_token = None
+        self._stt_model_state = None
         self.events.speech.connect(self._speech_result)
         self.events.voice_catalog.connect(self._voice_catalog_result)
         self.speech_profiles = self._load_speech_profiles(self.settings)
@@ -288,8 +293,71 @@ class WebBackend(QObject):
             safe["scope"] = item.get("scope", "personal")
             safe["settings"]["whisper_url"] = public_url(safe["settings"]["whisper_url"])
             profiles.append(safe)
+        selected = self.settings.get("stt_local_model", tinyasr_models.MODEL_ID)
         return {"activeId": self.stt_profiles.active_for_ai(self.profiles.active_id), "profiles": profiles,
-                "localStatus": RECOGNIZER.health()["state"]}
+                "localStatus": RECOGNIZER.health(selected)["state"], "models": tinyasr_models.public_catalog(),
+                "transfer": self._stt_model_state}
+
+    def _edit_local_models(self, action, data):
+        if action == "stt:modelCancel":
+            if self._stt_model_token is not None:
+                self._stt_model_token.cancel()
+                self._stt_model_state = {**self._stt_model_state, "state": "cancelling"}
+            return
+        if self._stt_model_token is not None:
+            raise RuntimeError("Дождитесь завершения загрузки модели или отмените её.")
+        identifier = data.get("id")
+        try:
+            model = tinyasr_models.model_for(identifier)
+            if model.bundled:
+                raise ValueError("Встроенный комплект входит в дистрибутив и защищён от удаления.")
+            if action == "stt:modelRemove":
+                if any(p["settings"].get("stt_local_model") == identifier and
+                       (p["settings"]["stt_api_type"] == LOCAL or p["settings"].get("stt_live_local"))
+                       for p in self.stt_profiles.document["profiles"]):
+                    raise ValueError("Сначала выберите другой комплект во всех профилях, использующих эту модель.")
+                if self.session.audio.running or self.library.writer or self.library.token:
+                    raise ValueError("Завершите запись и фоновую обработку перед удалением модели.")
+                tinyasr_models.remove(identifier)
+                self._stt_model_state = {"id": identifier, "state": "removed"}
+                return
+            if tinyasr_models.installed(model):
+                raise ValueError("Комплект уже установлен.")
+        except ValueError as exc:
+            raise RuntimeError(str(exc)) from exc
+        token = self._stt_model_token = CancellationToken()
+        self._stt_model_state = {"id": identifier, "state": "downloading", "received": 0}
+        emit = weak_emit(self.events, "stt_model_result")
+
+        def publish(state, **extra):
+            emit(token, {"id": identifier, "state": state, **extra})
+
+        def verify(name, cancel):
+            publish("verifying")
+            verify_model(name, cancel)
+
+        def run():
+            try:
+                tinyasr_models.install(identifier, token, lambda received: publish("downloading", received=received), verify)
+            except GenerationCancelled:
+                publish("cancelled")
+            except (OSError, ValueError, RuntimeError) as exc:
+                message = str(exc) if isinstance(exc, RuntimeError) else "Не удалось записать или проверить файл модели."
+                publish("error", message=message)
+            else:
+                publish("installed")
+
+        threading.Thread(target=run, daemon=True, name="tinyasr-download").start()
+
+    def _stt_model_result(self, token, result):
+        if self._closed or token is not self._stt_model_token:
+            return
+        if result["state"] in {"installed", "error", "cancelled"}:
+            self._stt_model_token = None
+        elif token.event.is_set():
+            return
+        self._stt_model_state = result
+        self._emit({"sttProfiles": self._public_stt()})
 
     def _apply_stt(self, settings):
         settings.pop("_dedicated_stt_token", None)
@@ -515,7 +583,7 @@ class WebBackend(QObject):
                 text = data.get("text", "")
                 if not isinstance(text, str) or len(text) > 800:
                     raise ValueError("Тестовая фраза должна быть длиной до 800 символов.")
-                self._emit({"sttDictionary": {"request": request, "corrected": correct(text, rules)}})
+                self._emit({"sttDictionary": {"request": request, "raw": text, "corrected": correct(text, rules)}})
         except UnicodeError as exc:
             raise RuntimeError("Выберите текстовый словарь в кодировке UTF-8.") from exc
         except ValueError as exc:
@@ -1807,6 +1875,8 @@ class WebBackend(QObject):
             self._secret(data["id"], action.endswith("remove"))
         elif action in ("stt:save", "stt:select", "stt:delete"):
             self._edit_stt(action, data)
+        elif action in ("stt:modelDownload", "stt:modelCancel", "stt:modelRemove"):
+            self._edit_local_models(action, data)
         elif action in ("stt:dictionaryPreview", "stt:dictionaryImport", "stt:dictionaryExport"):
             self._edit_stt_dictionary(action, data)
         elif action == "stt:retry":
@@ -2230,6 +2300,8 @@ class WebBackend(QObject):
             return
         self._closed = True
         self.updates.close()
+        if self._stt_model_token is not None:
+            self._stt_model_token.cancel()
         self._accent_executor.shutdown(wait=False, cancel_futures=True)
         self._cancel_stt_probe()
         self.agent.cancel()
@@ -2250,3 +2322,4 @@ class WebBackend(QObject):
             self.speech.close()
             self.tunnel.disconnect()
             self.session.wait_for_idle(timeout=2)
+            RECOGNIZER.close()

@@ -55,7 +55,7 @@ class WebBridgeTest(unittest.TestCase):
         self.assertTrue(self.send("stt:dictionaryPreview", request="preview-1",
                                   text="Релиз прод готов.", rules="прод = PROD | релиз"))
         self.assertEqual(events, [{"patch": {"sttDictionary": {
-            "request": "preview-1", "corrected": "Релиз PROD готов."
+            "request": "preview-1", "raw": "Релиз прод готов.", "corrected": "Релиз PROD готов."
         }}}])
         self.assertNotIn("sttDictionary", self.bridge.snapshot())
 

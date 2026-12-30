@@ -10,11 +10,13 @@ from urllib.parse import urlsplit
 
 import requests
 import httpx
+import numpy as np
 
 from meeting_helper import audio_to_wav_bytes
 from .streaming import GenerationCancelled
 from .stt_profiles import idp_headers
 from .tinyasr_local import LOCAL, RECOGNIZER
+from .tinyasr_models import MODEL_ID
 
 
 class TranscriptionService:
@@ -38,6 +40,11 @@ class TranscriptionService:
         if token is not None:
             token.check()
         if settings.get("stt_api_type") == LOCAL:
+            audio = np.asarray(audio)
+            if audio.ndim == 2:
+                audio = audio.mean(axis=1, dtype=np.float32) if audio.dtype.kind == "f" else audio.mean(axis=1).astype(np.int16)
+            if audio.dtype.kind == "f":
+                audio = (np.clip(audio, -1, 1) * 32767).astype(np.int16)
             if sample_rate != 16000:
                 from .audio import resample_audio
                 audio = resample_audio(audio, sample_rate, 16000)
@@ -149,7 +156,7 @@ class TranscriptionService:
     def diagnostic_health(self, settings):
         """Best effort only; health=200 does not prove inference is ready."""
         if settings.get("stt_api_type") == LOCAL:
-            return RECOGNIZER.health()
+            return RECOGNIZER.health(settings.get("stt_local_model", MODEL_ID))
         if settings.get("stt_api_type") == "idp":
             return {"reachable": None, "state": "unknown", "loaded": None, "ready": None, "inference_ready": None}
         parts=urlsplit(settings["whisper_url"])

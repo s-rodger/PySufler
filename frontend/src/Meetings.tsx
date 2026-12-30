@@ -595,7 +595,8 @@ function MeetingDetail({visible,item,lib,state,send,confirm,back,setDirty,initia
             </div>:<div>{seg.speaker&&<SpeakerBadge name={seg.speaker}/>}
               {split?.source===seg.speaker&&<label className="speaker-pick"><input type="checkbox" checked={split.indices.includes(i)} onChange={e=>setSplit({...split,indices:e.target.checked?[...split.indices,i]:split.indices.filter(index=>index!==i)})}/>Выбрать реплику {i+1}</label>}
               {!!seg.overlap?.length&&<small className="speaker-overlap">Перекрытие · {seg.overlap.join(', ')}</small>}
-              {seg.speaker_change&&!seg.speaker&&<small className="speaker-overlap">Смена спикера внутри реплики</small>}<p>{seg.text}</p></div>}
+              {seg.speaker_change&&!seg.speaker&&<small className="speaker-overlap">Смена спикера внутри реплики</small>}<p>{seg.text}</p>
+              {seg.stt_correction?.raw===seg.text&&<details><summary>Версия со словарём STT</summary><p>{seg.stt_correction.text}</p></details>}</div>}
           </div>)}
         </div>
         {rows.length>40&&<div className="rec-buttons"><Button disabled={!chunk} onClick={()=>turnPage(chunk-1)}>Назад</Button>

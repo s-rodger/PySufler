@@ -8,11 +8,11 @@ import struct
 import sys
 
 from .app_info import ROOT
+from .tinyasr_models import ABI, MODEL_ID, model_for, model_path, installed
 
-MODEL_ID = "tinyasr-en-ru-uk"
-LANGUAGES = ("ru", "en", "uk")
+LANGUAGES = model_for(MODEL_ID).languages
 ASSETS = {
-    "en-ru-uk.tzf.gz": ("5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53", 64 * 1024**2),
+    "en-ru-uk.tzf.gz": (model_for(MODEL_ID).sha256, 64 * 1024**2),
     "silero_vad.onnx.gz": ("4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13", 8 * 1024**2),
 }
 MAX_SAMPLES = 16000
@@ -23,10 +23,10 @@ def directory():
     return ROOT / ("tinyasr" if getattr(sys, "frozen", False) else "dist/native-tinyasr")
 
 
-def available():
+def available(identifier=MODEL_ID):
     return sys.platform == "win32" and all(
-        (directory() / name).is_file() for name in ("tinyasr.dll", *ASSETS)
-    )
+        (directory() / name).is_file() for name in ("tinyasr.dll", "silero_vad.onnx.gz")
+    ) and installed(model_for(identifier))
 
 
 def read_message(stream):
@@ -50,11 +50,10 @@ def write_message(stream, value, pcm=b""):
     stream.flush()
 
 
-def _asset(name):
-    fingerprint, limit = ASSETS[name]
-    with (directory() / name).open("rb") as stream:
+def _asset(path, fingerprint, limit):
+    with path.open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").hexdigest() != fingerprint:
-            raise RuntimeError("Нарушена целостность встроенной модели TinyASR.")
+            raise RuntimeError("Нарушена целостность комплекта TinyASR.")
         stream.seek(0)
         with gzip.GzipFile(fileobj=stream) as packed:
             data = packed.read(limit + 1)
@@ -64,9 +63,10 @@ def _asset(name):
 
 
 class Engine:
-    def __init__(self):
-        if not available():
-            raise RuntimeError("Комплект встроенного TinyASR отсутствует. Проверьте установку.")
+    def __init__(self, identifier=MODEL_ID, *, pending=False):
+        self.spec = model_for(identifier)
+        if not pending and not available(identifier):
+            raise RuntimeError("Выбранный комплект TinyASR отсутствует. Проверьте менеджер моделей.")
         self.api = ctypes.CDLL(str(directory() / "tinyasr.dll"), winmode=0x1100)
         ptr, gain = ctypes.c_void_p, ctypes.c_float
         text, size, number = ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint32
@@ -91,10 +91,12 @@ class Engine:
             func = getattr(self.api, "tinyasr_" + name)
             func.restype, func.argtypes = returns, args
             setattr(self, name, func)
-        if self.version() != 10:
+        if self.version() != ABI:
             raise RuntimeError("Версия C API TinyASR не совпадает с версией приложения.")
         err = ctypes.create_string_buffer(768)
-        model, vad = (_asset(name) for name in ASSETS)
+        asset = directory() / self.spec.filename if self.spec.bundled else model_path(self.spec, pending=pending)
+        model = _asset(asset, self.spec.sha256, 64 * 1024**2)
+        vad = _asset(directory() / "silero_vad.onnx.gz", *ASSETS["silero_vad.onnx.gz"])
         self.model = self.load(model, len(model), vad, len(vad), err, len(err))
         if not self.model:
             raise RuntimeError("Не удалось загрузить встроенные веса TinyASR.")
@@ -105,7 +107,7 @@ class Engine:
         self.end()
         language = params["language"]
         threads = params["threads"]
-        if language not in LANGUAGES or type(threads) is not int or not 1 <= threads <= 8:
+        if language not in self.spec.languages or type(threads) is not int or not 1 <= threads <= 8:
             raise ValueError("Некорректный язык или число потоков TinyASR.")
         self.set_threads(self.model, threads)
         err = ctypes.create_string_buffer(768)
@@ -181,9 +183,21 @@ def main():
                     action = request["action"]
                     result = None
                     if action == "begin":
-                        if engine is None:
-                            engine = Engine()
+                        identifier = request.get("model", MODEL_ID)
+                        if engine is None or engine.spec.id != identifier:
+                            if engine is not None:
+                                engine.close()
+                                engine = None
+                            engine = Engine(identifier)
                         engine.begin(request)
+                    elif action == "verify_model":
+                        spec = model_for(request["model"])
+                        with_model = Engine(spec.id, pending=True)
+                        try:
+                            for language in spec.languages:
+                                with_model.begin({"language": language, "threads": 1})
+                        finally:
+                            with_model.close()
                     elif action == "push":
                         count = request["samples"]
                         if engine is None or type(count) is not int or not 1 <= count <= MAX_SAMPLES:

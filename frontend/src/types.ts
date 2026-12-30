@@ -80,7 +80,7 @@ export interface CalendarEvent {
   timeUncertain:boolean; invitees:string[]; platform:string; host:string
   sources?:string[]; series?:string
 }
-export interface Segment {text:string; speaker:string; start:number|null; end:number|null; at:number; overlap?:string[]; speaker_manual?:boolean; speaker_change?:boolean}
+export interface Segment {text:string; speaker:string; start:number|null; end:number|null; at:number; overlap?:string[]; speaker_manual?:boolean; speaker_change?:boolean; stt_correction?:{raw:string;text:string}}
 export interface Evidence {text:string;ref:number;refs?:number[];owner?:string;due?:string;at?:number}
 export type MeetingStage = 'transcribe'|'diarize'|'align'|'dictionary'|'analyze'
 export interface MeetingWorkflow {
@@ -193,7 +193,7 @@ export interface State {
   dialogue?: boolean
   dialoguePhase?: string
   sttCorrection?: {raw:string; corrected:string}|null
-  sttDictionary?: {request:string; rules?:string; corrected?:string}
+  sttDictionary?: {request:string; rules?:string; raw?:string; corrected?:string}
   sttRetry?: boolean
   library?:Library
   diagnostics?:{
@@ -217,7 +217,8 @@ export interface State {
   gatewaySetup?: {id:string;revision:string}
   speech?: SpeechState
   meeting?: MeetingState
-  sttProfiles?: {activeId: string; profiles: STTProfile[]; localStatus?: string}
+  sttProfiles?: {activeId: string; profiles: STTProfile[]; localStatus?: string; models?: LocalSTTModel[];
+    transfer?: {id:string; state:string; received?:number; message?:string}|null}
   integrations?: {connections: MCPConnection[]; agentEnabled: boolean; events: AgentEvent[]; sources: ToolSource[]
     journal?:{time:string;tool:string;state:string}[]}
   about?: {version:string;commit:string;built_at:string}
@@ -242,13 +243,15 @@ export type Page = 'assistant' | 'meetings' | 'profiles' | 'audio' | 'voice' | '
 
 export interface STTSettings {
   stt_api_type?: 'whisper'|'idp'|'tinyasr'|'tinyasr_local'; stt_live_tiny_url?: string; stt_full_repass?:boolean; stt_corrections?:string; stt_diarize?:boolean
-  stt_live_local?: boolean; stt_local_threads?: number
+  stt_live_local?: boolean; stt_local_threads?: number; stt_local_model?: string; stt_local_context?: boolean
   stt_hint?: ''|'prompt'|'hotwords'; stt_word_times?:boolean
   whisper_url: string; stt_model: string; language: string; stt_timeout: number
   stt_connect_timeout?: number; chunk_seconds?: number
   live_chunk_seconds: number; live_transcription: boolean; stt_processing_mode?: 'live' | 'final'; stt_vad: boolean | null; stt_buffer_seconds: number
 }
 export interface STTProfile {id: string; name: string; scope: 'personal' | 'work'; settings: STTSettings; hasKey?:boolean}
+export interface LocalSTTModel {id:string; languages:string[]; size:number; installed:boolean; bundled:boolean;
+  revision:string; abi:number; license:string; licenseUrl:string}
 export interface MCPTool {name: string; description: string; inputSchema: Record<string, unknown>; enabled: boolean; readOnly: boolean; autoRead?: boolean}
 export interface MCPConnection {
   id: string; name: string; kind: 'http' | 'stdio' | 'hub'; url: string; command: string; args: string[]

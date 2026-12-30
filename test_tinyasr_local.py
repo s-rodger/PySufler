@@ -8,7 +8,7 @@ import numpy as np
 
 from pysufler.streaming import CancellationToken
 from pysufler.stt_profiles import SttProfileStore, live_route, normalize_stt_settings
-from pysufler.tinyasr_local import LiveReader, _payload
+from pysufler.tinyasr_local import LiveReader, _payload, uncommitted_text
 from pysufler.transcription import TranscriptionService
 
 
@@ -47,11 +47,12 @@ class TinyASRLocalTests(unittest.TestCase):
         with patch("pysufler.tinyasr_local.Worker") as worker:
             item = worker.return_value
             item.ready = True
+            first = {"text": "Первая", "start": .01, "end": .1}
             item.exchange.side_effect = [
                 None,
-                [{"type": "partial", "open": [{"text": "Первая"}]}],
-                [{"type": "partial", "open": [{"text": "Первая"}, {"text": "проверка"}]}],
-                [{"type": "commit", "words": [{"text": "Первая"}, {"text": "проверка."}]}],
+                [{"type": "partial", "open": [first]}],
+                [{"type": "partial", "open": [first, {"text": "проверка", "start": .12, "end": .32}]}],
+                [{"type": "commit", "words": [first, {"text": "проверка.", "start": .12, "end": .35}]}],
             ]
             reader = LiveReader({"language": "ru"}, token)
             try:
@@ -69,3 +70,9 @@ class TinyASRLocalTests(unittest.TestCase):
         values = json.loads(raw)
         self.assertEqual(values["segments"][0]["words"], words)
         self.assertEqual(values["language"], "ru")
+
+    def test_timing_keeps_distinct_repetitions_beyond_the_window_overlap(self):
+        words = [{"text": "Да", "start": .12, "end": .21},
+                 {"text": "да", "start": .48, "end": .64},
+                 {"text": "проверим.", "start": .69, "end": 1.03}]
+        self.assertEqual(uncommitted_text(words, 8000), "да проверим.")

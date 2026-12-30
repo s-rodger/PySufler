@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 import config_manager as config
 from .stt_corrections import compile_rules
 from .tinyasr_local import DEFAULT_THREADS, LOCAL
-from .tinyasr_worker import LANGUAGES, MODEL_ID
+from .tinyasr_models import MODEL_ID, model_for
 
 
 STT_DEFAULTS = {
@@ -26,6 +26,7 @@ STT_DEFAULTS = {
     "stt_processing_mode": "live", "live_transcription": True,
     "stt_live_tiny_url": "", "stt_full_repass": False, "stt_corrections": "",
     "stt_live_local": False, "stt_local_threads": DEFAULT_THREADS,
+    "stt_local_model": MODEL_ID, "stt_local_context": False,
 }
 STT_PROFILE_KEYS = frozenset(STT_DEFAULTS)
 
@@ -36,7 +37,7 @@ def has_separate_live(settings):
 
 def live_route(settings):
     if settings.get("stt_live_local"):
-        return {**settings, "stt_api_type": LOCAL, "stt_model": MODEL_ID, "whisper_url": "",
+        return {**settings, "stt_api_type": LOCAL, "stt_model": settings.get("stt_local_model", MODEL_ID), "whisper_url": "",
                 "stt_diarize": False, "stt_live_local": False}
     if settings.get("stt_live_tiny_url"):
         if settings.get("connection_scope") != "personal":
@@ -63,15 +64,17 @@ def normalize_stt_settings(settings):
     if type(result["stt_full_repass"]) is not bool:
         raise ValueError("Проверьте настройку второго прохода STT")
     threads = result["stt_local_threads"]
-    if type(threads) is not int or not 1 <= threads <= 8 or type(result["stt_live_local"]) is not bool:
+    if (type(threads) is not int or not 1 <= threads <= 8 or type(result["stt_live_local"]) is not bool
+            or type(result["stt_local_context"]) is not bool):
         raise ValueError("Проверьте параметры встроенного TinyASR.")
     if result["stt_live_local"] and (provider == "idp" or result["stt_live_tiny_url"]):
         raise ValueError("Выберите один источник Live STT.")
     if provider == LOCAL or result["stt_live_local"]:
-        if result["language"] not in LANGUAGES:
-            raise ValueError("Встроенный TinyASR поддерживает русский, английский и украинский.")
+        pack = model_for(result["stt_local_model"])
+        if result["language"] not in pack.languages:
+            raise ValueError("Выбранный язык отсутствует в комплекте TinyASR.")
     if provider == LOCAL:
-        result.update(whisper_url="", stt_model=MODEL_ID, stt_diarize=False, stt_hint="",
+        result.update(whisper_url="", stt_model=pack.id, stt_diarize=False, stt_hint="", stt_live_tiny_url="",
                       stt_word_times=True, stt_vad=None, stt_live_local=False)
     compile_rules(result["stt_corrections"])
     live_url = result["stt_live_tiny_url"]
