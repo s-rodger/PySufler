@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 
-VERSION='3.0.0-preview.1'
+VERSION='3.0.0-preview.2'
 APP_ID='PySufler.Modern.Voice26RC'
 ROOT=Path(getattr(sys,'_MEIPASS',Path(__file__).resolve().parents[1]))
 

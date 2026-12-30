@@ -941,7 +941,7 @@ class MeetingBridge(QObject):
         snapshot = self.backend.agent.service.store.snapshot(profile, scope)
         return self.live_sources.tools(snapshot, self.backend.settings, selected=selected)
 
-    def dialogue_lookup(self, context, *, enabled, length, focus, workspace=False):
+    def dialogue_lookup(self, context, *, enabled, length, focus, workspace=False, project=""):
         settings = dict(self.backend.settings)
         enabled = enabled and copilot.direct_allowed(settings, settings.get("connection_scope"))
         memory_available = enabled and self.lib is not None and self.lib.key == partition(settings)
@@ -955,7 +955,7 @@ class MeetingBridge(QObject):
                        vocabulary=self._dictionary() if memory_available else [],
                        access=access, tools=self.copilot_tools() if enabled and not workspace else [], route=route,
                        focus=focus, length=length, enabled=enabled, workspace=workspace,
-                       calendar=self.calendar_lookup())
+                       calendar=self.calendar_lookup(), project=project)
 
     def calendar_lookup(self):
         lib = self.lib

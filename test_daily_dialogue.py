@@ -9,6 +9,21 @@ from pysufler.stt_corrections import compile_rules, correct
 
 
 class DailyDialogueTests(unittest.TestCase):
+    def test_project_context_and_document_grant_are_checked_in_prompt(self):
+        context = DialogueContext()
+        context.add("user", "Проект «Маяк» ведёт Анна.")
+        context.add("user", "Срок Маяка перенесён на пятницу.")
+        context.add("user", "Проект «Вектор» ведёт Борис.")
+        context.add("assistant", "Код из вложения: BLUE-CEDAR.", private=True, access=("vector", 1))
+        self.assertIn("Борис", context.prompt())
+        self.assertNotIn("Анна", context.prompt())
+        self.assertIn("BLUE-CEDAR", context.prompt(access=("vector", 1)))
+        self.assertNotIn("BLUE-CEDAR", context.prompt(access=("vector", 2)))
+        earlier = context.prompt(question="Вернёмся к проекту «Маяк». Какой срок?")
+        self.assertIn("пятницу", earlier)
+        self.assertNotIn("Борис", earlier)
+        self.assertNotIn("BLUE-CEDAR", earlier)
+
     def test_repeat_last_keeps_abbreviations_and_dates_intact(self):
         self.assertEqual(intent("Повтори последнее предложение."), "repeat-last")
         self.assertEqual(last_sentence("Первый этап завершён. Начнём 11.02.2027, т. е. в четверг."),

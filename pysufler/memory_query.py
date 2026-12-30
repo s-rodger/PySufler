@@ -17,6 +17,7 @@ _CONCEPTS = (
     ("доступ", "вход", "авторизация", "разрешение"),
     ("проверка", "проверить", "испытания", "тестирование", "приёмка"),
     ("запуск", "выпуск", "релиз", "внедрение"),
+    ("резервная копия", "резервную копию", "бэкап", "бекап", "backup"),
 )
 _DASH = str.maketrans("‐‑‒–—−", "------")
 
@@ -27,6 +28,20 @@ def fold(value):
 
 def issue_id(value):
     return JIRA.search(fold(value).upper())
+
+
+_PROJECT = re.compile(
+    r"\b(?i:проект(?:у|е|а|ом)?)\s+(?:«([^»]{1,120})»|\"([^\"\r\n]{1,120})\"|([A-ZА-ЯЁ][\w-]{1,60}))"
+)
+
+
+def project_scope(question):
+    """Extract one explicitly named project and its span, or leave the request unscoped."""
+    matches = list(_PROJECT.finditer(question))
+    if len(matches) != 1:
+        return "", question
+    match = matches[0]
+    return next(name for name in match.groups() if name), question[:match.start()] + " " + question[match.end():]
 
 
 _WEEK = r"\b(?:за\s+)?(?:последн\w*|прошл\w*)\s+недел\w*\b"
@@ -95,7 +110,7 @@ def groups(query, vocabulary=(), *, related=False):
         if len(variants) > 1:
             alternatives.append(variants[:13])
     if related:
-        alternatives.extend([[(fold(word),) for word in group] for group in _CONCEPTS])
+        alternatives.extend([tuple(_WORD.findall(fold(word))) for word in group] for group in _CONCEPTS)
     words = [word for group in terms for word in group][:14]
     result = []
     while words:

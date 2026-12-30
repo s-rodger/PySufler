@@ -66,12 +66,11 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
   const [split,setSplit] = useState(state.ui.split)
   const compact=state.ui.mode==='compact', folded=compact&&!!state.ui.compactQuestionCollapsed
   const [tight,setTight]=useState(false)
-  const [toolsOverride,setToolsOverride]=useState<boolean|null>(null)
-  const toolsOpen=toolsOverride??!(tight||compact)
+  const [toolsOpen,setToolsOpen]=useState(false)
   useEffect(()=>{
     const media=window.matchMedia?.('(max-width: 740px), (max-height: 760px)')
     if(!media)return
-    const update=()=>{setTight(media.matches);setToolsOverride(null)}
+    const update=()=>setTight(media.matches)
     update()
     media.addEventListener('change',update)
     return ()=>media.removeEventListener('change',update)
@@ -113,7 +112,7 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
     <div className="assistant-body">
     <div className="assistant-tools-bar">
       <Button variant="ghost" aria-expanded={toolsOpen} aria-controls="assistant-tools"
-        onClick={()=>setToolsOverride(!toolsOpen)}><ChevronRight size={15}/>Панели и устройства</Button>
+        onClick={()=>setToolsOpen(!toolsOpen)}><ChevronRight size={15}/>Панели и устройства</Button>
       {tight&&!compact&&<Button variant="ghost" onClick={()=>void send('window:mode')}><Expand size={15}/>Компактный режим</Button>}
       {!toolsOpen&&(state.stt?.state==='error'||state.ai?.state==='error')&&
         <span className="failed" role="status">{state.stt?.state==='error'?state.stt.message:state.ai?.message}</span>}
@@ -252,10 +251,11 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
           </details>}
           {!!state.memoryAnswer?.sources.length&&<details className="assistant-citations" open={!compact}>
             <summary>Источники совещаний · {state.memoryAnswer.sources.length}</summary>
-            {state.memoryAnswer.sources.map((row,index)=><div key={row.id}>{row.refs.map(ref=><button type="button" className="time-link" key={ref.ref}
-              title={ref.quote} disabled={state.generating} onClick={async()=>{if(await send('library:memorySource',{id:row.id,ref:ref.ref}))openMemory()}}>
-              {state.workspacePlan?'[M'+(index+1)+'] ':''}{row.day.slice(0,10)} · {row.title} · {ref.at===null?'реплика '+ref.ref:clock(Math.floor(ref.at))}
-            </button>)}</div>)}
+            {state.memoryAnswer.sources.map((row,index)=><div key={row.id}>{(row.origins||[row]).map(origin=>
+              origin.refs.map(ref=><button type="button" className="time-link" key={origin.id+':'+ref.ref}
+                title={ref.quote} disabled={state.generating} onClick={async()=>{if(await send('library:memorySource',{id:origin.id,ref:ref.ref}))openMemory()}}>
+                {state.workspacePlan?'[M'+(index+1)+'] ':''}{origin.day.slice(0,10)} · {origin.title} · {ref.at===null?'реплика '+ref.ref:clock(Math.floor(ref.at))}
+              </button>))}</div>)}
           </details>}
           {!!state.memoryAnswer?.copilotSources?.length&&<details className="assistant-citations copilot-evidence">
             <summary>Подробнее и источники · {state.memoryAnswer.copilotSources.length}</summary>

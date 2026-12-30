@@ -4,6 +4,8 @@ import re
 from collections import deque
 from difflib import SequenceMatcher
 
+from .memory_query import fold, project_scope
+
 COMMANDS = {
     "стоп помощник": "stop",
     "продолжай": "continue",
@@ -52,21 +54,23 @@ class DialogueContext:
         self.turns = deque(maxlen=40)
         self._repairs = deque(maxlen=40)
         self._tags = deque(maxlen=40)
+        self._topics = deque(maxlen=40)
 
     def clear(self):
         self.turns.clear()
         self._repairs.clear()
         self._tags.clear()
+        self._topics.clear()
 
-    def _name_repair(self, text):
+    def _name_repair(self, text, topic):
         match = _NAME_CORRECTION.search(text)
         if not match:
             return None
         name = match["name"]
         first, surname = name.split()
         candidates = set()
-        for (speaker, previous), (_, private, _) in list(zip(self.turns, self._tags))[-8:]:
-            if speaker != "user" or private:
+        for (speaker, previous), (_, private, _), previous_topic in list(zip(self.turns, self._tags, self._topics))[-8:]:
+            if speaker != "user" or private or fold(previous_topic) != fold(topic):
                 continue
             for found in re.finditer(r"(?<!\w)" + re.escape(first) + r" ([а-яё-]+)(?!\w)", previous, re.I):
                 older = found[1].casefold()
@@ -79,21 +83,34 @@ class DialogueContext:
     def add(self, speaker, text, *, channel="text", private=False, access=None):
         text = " ".join(text.split())
         if text:
-            self._repairs.append(self._name_repair(text) if speaker == "user" and not private else None)
+            topic = self.topic(text if speaker == "user" else "", access=access)
+            self._repairs.append(self._name_repair(text, topic) if speaker == "user" and not private else None)
             self.turns.append((speaker, text[:440]))
             self._tags.append((channel, private, access))
+            self._topics.append(topic)
 
     def public(self):
         return [{"speaker": speaker, "text": text, "channel": channel}
                 for (speaker,text),(channel,_,_) in zip(self.turns,self._tags)][-20:]
 
-    def source_turns(self):
-        return [text for (speaker,text),(_,private,_) in zip(self.turns,self._tags)
-                if speaker == "user" and not private]
+    def topic(self, question="", *, access=None):
+        explicit, _ = project_scope(question)
+        if explicit:
+            return explicit
+        return next((topic for (speaker, _), (_, private, grant), topic
+                     in zip(reversed(self.turns), reversed(self._tags), reversed(self._topics))
+                     if speaker == "user" and (not private or access is not None and grant == access)), "")
 
-    def prompt(self, *, access=None):
-        visible = [(turn, repair) for turn,repair,(_,private,grant) in zip(self.turns,self._repairs,self._tags)
-                   if not private or access is not None and grant == access]
+    def source_turns(self, question=""):
+        topic = fold(self.topic(question))
+        return [text for (speaker,text),(_,private,_), previous_topic in zip(self.turns,self._tags,self._topics)
+                if speaker == "user" and not private and fold(previous_topic) == topic]
+
+    def prompt(self, *, access=None, question=""):
+        topic = fold(self.topic(question, access=access))
+        visible = [(turn, repair) for turn,repair,(_,private,grant),previous_topic
+                   in zip(self.turns,self._repairs,self._tags,self._topics)
+                   if fold(previous_topic) == topic and (not private or access is not None and grant == access)]
         recent = [item[0] for item in visible]
         repairs = [item[1] for item in visible]
         evidence = {}

@@ -95,6 +95,8 @@ def _differences(item, other):
     if (item["meeting"] == other["meeting"] or memory_query.fold(item["task"]) != memory_query.fold(other["task"])
             or item.get("superseded_by") or other.get("superseded_by")):
         return []
+    if item["project"] and other["project"] and memory_query.fold(item["project"]) != memory_query.fold(other["project"]):
+        return []
     differing = []
     if item["kind"] == "task":
         if item["owner"] and other["owner"] and memory_query.fold(item["owner"]) != memory_query.fold(other["owner"]):
@@ -117,6 +119,24 @@ def visible_conflicts(rows):
                 pairs[row["id"]] = dict(row, conflict_fields=fields)
                 pairs[other["id"]] = dict(other, conflict_fields=fields)
     return list(pairs.values()) or [row for row in rows if row.get("conflict_fields")]
+
+
+def merge_evidence(rows):
+    """Group identical confirmed facts in an answer while retaining every citation."""
+    unique = {}
+    for row in rows:
+        key = (memory_query.fold(row["project"]) or row["meeting"],
+               row["kind"], _norm(row["text"]), memory_query.fold(row["owner"]),
+               row["due"], row["due_date"], row["task"], row["status"], row.get("superseded_by"))
+        if not row["confirmed"]:
+            key = (row["id"],)
+        if key not in unique:
+            unique[key] = dict(row, origins=[])
+        origin = {field: row[field] for field in ("id", "title", "day", "refs")}
+        for source in row.get("origins", [origin]):
+            if source not in unique[key]["origins"]:
+                unique[key]["origins"].append(source)
+    return list(unique.values())
 
 
 def _sources(meta, item):
@@ -515,10 +535,19 @@ class MeetingMemory:
 
     def candidates(self, filters, question, vocabulary=(), *, confirmed=True):
         """Find a bounded, profile-local set of evidence for the selected question."""
+        project, question = memory_query.project_scope(question)
+        if project:
+            if filters.get("project") and memory_query.fold(filters["project"]) != memory_query.fold(project):
+                return []
+            filters = {**filters, "project": project}
         intent, interpreted = memory_query.natural_filters(filters, question)
         if intent:
             return self.knowledge_rows(intent, interpreted, vocabulary, limit=8, confirmed=confirmed)
         query = question.casefold()
+        assignment = re.search(r"\bкто\s+(?:будет\s+)?(?:готовит|подготовит|готовить|сделает|делает|отвечает)\b", query)
+        search_text = re.sub(r"\b(?:по итогам|по результатам|напомни(?:те)?|пожалуйста|подскажи(?:те)?|хотелось бы узнать)\b", " ", query)
+        if assignment:
+            search_text = search_text.replace(assignment[0], "", 1)
         speaking = re.search(r"\b(?:предложил|сообщил|сказал|упомянул|рассказал)\w*\b", query)
         comparing = bool(re.search(r"изменил\w*|изменени\w*|сравнени\w*|уточнил\w*", query))
         conflicting = bool(re.search(r"противореч\w*|расхожд\w*|разн(?:ые|ых) решени", query))
@@ -529,11 +558,11 @@ class MeetingMemory:
                 "нужно", "следующем", "остались", "эта", "эту", "задача", "задачу", "дейлике",
                 "поднять", "можно", "это", "про", "для", "нам", "уже", "там", "где",
                 "назначены", "назначено", "назначили"}
-        terms = [t for t in re.findall(r"\w+", query) if len(t) >= 3 and t not in stop
+        terms = [t for t in re.findall(r"\w+", search_text) if len(t) >= 3 and t not in stop
                  and not t.startswith(scopes) and (not speaking or t != speaking[0])]
         local = {**filters, "query": " ".join(terms), "offset": 0}
         if not local.get("kind"):
-            if re.search(r"поруч|ответствен|отвеча", query):
+            if assignment or re.search(r"поруч|ответствен|отвеча", query):
                 local["kind"] = "task"
             elif re.search(r"решил|решени", query) or comparing or conflicting:
                 local["kind"] = "decision"
@@ -570,7 +599,7 @@ class MeetingMemory:
             rows = [r for r in rows if r["id"] in parents or r["superseded_by"] in parents]
         elif not local.get("meeting") and re.search(r"предыдущ\w*|прошл\w*", query) and rows:
             rows = [r for r in rows if r["meeting"] == rows[0]["meeting"]]
-        return rows[:8]
+        return merge_evidence(rows)[:8]
 
     def knowledge_rows(self, intent, filters, vocabulary=(), *, limit=24, confirmed=True):
         if intent == "preparation":

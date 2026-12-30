@@ -22,6 +22,7 @@ class DocumentBridge(QObject):
         self.host = host
         self.documents = []
         self.approved = None
+        self.grant_revision = 0
         self.epoch = 0
         self.preview = None
         self.matches = []
@@ -56,16 +57,20 @@ class DocumentBridge(QObject):
     def authorized(self):
         return bool(self.documents and self.approved == self.identity())
 
-    def context(self, question):
-        self.sources = evidence(self.documents,question) if self.authorized() else []
+    def context(self, question, *, project=""):
+        self.sources = evidence(self.documents, question, project=project) if self.authorized() else []
         if not self.sources:
             return ""
         return json.dumps([{k: row[k] for k in ("ref","name","location","text")} for row in self.sources],
                           ensure_ascii=False)
 
-    def images(self):
+    def images(self, *, project=""):
         if self.vision and self.authorized():
-            images = [doc for doc in self.documents if doc.image][:2]
+            from .memory_query import fold
+            import re
+
+            match = re.compile(r"(?<!\w)" + re.escape(fold(project)) + r"(?!\w)") if project else None
+            images = [doc for doc in self.documents if doc.image and (not match or match.search(fold(doc.name)))][:2]
             for index, doc in enumerate(images, 1):
                 self.sources.append({"ref":f"I{index}","docId":doc.id,"index":0,"name":doc.name,
                                      "location":"Изображение","text":""})
@@ -179,6 +184,7 @@ class DocumentBridge(QObject):
                                     QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
                     and identity == self.identity()):
                 self.approved = identity
+                self.grant_revision += 1
                 self.vision = vision
         else:
             raise ValueError("unknown document action")

@@ -1,15 +1,20 @@
 """Grounded assistant responses with separate general knowledge."""
 import re
 
-from .meeting_memory import answer, visible_conflicts
+from .meeting_memory import answer, merge_evidence, visible_conflicts
 from .memory_embeddings import VectorCache, allow_route, hybrid_rank
-from .memory_query import issue_id
+from .memory_query import issue_id, project_scope
 from .minutes import _generate
 from .oral import sentences
 
 
 def retrieve(store, question, filters, dictionary, llm, scope, token, *, semantic=True):
     lexical = store.candidates(filters, question, dictionary)
+    project, _ = project_scope(question)
+    if project:
+        if filters.get("project") and filters["project"].casefold() != project.casefold():
+            return [], False, False
+        filters = {**filters, "project": project}
     if not semantic or issue_id(question.upper()):
         return lexical, False, False
     try:
@@ -20,7 +25,7 @@ def retrieve(store, question, filters, dictionary, llm, scope, token, *, semanti
         pool = store.embedding_records(filters)
         cache = VectorCache(store.library)
         rows = hybrid_rank(settings, question, lexical, pool, token, 8, cache) if pool else lexical
-        return rows, False, cache.status(settings,pool)["indexed"] < len(pool)
+        return merge_evidence(rows), False, cache.status(settings,pool)["indexed"] < len(pool)
     except (RuntimeError, ValueError, OSError, TypeError, KeyError):
         return lexical, True, False
 
@@ -54,7 +59,7 @@ def respond(store, settings, scope, mode, question, dictionary, token, progress,
                     fact = f"{name}: {fact}"
             return "- " + fact + (" · " + row["due"] if row["due"] and row["due"] not in fact else "")
         parts.append(f"**{label}**\n\n" + "\n".join(map(display,rows)))
-    if not rows and mode == "mixed" and llm_allowed:
+    if not rows and mode == "mixed" and llm_allowed and not project_scope(question)[0]:
         token.check()
         try:
             length = "До шести предложений." if details else "От одного до трёх коротких предложений."

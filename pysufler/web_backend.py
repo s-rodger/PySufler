@@ -841,18 +841,21 @@ class WebBackend(QObject):
             runtime["_agent_enabled"] = self.agent.preferences.get(self.profiles.active_id, False)
         runtime["_workspace_plan"] = workspace
         runtime["_workspace_write"] = workspace and dialogue_sources.request_kind(question) == "action"
-        document_context = self.documents.context(question) if (dialogue_turn or not automatic) and not voice_action else ""
+        project = self._dialogue_context.topic(question, access=self._workspace_access())
+        document_context = self.documents.context(question, project=project) if (dialogue_turn or not automatic) and not voice_action else ""
         if not document_context:
             self.documents.sources = []
         runtime["_dialogue_documents"] = document_context
-        runtime["_workspace_images"] = self.documents.images() if (dialogue_turn or not automatic) and not voice_action else []
+        runtime["_workspace_images"] = self.documents.images(project=project) if (dialogue_turn or not automatic) and not voice_action else []
         private_context = bool(document_context or runtime["_workspace_images"] or workspace)
         runtime["_history_private"] = private_context
         access = (self._workspace_access()
                   if not voice_action and (workspace or document_context or runtime["_workspace_images"]) else None)
         runtime["_history_sources"] = [{k: row[k] for k in ("ref","name","location")} for row in self.documents.sources]
-        context = self._dialogue_context.prompt(access=access) if not uses_hub(self.settings) else ""
-        previous = [{"text": text} for text in self._dialogue_context.source_turns()[-8:]]
+        if project.casefold() != self._dialogue_context.topic(access=access).casefold():
+            self._dialogue_focus = ""
+        context = self._dialogue_context.prompt(access=access, question=question) if not uses_hub(self.settings) else ""
+        previous = [{"text": text} for text in self._dialogue_context.source_turns(question)[-8:]]
         self._dialogue_context.add("user", question, channel=channel, private=private_context, access=access)
         runtime["_dialogue_context"] = context
         if document_context:
@@ -870,11 +873,11 @@ class WebBackend(QObject):
         self._retry = None if automatic else ("answer:request", {"question": question})
         if workspace and not voice_action:
             lookup = self.library.dialogue_lookup(previous, enabled=True, length=length, focus=self._dialogue_focus,
-                                                   workspace=True)
+                                                   workspace=True, project=project)
             self.session.request_answer(question, prepare=lookup)
         elif dialogue_turn and not private_context or voice_action:
             lookup = self.library.dialogue_lookup(previous, enabled=self._dialogue_sources_enabled,
-                                                   length=length, focus=self._dialogue_focus)
+                                                   length=length, focus=self._dialogue_focus, project=project)
             if voice_action:
                 prepare = None if runtime["_agent_enabled"] else lambda *_: {
                     "local": "Для действия нужен включённый Agent, разрешённый инструмент и проверенная поддержка вызовов моделью."}
@@ -1994,7 +1997,8 @@ class WebBackend(QObject):
     def _workspace_access(self):
         workspace = bool(self.state.get("workspacePlan"))
         if workspace or self.documents.authorized():
-            return self.documents.identity(), self.documents.approved, self.documents.vision, workspace
+            return (self.documents.identity(), self.documents.approved,
+                    self.documents.grant_revision, self.documents.vision, workspace)
         return None
 
     def _reset_conversation(self):

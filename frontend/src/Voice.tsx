@@ -176,6 +176,10 @@ export function Voice({speech,send,...microphones}: {speech:SpeechState;send:Sen
           <div className="speech-controls"><Button onClick={()=>pickPiper('piper_exe')}>Выбрать Piper</Button>
             <Button onClick={()=>pickPiper('piper_model')}>Выбрать голос</Button></div>
         </div>
+        <div className="setting-row"><div><strong>Прогретые WAV-реплики</strong>
+          <p>Совместимый CLI держит модель в памяти и может готовить следующее предложение во время озвучки. Выключите для потокового PCM.</p></div>
+          <Toggle label="Прогретые WAV-реплики" checked={!!draft.piper_warm} onChange={piper_warm=>update({piper_warm})}/>
+        </div>
         <details open={modelMissing||undefined}><summary>Как подключить Piper Local</summary>
           <ol className="hint">
             <li>Распакуйте <a href="https://github.com/rhasspy/piper/releases/tag/2023.11.14-2" target="_blank" rel="noreferrer">Windows x64 архив Piper</a> целиком.</li>

@@ -68,7 +68,7 @@ def source_intent(question):
 
 
 def collect(question, token, report, *, context, turns, store, vocabulary, access, tools, route, focus,
-            length, enabled, workspace=False, calendar=None):
+            length, enabled, workspace=False, calendar=None, project=""):
     intent = source_intent(question)
     if intent == "calendar" and calendar:
         token.check()
@@ -95,7 +95,8 @@ def collect(question, token, report, *, context, turns, store, vocabulary, acces
         started = time.monotonic()
         try:
             store.refresh(token, [row["term"] for row in vocabulary if row["kind"] == "system"])
-            memory = [row for row in store.candidates({}, routed, vocabulary, confirmed=True) if row["confirmed"]][:limit]
+            memory = [row for row in store.candidates({"project": project}, routed, vocabulary, confirmed=True)
+                      if row["confirmed"]][:limit]
         except (RuntimeError, ValueError, OSError, sqlite3.Error):
             unavailable.append("Память встреч")
         timings["memory"] = round(time.monotonic() - started, 3)

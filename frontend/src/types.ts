@@ -39,7 +39,7 @@ export interface VoiceProfile {
   volume: number; speed: number; auto: boolean; virtual: boolean; pcm_stream: boolean; pcm_rate: number; samples: number
   temperature?:number; top_p?:number; top_k?:number; repetition_penalty?:number; stream_chunk_size?:number
   seed?:number|null; pause_ms?:number; pronounce?:boolean; dictionary?:string
-  piper_exe?:string; piper_model?:string
+  piper_exe?:string; piper_model?:string; piper_warm?:boolean
 }
 export interface PronunciationRule {term:string; reading:string; context:string; stress:number; enabled:boolean}
 export interface PronunciationSettings {
@@ -120,6 +120,7 @@ export interface MemoryFact {
   due_date:string; task:string; project:string; status:string; confirmed:number; active:number; revision:number
   refs:{ref:number;at:number|null;quote:string;speaker?:string}[]; superseded_by?:string|null; proposed?:string
   documents?:MemoryDocument[]; conflict_fields?:string[]
+  origins?:Pick<MemoryFact,'id'|'title'|'day'|'refs'>[]
   previous?:{text:string;owner:string;due:string;status:string}
   event?:string
 }

@@ -207,13 +207,20 @@ def _collect(rows):
     return passages, limited
 
 
-def evidence(documents, question):
+def evidence(documents, question, *, project=""):
+    from .memory_query import fold
+
     def terms(value):
         return {word for word in _WORD.findall(value.casefold().replace("ё","е")) if word not in _STOP}
     query = terms(question)
+    project_match = re.compile(r"(?<!\w)" + re.escape(fold(project)) + r"(?!\w)") if project else None
     result = []
     for doc in documents:
-        ranked = sorted(enumerate(doc.passages), key=lambda row: (
+        passages = enumerate(doc.passages)
+        if project_match and not project_match.search(fold(doc.name)):
+            passages = ((offset, passage) for offset, passage in passages
+                        if project_match.search(fold(passage.location + "\n" + passage.text)))
+        ranked = sorted(passages, key=lambda row: (
             -len(query & terms(row[1].text)), row[0]))
         # Reserve one passage per file for comparisons, then rank the extras.
         for rank, (offset, passage) in enumerate(ranked[:3]):

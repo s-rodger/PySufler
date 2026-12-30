@@ -32,6 +32,21 @@ class MeetingMemoryTests(unittest.TestCase):
         self.memory = MeetingMemory(self.lib)
         self.token = CancellationToken()
 
+    def test_conversational_project_query_groups_confirmed_citations(self):
+        for i, project, owner in ((1, "Фонарь", "Анна"), (2, "Фонарь", "Анна"), (3, "Вектор", "Ирина")):
+            fixture(self.lib, i, f"По проекту «{project}» {owner} подготовит резервную копию до пятницы.")
+        self.memory.refresh(self.token)
+        for row in self.memory.search({"kind": "task"})["items"]:
+            self.memory.update(row["id"], {"confirmed": True, "status": "open", "revision": 1})
+        question = "Подскажи, пожалуйста, кто готовит бэкап по итогам встречи по проекту «Фонарь»?"
+        result, = self.memory.candidates({}, question)
+        self.assertEqual(result["project"], "Фонарь")
+        self.assertIn("Анна", result["text"])
+        self.assertEqual(len(result["origins"]), 2)
+        self.assertEqual(len(self.memory.search({"kind": "task"}, confirmed=True)["items"]), 3)
+        for origin in result["origins"]:
+            self.assertEqual(self.memory.source(origin["id"], 1)[1]["at"], .5)
+
     def test_100_meetings_search_and_reindex(self):
         for i in range(100):
             fixture(self.lib, i)

@@ -2,6 +2,7 @@
 
 import asyncio
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import asdict, dataclass
 import io
@@ -27,6 +28,7 @@ from .profiles import _atomic_json
 from .voice_samples import assess_voice
 from .xtts_tunnel import OWNER_URL, DEMO_URL
 from . import expressive, oral, piper_local
+from .dialogue import ReplySpeech
 
 ENGINES = ("windows", "piper_local", "piper", "silero", "kokoro", "xtts", "http")
 MAX_AUDIO = 24 * 1024 * 1024
@@ -61,6 +63,7 @@ class SpeechProfile:
     dictionary: str = ""
     piper_exe: str = ""
     piper_model: str = ""
+    piper_warm: bool = False
 
     @property
     def home(self):
@@ -145,7 +148,7 @@ class SpeechProfiles:
             raise ValueError("Укажите название и движок TTS.")
         if profile.id == "windows" and profile.engine != "windows":
             raise ValueError("Создайте отдельный профиль для другого движка.")
-        if any(type(getattr(profile, key)) is not bool for key in ("auto", "virtual", "pcm_stream", "pronounce")):
+        if any(type(getattr(profile, key)) is not bool for key in ("auto", "virtual", "pcm_stream", "pronounce", "piper_warm")):
             raise ValueError("Недопустимый параметр TTS.")
         if profile.device and not profile.device.isdecimal():
             raise ValueError("Выберите устройство вывода из списка.")
@@ -585,6 +588,7 @@ class SpeechService:
         self._running = False
         self._worker = None
         self._closed = False
+        self._warm_piper = piper_local.WarmPiper()
         self.synthesis_seconds = None
 
     def telemetry(self):
@@ -639,6 +643,8 @@ class SpeechService:
             self._jobs.clear()
             if self._token and not self._token.event.is_set():
                 self._token.cancel()
+            if not self._running:
+                self._warm_piper.close()
             if not self._closed:
                 self.notify("idle", "Озвучивание остановлено")
 
@@ -656,6 +662,8 @@ class SpeechService:
         while True:
             with self._lock:
                 if not self._jobs:
+                    if self._closed:
+                        self._warm_piper.close()
                     self._running, self._token = False, None
                     self._worker = None
                     return
@@ -666,6 +674,8 @@ class SpeechService:
                     self.notify("synthesizing", "Синтез речи…")
             started = time.monotonic()
             try:
+                if preview is None and not (profile.engine == "piper_local" and profile.piper_warm):
+                    self._warm_piper.close()
                 if prepare:
                     text = prepare(text, token)
                     token.check()
@@ -674,7 +684,8 @@ class SpeechService:
                 if preview is None and profile.engine == "piper_local":
                     voice_files = piper_local.voice_files(profile)
                     rate = voice_files[-1]
-                    chunks = piper_local.pcm(voice_files, text, profile.speed, profile.pause_ms, profile.voice, token)
+                    chunks = (self._warm_chunks(voice_files, profile, text, token) if profile.piper_warm else
+                              piper_local.pcm(voice_files, text, profile.speed, profile.pause_ms, profile.voice, token))
                     with closing(chunks), closing(self._pcm_blocks(chunks)) as frames:
                         if playback:
                             self._play_frames(frames, rate, 1, profile, echo_text or text, token, started)
@@ -725,6 +736,35 @@ class SpeechService:
             finally:
                 with self._lock:
                     self._playback_token = None
+                    if token.event.is_set():
+                        self._warm_piper.close()
+
+    def _warm_chunks(self, files, profile, text, token):
+        sentences = ReplySpeech()
+        sentences.start(token)
+        sentences.feed(token, text, final=True)
+        done = threading.Event()
+
+        def check():
+            token.check()
+            if done.is_set():
+                raise GenerationCancelled()
+
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="piper-next") as pool:
+            request = pool.submit(self._warm_piper.render, files, profile, sentences.take(), check)
+            try:
+                while request is not None:
+                    data = request.result()
+                    check()
+                    following = sentences.take()
+                    request = (pool.submit(self._warm_piper.render, files, profile, following, check)
+                               if following else None)
+                    # Preserve the existing playback block and echo tracking contract.
+                    for offset in range(0, len(data), 8192):
+                        check()
+                        yield data[offset:offset+8192]
+            finally:
+                done.set()
 
     def _play_frames(self, frames, rate, channels, profile, text, token, started):
         with closing(self._tracked(frames, text, token, rate, started)) as tracked:
