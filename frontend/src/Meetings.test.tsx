@@ -383,16 +383,18 @@ describe('Связь встреч с профилями',()=>{
     press('Добавить STT-профиль')
     press('Сервис STT')
     expect(screen.queryByRole('option',{name:/STT по HTTPS с токеном/})).toBeNull()
-    expect(screen.getByRole('option',{name:/TinyASR/})).toBeTruthy()
+    expect(screen.getByRole('option',{name:/TinyASR Local/})).toBeTruthy()
+    expect(screen.getByRole('option',{name:/TinyASR Remote/})).toBeTruthy()
     view.unmount()
     s.profiles[0].scope='work'
     s.profiles[0].gateway=true
     s.profiles[0].settings.llm_url='https://gateway.invalid/v1'
     render(<STTProfiles state={s} send={send}/>)
     press('Добавить STT-профиль')
-    expect((screen.getByLabelText('Endpoint STT-профиля') as HTMLInputElement).value).toBe('')
+    expect(screen.queryByLabelText('Endpoint STT-профиля')).toBeNull()
     press('Сервис STT')
-    expect(screen.queryByRole('option',{name:/TinyASR/})).toBeNull()
+    expect(screen.getByRole('option',{name:/TinyASR Local/})).toBeTruthy()
+    expect(screen.queryByRole('option',{name:/TinyASR Remote/})).toBeNull()
     fireEvent.click(screen.getByRole('option',{name:/STT по HTTPS с токеном/}))
     fireEvent.change(screen.getByLabelText('Модель STT'),{target:{value:'supported-model'}})
     fireEvent.click(screen.getByRole('switch',{name:'Диаризация встреч'}))

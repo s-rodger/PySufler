@@ -68,8 +68,9 @@ describe('Stage3 STT profiles', () => {
     const send=vi.fn().mockResolvedValue(false);render(<STTProfiles state={fixture()} send={send}/>);
     click('Добавить STT-профиль');click('Сохранить STT-профиль');
     await screen.findByRole('alert');
-    expect((screen.getByLabelText('Название STT-профиля') as HTMLInputElement).value).toBe('Новый STT-профиль');
-    expect(send).toHaveBeenCalledWith('stt:save',expect.objectContaining({id:'',scope:'work',settings:expect.objectContaining({stt_vad:null,stt_processing_mode:'live'})}));
+    expect((screen.getByLabelText('Название STT-профиля') as HTMLInputElement).value).toBe('TinyASR Local');
+    expect(screen.queryByLabelText('Endpoint STT-профиля')).toBeNull();
+    expect(send).toHaveBeenCalledWith('stt:save',expect.objectContaining({id:'',scope:'work',settings:expect.objectContaining({stt_api_type:'tinyasr_local',stt_vad:null,stt_processing_mode:'live'})}));
   });
   it('selects and deletes profiles with explicit delete confirmation', async () => {
     const send=sender(),state=fixture();state.sttProfiles!.profiles[1].scope='work';render(<STTProfiles state={state} send={send}/>);
@@ -94,7 +95,7 @@ describe('Stage3 STT profiles', () => {
     const state=fixture(),send=sender()
     render(<STTProfiles state={state} send={send}/>)
     click('Рабочая речь · Активный')
-    expect(screen.getByText(/Непрерывная запись/)).toBeTruthy()
+    expect(screen.getByText(/Промежуточный текст появляется во время записи/)).toBeTruthy()
     fireEvent.change(screen.getByLabelText('Буфер STT, сек'), {target:{value:'30'}})
     fireEvent.change(screen.getByLabelText('Подключение, сек'), {target:{value:'7'}})
     fireEvent.change(screen.getByLabelText('Окно фразы, сек'), {target:{value:'6'}})
