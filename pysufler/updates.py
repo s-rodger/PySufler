@@ -268,6 +268,51 @@ class UpdateStore:
         self.versions = self.root / "versions"
         self.path = self.root / "history.json"
 
+    def cached(self, information):
+        digest = information["sha256"]
+        if not re.fullmatch(r"[a-f0-9]{64}", digest):
+            raise ValueError("Недопустимая контрольная сумма пакета.")
+        return self.root / "downloads" / (digest + ".zip")
+
+    def download_only(self, source, information, assets, *, cancel=None, progress=lambda *_: None):
+        target = self.cached(information)
+        self.root.mkdir(parents=True, exist_ok=True)
+        _regular(self.root)
+        target.parent.mkdir(exist_ok=True)
+        _regular(target.parent)
+        with tempfile.TemporaryDirectory(prefix=".download-", dir=_io_path(target.parent)) as scratch:
+            package = Path(scratch) / "package.zip"
+            source.download(information, assets, package, cancel=cancel, progress=progress)
+            _check_cancel(cancel)
+            os.replace(package, target)
+        for older in target.parent.glob("*.zip"):
+            if older != target and re.fullmatch(r"[a-f0-9]{64}\.zip", older.name):
+                older.unlink(missing_ok=True)
+        return target
+
+    def _copy_download(self, information, target, cancel):
+        cached = self.cached(information)
+        if not cached.exists():
+            return False
+        _regular(cached.parent)
+        _regular(cached)
+        size, digest = 0, hashlib.sha256()
+        limit = information.get("size") or MAX_PACKAGE
+        with cached.open("rb") as source, target.open("xb") as output:
+            for block in iter(lambda: source.read(1024**2), b""):
+                _check_cancel(cancel)
+                size += len(block)
+                if size > limit:
+                    break
+                digest.update(block)
+                output.write(block)
+        if (size > limit or (information.get("size") is not None and size != limit)
+                or digest.hexdigest() != information["sha256"]):
+            cached.unlink(missing_ok=True)
+            target.unlink(missing_ok=True)
+            raise ValueError("Скачанный пакет повреждён. Скачайте его повторно.")
+        return True
+
     def history(self):
         try:
             rows = json.loads(self.path.read_text(encoding="utf-8"))
@@ -328,7 +373,8 @@ class UpdateStore:
         with tempfile.TemporaryDirectory(prefix=".staging-", dir=_io_path(self.root)) as scratch:
             draft = Path(scratch)
             package = draft / "package.zip"
-            source.download(information, assets, package, cancel=cancel, progress=progress)
+            if not self._copy_download(information, package, cancel):
+                source.download(information, assets, package, cancel=cancel, progress=progress)
             _check_cancel(cancel)
             progress(None, None, 0)
             candidate = draft / "candidate"
@@ -370,6 +416,7 @@ class UpdateStore:
             snapshot.rename(backup / datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f"))
             candidate.rename(target)
         self._note("staged",name)
+        self.cached(information).unlink(missing_ok=True)
         return target / "PySufler.exe"
 
     def select(self, release):

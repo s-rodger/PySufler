@@ -140,6 +140,7 @@ export interface UpdateState {
   versions:string[]; history:{action:string;version:string;time:string}[]
   current?:string; notes?:string; channel?:'stable'|'preview'
   automatic?:boolean; interval?:number; notify?:boolean
+  autoDownload?:boolean; downloaded?:boolean; prepared?:boolean
   transfer?:{received:number|null;total:number|null;attempt:number}|null
 }
 export interface State {

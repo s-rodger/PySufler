@@ -31,7 +31,7 @@ class UpdateBridge(QObject):
         self.settings = self.store.root / "feed.json"
         self.current = build_info()["version"]
         self.defaults = {"repo":"","key":"","protected":"","channel":release_channel(self.current),
-                         "localFolder":"","dismissed":"","automatic":True,"interval":DEFAULT_INTERVAL}
+                         "localFolder":"","dismissed":"","automatic":True,"autoDownload":False,"interval":DEFAULT_INTERVAL}
         self.feed = self.defaults.copy()
         try:
             self.feed.update({name: value for name,value in json.loads(
@@ -48,6 +48,7 @@ class UpdateBridge(QObject):
         self.message = ""
         self.transfer = None
         self.cancel = None
+        self.auto_attempted = ""
         self.finished.connect(self.receive)
         self.progress.connect(self.receive_progress)
         self.timer = QTimer(self)
@@ -57,11 +58,15 @@ class UpdateBridge(QObject):
 
     def public(self):
         available = self.pending[1]["version"] if self.pending else ""
+        versions = self.store.installed()
+        prepared = available in versions
+        downloaded = bool(self.pending and not prepared and self.store.cached(self.pending[1]).is_file())
         return {"repo": self.feed["repo"], "key": self.feed["key"], "hasToken": bool(self.feed["protected"]),
                 "local": bool(self.feed["localFolder"]), "busy": self.busy, "message": self.message,
                 "available": available, "notify": bool(available and available != self.feed["dismissed"]),
                 "automatic": self.feed["automatic"], "interval": self.feed["interval"],
-                "versions": self.store.installed(), "history": list(reversed(self.store.history()[-15:])),
+                "autoDownload":self.feed["autoDownload"], "downloaded":downloaded,"prepared":prepared,
+                "versions": versions, "history": list(reversed(self.store.history()[-15:])),
                 "current": self.current, "channel": self.feed["channel"],
                 "notes": self.pending[1].get("notes","") if self.pending else "",
                 "transfer": self.transfer}
@@ -72,6 +77,7 @@ class UpdateBridge(QObject):
         self.feed = fields
         if reset:
             self.pending = None
+            self.auto_attempted = ""
         self._schedule(1600 if reset else None)
 
     def _schedule(self, delay=None):
@@ -96,7 +102,7 @@ class UpdateBridge(QObject):
             source = PackageSource(folder=folder, repo=feed["repo"], key=feed["key"], token=token,
                                    channel=feed["channel"])
             manifest, assets = source.check()
-            if version(manifest["version"]) > version(self.current) and manifest["version"] not in self.store.installed():
+            if version(manifest["version"]) > version(self.current):
                 return source, manifest, assets
             return None
         self._run("check", check)
@@ -114,10 +120,23 @@ class UpdateBridge(QObject):
                                              host.agent.store.snapshot(*host.agent.identity())["connections"])):
             raise RuntimeError("Остановите запись, обработку встречи и разговор перед обновлением.")
 
+    def _transfer(self, *, prepare):
+        source, manifest, assets = self.pending
+        self.cancel = cancel = threading.Event()
+        def progress(received,total,attempt):
+            if received is None or received == 0 or received % (4 * 1024**2) == 0 or received == total:
+                self.progress.emit({"received":received,"total":total,"attempt":attempt})
+        if prepare:
+            self._run("stage",lambda:self.store.stage(source,manifest,assets,self.current,
+                           Path(sys.executable) if getattr(sys,"frozen",False) else None,
+                           cancel=cancel, progress=progress))
+        else:
+            self._run("download",lambda:self.store.download_only(source,manifest,assets,cancel=cancel,progress=progress))
+
     def dispatch(self, action, data):
         if not action.startswith("update:"):
             return False
-        if action == "update:cancel" and self.busy == "stage" and self.cancel is not None:
+        if action == "update:cancel" and self.busy in ("stage","download") and self.cancel is not None:
             self.cancel.set()
             self.message = "Отменяю загрузку или подготовку…"
             return True
@@ -131,10 +150,11 @@ class UpdateBridge(QObject):
             repo,key = data.get("repo",""),data.get("key","")
             channel = data.get("channel", self.feed["channel"])
             automatic = data.get("automatic", self.feed["automatic"])
+            auto_download = data.get("autoDownload", self.feed["autoDownload"])
             interval = data.get("interval", self.feed["interval"])
             if channel not in ("stable", "preview"):
                 raise ValueError("Неизвестный канал обновлений.")
-            if type(automatic) is not bool or type(interval) is not int or not 5 <= interval <= 1440:
+            if type(automatic) is not bool or type(auto_download) is not bool or type(interval) is not int or not 5 <= interval <= 1440:
                 raise ValueError("Выберите интервал от 5 до 1440 минут.")
             if repo:
                 github_repo(repo)
@@ -143,7 +163,7 @@ class UpdateBridge(QObject):
             same_repo = repo.casefold() == self.feed["repo"].casefold()
             same_feed = same_repo and key == self.feed["key"] and channel == self.feed["channel"]
             self._save({**self.feed,"repo":repo,"key":key,"channel":channel,"automatic":automatic,
-                        "interval":interval,"dismissed":self.feed["dismissed"] if same_feed else "",
+                        "autoDownload":auto_download,"interval":interval,"dismissed":self.feed["dismissed"] if same_feed else "",
                         "protected":self.feed["protected"] if same_repo else ""}, reset=not same_feed)
             if same_feed and automatic:
                 self._schedule(1600)
@@ -176,14 +196,7 @@ class UpdateBridge(QObject):
             self._idle()
             if not self.pending:
                 raise RuntimeError("Сначала проверьте наличие подписанного обновления.")
-            source, manifest, assets = self.pending
-            self.cancel = cancel = threading.Event()
-            def progress(received,total,attempt):
-                if received is None or received == 0 or received % (4 * 1024**2) == 0 or received == total:
-                    self.progress.emit({"received":received,"total":total,"attempt":attempt})
-            self._run("stage",lambda:self.store.stage(source,manifest,assets,self.current,
-                       Path(sys.executable) if getattr(sys,"frozen",False) else None,
-                       cancel=cancel, progress=progress))
+            self._transfer(prepare=True)
         elif action == "update:launch":
             self._idle()
             target_version = data.get("version")
@@ -207,7 +220,8 @@ class UpdateBridge(QObject):
         self.timer.stop()
         self.busy = operation
         self.transfer = None
-        self.message = "Проверяю выпуск…" if operation == "check" else "Скачиваю и сохраняю версию и резервную копию…"
+        self.message = {"check":"Проверяю выпуск…","download":"Скачиваю пакет в фоне…",
+                        "stage":"Проверяю пакет и сохраняю версию и резервную копию…"}[operation]
         def work():
             try:
                 result = call()
@@ -234,14 +248,26 @@ class UpdateBridge(QObject):
         elif operation == "check":
             self.pending = value
             self.message = "Подпись проверена. Доступна новая версия." if value else "Более новой версии нет."
+            if value:
+                manifest = value[1]
+                if manifest["version"] in self.store.installed():
+                    self.message = "Версия подготовлена. Запустите её из списка сохранённых."
+                elif self.store.cached(manifest).is_file():
+                    self.message = "Пакет скачан. Можно подготовить установку."
+                elif self.feed["automatic"] and self.feed["autoDownload"] and self.auto_attempted != manifest["sha256"]:
+                    self.auto_attempted = manifest["sha256"]
+                    self._transfer(prepare=False)
+                    self.host._emit()
+                    return
+        elif operation == "download":
+            self.message = "Пакет скачан и проверен. Можно подготовить установку."
         else:
-            self.pending = None
             self.message = "Версия и резервная копия сохранены. Выберите запуск сохранённой версии."
         self._schedule()
         self.host._emit()
 
     def receive_progress(self, value):
-        if not self.host._closed and self.busy == "stage":
+        if not self.host._closed and self.busy in ("stage","download"):
             self.transfer = value
             self.host._emit({"updates":self.public()})
 

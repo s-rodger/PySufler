@@ -7,14 +7,16 @@ export function Updates({state, send}: {state: UpdateState; send: Send}) {
   const [key, setKey] = useState(state.key)
   const [channel, setChannel] = useState(state.channel||'stable')
   const [automatic, setAutomatic] = useState(state.automatic??true)
+  const [autoDownload, setAutoDownload] = useState(!!state.autoDownload)
   const [interval, setIntervalValue] = useState(state.interval??30)
   const [stage, confirmStage] = useState(false)
   useEffect(() => {
     setRepo(state.repo); setKey(state.key); setChannel(state.channel||'stable')
-    setAutomatic(state.automatic??true); setIntervalValue(state.interval??30)
-  }, [state.repo, state.key, state.channel, state.automatic, state.interval])
+    setAutomatic(state.automatic??true); setIntervalValue(state.interval??30); setAutoDownload(!!state.autoDownload)
+  }, [state.repo, state.key, state.channel, state.automatic, state.interval, state.autoDownload])
   const changed = repo.trim() !== state.repo || key.trim() !== state.key || channel !== (state.channel||'stable')
     || automatic !== (state.automatic??true) || interval !== (state.interval??30)
+    || autoDownload !== !!state.autoDownload
   const validInterval = Number.isInteger(interval)&&interval>=5&&interval<=1440
   const busy = !!state.busy
   const transfer = state.transfer
@@ -30,13 +32,16 @@ export function Updates({state, send}: {state: UpdateState; send: Send}) {
     </div>
     <div className="setting-row"><span>Проверять при запуске и в фоне</span><Toggle label="Автоматическая проверка обновлений"
       checked={automatic} disabled={busy} onChange={setAutomatic}/></div>
+    <div className="setting-row"><div><strong>Скачивать пакеты в фоне</strong><p>Подготовка и запуск требуют подтверждения.</p></div>
+      <Toggle label="Автоматическое скачивание" checked={autoDownload} disabled={busy||!automatic} onChange={setAutoDownload}/></div>
     <div className="voice-actions">
-      <Button disabled={busy||!changed||!validInterval} onClick={()=>void send('update:save',{repo:repo.trim(),key:key.trim(),channel,automatic,interval})}>Сохранить</Button>
+      <Button disabled={busy||!changed||!validInterval} onClick={()=>void send('update:save',{repo:repo.trim(),key:key.trim(),channel,automatic,interval,autoDownload})}>Сохранить</Button>
       <Button disabled={busy||changed||!state.repo} onClick={()=>void send('update:token')}>{state.hasToken?'Изменить токен':'Ввести токен'}</Button>
       <Button disabled={busy} onClick={()=>void send(state.local?'update:github':'update:local')}>{state.local?'Использовать GitHub':'Выбрать локальный каталог'}</Button>
       <Button disabled={busy||changed||!state.key||(!state.local&&!state.repo)} onClick={()=>void send('update:check')}>Проверить обновления</Button>
-      {!!state.available&&<Button variant="primary" disabled={busy||changed} onClick={()=>confirmStage(true)}>Скачать {state.available}</Button>}
-      {state.busy==='stage'&&<Button onClick={()=>void send('update:cancel')}>Отменить подготовку</Button>}
+      {!!state.available&&!state.prepared&&<Button variant="primary" disabled={busy||changed} onClick={()=>confirmStage(true)}>
+        {state.downloaded?'Подготовить':'Скачать'} {state.available}</Button>}
+      {(state.busy==='stage'||state.busy==='download')&&<Button onClick={()=>void send('update:cancel')}>{state.busy==='download'?'Отменить загрузку':'Отменить подготовку'}</Button>}
     </div>
     <p role="status">{state.message}</p>
     {transfer&&transfer.received!==null&&<div className="voice-actions" aria-label="Загрузка обновления">
@@ -51,8 +56,8 @@ export function Updates({state, send}: {state: UpdateState; send: Send}) {
         <Button disabled={busy} onClick={()=>void send('update:launch',{version})}>Запустить {version}</Button></div>)}</details>}
     {!!state.history.length&&<details><summary>История обновлений</summary>
       <ul>{state.history.map((entry,i)=><li key={i}>{new Date(entry.time).toLocaleString()} · {entry.version} · {entry.action==='staged'?'Сохранена':'Выбрана для запуска'}</li>)}</ul></details>}
-    {stage&&<Confirm title="Скачать и сохранить обновление?" confirm="Скачать" onCancel={()=>confirmStage(false)} onConfirm={()=>{
+    {stage&&<Confirm title="Подготовить обновление?" confirm="Подготовить" onCancel={()=>confirmStage(false)} onConfirm={()=>{
       confirmStage(false);void send('update:stage')
-    }}><p>PySufler проверит подпись и SHA256, затем сохранит новую версию рядом с текущей и создаст локальную резервную копию.</p></Confirm>}
+    }}><p>PySufler проверит SHA256, затем сохранит новую версию рядом с текущей и создаст локальную резервную копию. Запуск подтверждается отдельно.</p></Confirm>}
   </Section></div>
 }

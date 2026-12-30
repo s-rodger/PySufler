@@ -10,6 +10,7 @@ a = Analysis(
     pathex=[],
     binaries=collect_dynamic_libs('sherpa_onnx') if find_spec('sherpa_onnx') else [],
     datas=[('meeting_helper.ico', '.'), ('frontend/dist', 'frontend/dist'), ('assets/stt-probe.wav', 'assets'),
+           ('LICENSE', 'licenses'), ('docs/third-party-distribution.md', 'licenses'),
            ('dist/build-info.json', '.'), ('pysufler/pyannote_worker.py', 'pysufler')],
     hiddenimports=[],
     hookspath=[],
@@ -19,6 +20,21 @@ a = Analysis(
     noarchive=False,
     optimize=0,
 )
+# The desktop is Qt Widgets + WebEngine, with no QML screens or optional
+# Qt add-on widgets. Do not ship unrelated plugins pulled by PyInstaller.
+QT_UNUSED = ('qt6charts', 'qt6datavisualization', 'qt6graphs', 'qt6grpc', 'qt6httpserver',
+             'qt6lottie', 'qt6mqtt', 'qt6networkauth', 'qt6quick3d', 'qt6quicktimeline',
+             'qt6virtualkeyboard', 'qt6waylandcompositor', 'qt6coap', 'qt6canvaspainter')
+
+def desktop_runtime(entry):
+    dest = entry[0].replace('\\', '/').lower()
+    if '/qml/' in dest or '/virtualkeyboard/' in dest or '/plugins/sceneparsers/' in dest:
+        return False
+    name = dest.rsplit('/', 1)[-1]
+    return not name.startswith(QT_UNUSED) and 'qtvirtualkeyboard' not in name
+
+a.binaries = [entry for entry in a.binaries if desktop_runtime(entry)]
+a.datas = [entry for entry in a.datas if desktop_runtime(entry)]
 pyz = PYZ(a.pure)
 
 exe = EXE(
@@ -38,7 +54,7 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon=['meeting_helper.ico'],
-    version='version_info_preview.txt',
+    version='version_info_26_final.txt',
 )
 coll = COLLECT(
     exe,
