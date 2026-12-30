@@ -75,7 +75,7 @@ export function STTProfiles({state, send}: {state: State; send: Send}) {
     setPreview(null)
     void perform('stt:dictionary'+action,{request:request.current,rules:draft?.settings.stt_corrections??'',text:sample})
   }
-  return <Section title="STT-профили" description="Привяжите STT к активному AI-профилю. Библиотека отправляет аудио только после подтверждения." action={<Button disabled={locked} onClick={create}><Plus size={15}/>Добавить STT-профиль</Button>}>
+  return <Section title="STT-профили" description="Привяжите STT к активному AI-профилю. Сетевой STT в библиотеке требует подтверждения." action={<Button disabled={locked} onClick={create}><Plus size={15}/>Добавить STT-профиль</Button>}>
     <p className="hint">В режиме Live звук поступает в STT во время разговора. Кольцевой буфер в памяти ограничивает объём аудио, запись продолжается. Если STT долго недоступен, возможен пропуск. Без Live отправка начинается после остановки, а длительность записи ограничена буфером.</p>
     <ServiceStatus state={state} send={send} check/>
     {activeSettings&&<p className="hint" role="status">{activeSettings.stt_api_type==='tinyasr_local'?
@@ -91,7 +91,7 @@ export function STTProfiles({state, send}: {state: State; send: Send}) {
           <div><strong>{m.id}</strong><p className="hint">{languages(m).map(x=>x.label).join(', ')} · {(m.size/1048576).toFixed(1)} МиБ ·
             <a href={m.licenseUrl} target="_blank" rel="noreferrer"> {m.license}</a> · C API {m.abi} · {m.revision.slice(0,8)}</p>
             <p className="hint" role={job?.state==='error'?'alert':undefined}>{m.bundled&&m.installed?'Встроенная':m.installed?'Установлена':'Доступна для загрузки'}
-              {job&&` · ${transferText[job.state]} ${job.message||''}`}</p>
+              {job&&!(m.installed&&job.state==='installed')&&` · ${transferText[job.state]} ${job.message||''}`}</p>
             {job?.state==='downloading'&&<progress aria-label={`Загрузка ${m.id}`} max={m.size} value={job.received||0}/>}
           </div>
           {!m.bundled&&(working?<Button disabled={job?.state==='cancelling'} onClick={()=>void perform('stt:modelCancel',{})}>Отменить загрузку</Button>:
