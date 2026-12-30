@@ -61,6 +61,27 @@ it('показывает обзор сразу и открывает допол�
 })
 
 describe('Локальные совещания',()=>{
+  it('просит отдельно подтвердить отправку фрагментов в Live STT',()=>{
+    const send=setup()
+    fireEvent.click(screen.getByRole('switch',{name:'Оперативная расшифровка встречи'}))
+    press('Записать встречу')
+    expect(send.mock.calls.some(([name])=>name==='library:start')).toBe(false)
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button',{name:'Начать запись'}))
+    expect(send).toHaveBeenLastCalledWith('library:start',expect.objectContaining({live:true,liveConfirmed:true}))
+  })
+
+  it('предлагает активное приложение, сохраняя явный запуск записи',()=>{
+    const state=fixture(),send=vi.fn().mockResolvedValue(true)
+    state.library={items:[],current:null,error:'',message:'',busy:'',query:'',folder:'qa',
+      codecs:{flac:true,mp4:false},applicationAudio:true,
+      audioApplications:[{id:'4:1',name:'Teams',pid:4,active:true,browser:false,conference:true}]}
+    render(<Meetings visible state={state} send={send}/>)
+    press('Выбрать Teams')
+    expect(send.mock.calls.some(([name])=>name==='library:start')).toBe(false)
+    press('Записать встречу')
+    expect(send).toHaveBeenLastCalledWith('library:start',expect.objectContaining({sys:true,application:'4:1'}))
+  })
+
   it('shows queued progress and keeps queue controls separate from foreground actions',()=>{
     const state=fixture(),send=vi.fn().mockResolvedValue(true)
     state.library={items:[entry()],current:null,error:'',message:'',busy:'',query:'',folder:'qa',

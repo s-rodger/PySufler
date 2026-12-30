@@ -31,6 +31,7 @@ export interface MeetingEvent {
 export interface MeetingIntelligence {
   events:MeetingEvent[]; tasks:string[]; selected:string; mentions?:MeetingReference[]
   topic?:MeetingEvent|null; highlights:MeetingEvent[]; turns:number
+  recent?:MeetingReference[]
 }
 export interface MeetingState { mode: MeetingMode; status: string; questions: MeetingQuestion[]; summary: string; turns?:number; intelligence?:MeetingIntelligence }
 export interface VoiceProfile {
@@ -60,6 +61,7 @@ export interface Recording {
   active:boolean; paused:boolean; title:string; seconds:number; sources:string[]; micLevel:number; sysLevel:number
   playing:boolean; position:number; previewTrack:string
   application?:string
+  smart?:boolean; smartListening?:boolean
 }
 export interface MeetingEntry {
   id:string; title:string; status:string; date:string; duration:number; tracks:Record<string,string>
@@ -128,7 +130,8 @@ export interface Library {
   codecs:{mp4:boolean;flac:boolean}; query:string
   processing?:MeetingProcessing|null
   applicationAudio?:boolean
-  audioApplications?:{id:string;name:string;pid:number;active:boolean;browser:boolean}[]
+  audioApplications?:{id:string;name:string;pid:number;active:boolean;browser:boolean;conference?:boolean}[]
+  liveSpeakers?:{names:string[];source:string;from:number;to:number}|null
   queue?:MeetingQueueState
   dictionary?:DictionaryEntry[]
   suggestions?:{index:number; before:string; after:string}[]

@@ -9,7 +9,7 @@ import { MeetingDictionary, ProcessingOptions } from './MeetingProcessing'
 import { MeetingSpeakers, SpeakerBadge } from './MeetingSpeakers'
 import { MeetingVoices } from './MeetingVoices'
 import { MeetingQueue } from './MeetingQueue'
-import { ArchivedIntelligence } from './MeetingIntelligence'
+import { ArchivedIntelligence, SmartMeetingPanel } from './MeetingIntelligence'
 
 type Props = {state:State; send:Send}
 type Tab = 'record'|'library'|'ask'|'queue'
@@ -55,15 +55,27 @@ function Track({label,sys,checked,toggle,level,locked,paused}:{label:string;sys:
   </div>
 }
 
-function RecorderView({state,send,lib}:{state:State;send:Send;lib:Library}){
+function RecorderView({state,send,lib,visible}:{state:State;send:Send;lib:Library;visible:boolean}){
   const c=state.capture
   const [title,setTitle]=useState(''),[format,setFormat]=useState('wav')
   const [mic,setMic]=useState(state.config.mic_enabled), [sys,setSys]=useState(state.config.system_audio_enabled)
   const [mode,setMode]=useState('system'), [application,setApplication]=useState('')
+  const [live,setLive]=useState(false),[approveLive,setApproveLive]=useState(false)
+  const scanned=useRef(false)
   const apps=lib.audioApplications||[]
   const selected=apps.find(source=>source.id===application)
   const scoped=sys&&mode==='application'
   const active=!!c?.active, disabled=!!lib.busy||active
+  const suggested=apps.find(source=>source.active&&source.conference)
+  const stt=state.sttProfiles?.profiles.find(p=>p.id===(lib.processing?.stt||state.sttProfiles?.activeId))
+  const start=(liveConfirmed=false)=>send('library:start',{title,mic,sys,format,...(live?{live,liveConfirmed}:{}),
+    ...(scoped?{application:selected?.id}:{})})
+  useEffect(()=>{
+    if(visible&&lib.applicationAudio&&!scanned.current&&!active&&!lib.busy){
+      scanned.current=true
+      void send('library:audioApplications')
+    }
+  },[visible,lib.applicationAudio,active,lib.busy,send])
   const formats=[{id:'wav',label:'WAV',description:'Без сжатия, около 115 МБ/ч на дорожку'}]
   if(lib.codecs.flac)formats.push({id:'flac',label:'FLAC',description:'Сжатие без потерь после завершения'})
   return <section className="recorder-box">
@@ -74,6 +86,12 @@ function RecorderView({state,send,lib}:{state:State;send:Send;lib:Library}){
       <Track label="Микрофон" sys={false} checked={active?c.sources.includes('mic'):mic} toggle={setMic} locked={active} paused={!!c?.paused} level={c?.micLevel||0}/>
       <Track label={active&&c.application?'Звук приложения':'Системный звук'} sys checked={active?c.sources.includes('sys'):sys} toggle={setSys} locked={active} paused={!!c?.paused} level={c?.sysLevel||0}/>
     </div>
+    {!active&&!scoped&&suggested&&<div className="rec-buttons">
+      <Button variant="ghost" disabled={disabled} onClick={()=>{setSys(true);setMode('application');setApplication(suggested.id)}}>
+        <AppWindow size={16}/>Выбрать {suggested.name}
+      </Button>
+      <small>Активная аудиосессия</small>
+    </div>}
     {!active&&sys&&<div className="meeting-connect">
       <Field label="Источник дорожки SYS">
         <Combo label="Источник дорожки SYS" value={mode} disabled={disabled}
@@ -90,13 +108,21 @@ function RecorderView({state,send,lib}:{state:State;send:Send;lib:Library}){
       </div>}
       {scoped&&<small>{selected?.browser?'Захватывается звук дерева процессов браузера. Выбор отдельной вкладки недоступен.':
         apps.length?'Записывается звук выбранного процесса и его дочерних процессов.':'Откройте приложение или запустите в нём звук, затем обновите список.'}</small>}
+      {scoped&&selected&&<small>{selected.active?'Аудиосессия активна при последней проверке':'Аудиосессия неактивна при последней проверке'}</small>}
     </div>}
     {active?<p>{c.application&&<span>Источник SYS · {c.application}. </span>}{c.paused?'Запись встречи приостановлена.':'Каждая дорожка сохраняется отдельно.'} {state.audio.recording?'Суфлёр продолжает слушать.':'Суфлёр выключен.'}</p>:
       <div className="rec-buttons">
-        <Button variant="primary" disabled={disabled||(!mic&&!sys)||(scoped&&!selected)} onClick={()=>void send('library:start',{title,mic,sys,format,...(scoped?{application:selected?.id}:{})})}><Circle size={14} fill="currentColor"/>Записать встречу</Button>
+        <Button variant="primary" disabled={disabled||(!mic&&!sys)||(scoped&&!selected)} onClick={()=>live?setApproveLive(true):void start()}><Circle size={14} fill="currentColor"/>Записать встречу</Button>
         <Button disabled={disabled} onClick={()=>void send('library:import',{title,format})}><Upload size={16}/>Импортировать</Button>
         <small>WAV, MP3, M4A, FLAC, MP4</small>
       </div>}
+    {!active&&<div className="setting-row"><div><strong>Оперативная расшифровка</strong><p>{stt?.name||'Выберите профиль в «STT и аудио»'}</p></div>
+      <Toggle label="Оперативная расшифровка встречи" checked={live} disabled={disabled} onChange={setLive}/></div>}
+    {approveLive&&<Confirm title="Записать встречу с Live STT?" variant="primary" confirm="Начать запись"
+      onCancel={()=>setApproveLive(false)} onConfirm={()=>{setApproveLive(false);void start(true)}}>
+      <p>Выбранные аудиодорожки будут сохраняться на этом ПК. По ходу встречи фрагменты будут отправляться в настроенный Live STT{stt?.name?` · ${stt.name}`:''}.</p>
+    </Confirm>}
+    {active&&<SmartMeetingPanel state={state} lib={lib} send={send}/>}
     <div className="archive-folder"><FolderOpen size={17}/><span><b>Хранение на компьютере</b><details className="folder-path"><summary>Показать путь к папке профиля</summary><small dir="ltr">{lib.folder}</small></details></span>
       <Button variant="ghost" disabled={disabled} onClick={()=>void send('library:folder')}>Изменить</Button></div>
     <p className="archive-info"><LockKeyhole size={15}/><span>Предупредите участников о записи. Отправка файла в STT требует подтверждения. {state.audio.recording?'Суфлёр отдельно обрабатывает текущую речь.':'Запись хранится на этом компьютере.'}</span></p>
@@ -168,7 +194,7 @@ export function Meetings({state,send,visible}:{visible:boolean}&Props){
       {busy?<LoaderCircle className="spin" size={17}/>:lib.error||cancelled?<Circle size={13}/>:<Check size={16}/>}
       <span>{lib.error||lib.message}</span>{busy&&<Button onClick={()=>void send('library:cancel')}>Отменить</Button>}
     </div>}
-    {tab==='record'&&<RecorderView state={state} send={send} lib={lib}/>}
+    {tab==='record'&&<RecorderView state={state} send={send} lib={lib} visible={visible}/>}
     {tab==='queue'&&lib.queue&&!recording?<MeetingQueue queue={lib.queue} send={send} visit={go} disabled={busy}/>:tab==='library'&&current&&!recording?<MeetingDetail key={current.id} visible={visible} state={state} send={send} item={current} lib={lib}
       confirm={setPrompt} back={()=>change('library')} setDirty={setUnsaved} initialSeek={pendingSeek}/>:!recording&&<>
       {tab==='ask'&&<section className="ask-box">

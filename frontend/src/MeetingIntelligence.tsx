@@ -1,7 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { FileCheck2, ListChecks, Mic, Play, Search } from 'lucide-react'
 import { Button, Combo, Confirm, Field, Toggle } from './components'
-import type { MeetingEvent, MeetingFile, MeetingIntelligence as Digest, MeetingReference, Send } from './types'
+import type { Library, MeetingEvent, MeetingFile, MeetingIntelligence as Digest, MeetingReference, Send, State } from './types'
+import { SafeMarkdown } from './Markdown'
 import './intelligence.css'
 
 const labels:Record<string,string> = {
@@ -44,6 +45,108 @@ function Event({event,children,listen,live=false}:{
     <Reference evidence={event.ref} listen={listen} approximate={live}/>
     {children}
   </article>
+}
+
+const smartQuestions = ['Что мы уже обсудили?', 'Какие решения приняли?', 'Какие поручения назначены мне?',
+  'Что осталось нерешённым?']
+
+export function SmartMeetingPanel({state,lib,send}:{state:State;lib:Library;send:Send}){
+  const [question,setQuestion]=useState(''),[asked,setAsked]=useState(''),[details,setDetails]=useState(false)
+  const [external,setExternal]=useState(false),[approve,setApprove]=useState<{text:string;details:boolean}|null>(null)
+  const [reference,setReference]=useState('')
+  const transcript=useRef<HTMLDetailsElement>(null)
+  const digest=state.meeting?.intelligence, rows=digest?.recent||[]
+  const smart=!!state.capture?.smart
+  const busy=!!lib.busy||!!state.generating
+  const speakers=lib.liveSpeakers
+  const engine=lib.processing?.engine
+  const canDiarize=engine==='sherpa'||engine==='nemo'
+  const recentEvents=(digest?.events||[]).filter(row=>reviewable.has(row.kind)).slice(-8).reverse()
+  const result=state.question===asked ? state.memoryAnswer : undefined
+  const history=Boolean(/прошл|предыдущ|раньше|ранее|в памяти/i.test(question))
+  const ask=(text:string,more=false,fromSources=false,past=false)=>{
+    const value=text.trim()
+    if(!value)return
+    setAsked(value);setDetails(more)
+    void send('library:smartAsk',{question:value,details:more,sources:fromSources,history:past,confirmed:fromSources})
+  }
+  useEffect(()=>{
+    if(!reference||!transcript.current)return
+    const row=[...transcript.current.querySelectorAll<HTMLElement>('[data-live-reference]')]
+      .find(node=>node.dataset.liveReference===reference)
+    if(row){
+      transcript.current.open=true
+      row.scrollIntoView?.({block:'nearest'})
+      row.focus({preventScroll:true})
+    }
+  },[reference])
+  const memoryQuestion=()=>{
+    const topic=digest?.selected||digest?.topic?.text
+    ask(question.trim()||(topic?`Что обсуждали раньше по теме «${topic}»?`:'Что обсуждали на предыдущих встречах?'),
+      false,false,true)
+  }
+  return <section className="smart-meeting" aria-label="Smart Meeting">
+    {smart&&<>
+      <details className="smart-meeting-section" ref={transcript}>
+        <summary>Оперативная расшифровка{rows.length?` · ${rows.length} реплик`:''}</summary>
+        {rows.length ? <ol className="smart-turns">{rows.map(row=><li tabIndex={-1}
+          data-live-reference={row.id} key={row.id} className={reference===row.id?'smart-turn-selected':undefined}>
+          <small>{evidenceTime(row.at)} · {row.source?.toUpperCase()}</small><p>{row.quote}</p>
+        </li>)}</ol> : <p>{state.capture?.smartListening?'Ожидаю завершённых реплик.':'Live STT приостановлен или недоступен.'}</p>}
+      </details>
+      <details className="smart-meeting-section">
+        <summary>Оперативная сводка{recentEvents.length?` · ${recentEvents.length}`:''}</summary>
+        {digest?.topic&&<p><strong>{digest.topic.text}</strong></p>}
+        {recentEvents.map(event=><Event key={event.id} event={event} live/>)}
+        {!recentEvents.length&&<p>Пока нет решений, поручений, сроков или открытых вопросов.</p>}
+      </details>
+    </>}
+    <details className="smart-meeting-section">
+      <summary>Спикеры{speakers?` · ${speakers.names.length}`:''}</summary>
+      {speakers&&<><p>{speakers.source.toUpperCase()} · {evidenceTime(speakers.from)}–{evidenceTime(speakers.to)}</p>
+        <ul>{speakers.names.map(name=><li key={name}>{name}</li>)}</ul>
+        <small>Номера относятся к этому фрагменту. Имена не определяются.</small></>}
+      {canDiarize ? <Button variant="ghost" disabled={busy||state.capture?.paused} onClick={()=>void send('library:liveSpeakers')}>
+        {speakers?'Обновить список':'Определить спикеров'}</Button> :
+        <p>Выберите Sherpa-ONNX или Nemotron в настройках обработки встреч.</p>}
+    </details>
+    {smart&&<details className="smart-meeting-section">
+      <summary>Помощник встречи</summary>
+      <div className="intelligence-actions">{smartQuestions.map(value=><Button variant="ghost" disabled={busy} key={value}
+        onClick={()=>ask(value)}>{value}</Button>)}</div>
+      <form className="smart-question" onSubmit={event=>{event.preventDefault();if(external)setApprove({text:question,details:false});else ask(question,false,false,history)}}>
+        <Field label="Вопрос по встрече"><input value={question} maxLength={1600} onChange={event=>setQuestion(event.target.value)}/></Field>
+        <Button type="submit" disabled={busy||!question.trim()}>Спросить</Button>
+      </form>
+      <div className="intelligence-actions">
+        <Button variant="ghost" disabled={busy} onClick={memoryQuestion}>Поиск в предыдущих встречах</Button>
+        <label><input type="checkbox" checked={external} onChange={e=>setExternal(e.target.checked)}/> Разрешённые инструменты</label>
+      </div>
+      {result&&state.answer&&<div className="smart-answer">
+        <SafeMarkdown text={state.answer}/>
+        <Button variant="ghost" disabled={busy||details} onClick={()=>{
+          const usesTools=!!result.copilotSources?.some(row=>row.kind==='external')
+          if(usesTools){setApprove({text:asked,details:true})}else ask(asked,true,false,Boolean(result.sources.length))
+        }}>Подробнее</Button>
+        {!!(result.sources.length||result.copilotSources?.length)&&<details>
+          <summary>Исходные реплики</summary>
+          {result.copilotSources?.map((row,index)=><div className="smart-citation" key={index}>
+            <small>{row.title}{row.at!=null?` · ${evidenceTime(row.at)}`:''}</small><blockquote>{row.text}</blockquote>
+            {rows.some(turn=>turn.id===row.ref)&&<Button variant="ghost" onClick={()=>setReference(row.ref||'')}>Открыть реплику</Button>}
+            {row.url&&<Button variant="ghost" onClick={()=>void send('copilot:open',{index})}>Открыть источник</Button>}
+          </div>)}
+          {result.sources.map(fact=><div className="smart-citation" key={fact.id}>
+            <small>{fact.title} · {fact.day}</small>
+            {fact.refs.map(ref=><blockquote key={ref.ref}>{ref.quote}</blockquote>)}
+          </div>)}
+        </details>}
+      </div>}
+      {approve&&<Confirm title="Запросить разрешённые источники?" confirm="Проверить" variant="primary"
+        onCancel={()=>setApprove(null)} onConfirm={()=>{setApprove(null);ask(approve.text,approve.details,true)}}>
+        <p>Copilot может передать параметры запроса выбранным инструментам чтения активного профиля. Используется только подтверждённая память встреч.</p>
+      </Confirm>}
+    </details>}
+  </section>
 }
 
 export function LiveIntelligence({digest,send,recording,processing,busy,compact,owner,role,onMic}:{

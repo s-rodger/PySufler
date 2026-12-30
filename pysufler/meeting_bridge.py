@@ -206,6 +206,7 @@ class MeetingBridge(QObject):
 
     def reset(self):
         self.application_sources = []
+        self.live_speakers = None
         self._intelligence_review = None
         if hasattr(self, "live_sources"):
             self.live_sources.revoke()
@@ -282,6 +283,7 @@ class MeetingBridge(QObject):
                     memory=self.memory_view, memorySeek=self.memory_seek, queue=self._batch_state(),
                     dictionary=self._dictionary(),
                     applicationAudio=application_audio.supported(), audioApplications=self.application_sources,
+                    liveSpeakers=self.live_speakers if self.writer else None,
                     folder=str(self.lib.root) if self.lib else "")
 
     def _speaker_voices(self):
@@ -458,6 +460,9 @@ class MeetingBridge(QObject):
                     seconds=int(writer.seconds) if writer else 0,
                     title=writer.meta["title"] if writer else "", sources=sorted(writer.sources) if writer else [],
                     application=getattr(writer, "application_name", "") if writer else "",
+                    smart=bool(writer and writer.live_settings),
+                    smartListening=bool(writer and writer.started is not None and capture.running
+                                        and getattr(self.backend, "_smart_generation", None) is not None),
                     playing=bool(playing), position=self.player.position()/1000 if playing else 0,
                     previewTrack=self._played, micLevel=0, sysLevel=0)
         if writer and writer.started is not None:
@@ -818,6 +823,8 @@ class MeetingBridge(QObject):
         self.message, self.error = result.get("message", ""), result.get("error", "")
         if kind == "audioApplications":
             self.application_sources = result.get("audioApplications", [])
+        if kind == "liveSpeakers" and self.writer and result.get("meeting") == self.writer.meta["id"]:
+            self.live_speakers = result.get("liveSpeakers")
         if self.error and kind != "assistantMemory":
             self.backend.diagnostics.error("meeting")
         if kind == "assistantMemory":
@@ -909,12 +916,14 @@ class MeetingBridge(QObject):
                        access=access, tools=self.copilot_tools() if enabled and not workspace else [], route=route,
                        focus=focus, length=length, enabled=enabled, workspace=workspace)
 
-    def assistant_copilot(self, mode, question, *, details=False, confirmed=False, exact_resource=False):
+    def assistant_copilot(self, mode, question, *, details=False, confirmed=False, exact_resource=False, archive=False):
         settings = dict(self.backend.settings)
         if not self.lib or self.lib.key != partition(settings):
             raise RuntimeError("Выберите библиотеку профиля.")
         store = memory.MeetingMemory(self.lib)
-        turns = self.backend.meeting.recent_evidence()
+        turns = ([{"text": row["quote"], "source": row["source"], "ref": row["id"], "at": row["at"]}
+                  for row in self.backend.meeting.intelligence.recent()]
+                 if archive else self.backend.meeting.recent_evidence())
         vocabulary = self._dictionary() if mode == "copilot" else []
         _, scope = self.backend.agent.identity()
         access = self.live_sources
@@ -1100,7 +1109,11 @@ class MeetingBridge(QObject):
         self._recording_title()
         try:
             try:
-                self.backend.session.audio.detach()
+                try:
+                    if writer.live_settings:
+                        self.backend.stop_archive_live()
+                finally:
+                    self.backend.session.audio.detach()
             finally:
                 meta = writer.finish()
             if closing:
@@ -1109,8 +1122,6 @@ class MeetingBridge(QObject):
                 raise RuntimeError("Запись слишком короткая. Не удалось получить аудио.")
             lib = self.lib
             self.message = "Встреча сохранена. После протокола проверьте решения и поручения в разделе «Память»."
-            if writer.problem:
-                self.error = writer.problem
             self.current = meta
             self.query = ""
             if meta["format"] == "flac":
@@ -1122,6 +1133,35 @@ class MeetingBridge(QObject):
             self.error = _safe_error(exc)
         if not closing:
             self.rows = self.lib.search(self.query)
+
+    def _live_speaker_snapshot(self):
+        writer = self.writer
+        engine = self.options.options["engine"]
+        if not writer or writer.started is None or engine not in ("sherpa", "nemo"):
+            raise RuntimeError("Для списка спикеров выберите локальный Sherpa-ONNX или Nemotron в настройках обработки.")
+        source = "sys" if "sys" in writer.sources else "mic"
+        options = self.options.runtime()
+        self.live_speakers = None
+
+        def work(token, progress):
+            with tempfile.TemporaryDirectory() as folder:
+                audio = Path(folder) / "snapshot.wav"
+                at, duration = writer.copy_recent_audio(source, audio)
+                tuned = resources.admitted(options, token, progress)
+                intervals = diarization.intervals(diarization.run(engine, audio, tuned, token, progress), duration)
+            speakers = list(dict.fromkeys(row["speaker"] for row in intervals))
+            return {"meeting": writer.meta["id"], "liveSpeakers": {"names": speakers, "source": source,
+                    "from": round(at), "to": round(at + duration)}, "message": "Список спикеров обновлён"}
+
+        self._run("liveSpeakers", "Определяю спикеров локально", work)
+
+    def _start_live_preview(self, writer, *, resume=False):
+        if not writer.live_settings:
+            return
+        try:
+            self.backend.start_archive_live(writer.live_settings, writer.sources, resume=resume)
+        except (RuntimeError, ValueError, OSError):
+            self.error = "Live STT не запустился. Запись на диск продолжается."
 
     def close(self):
         self._ticket += 1
@@ -1414,19 +1454,30 @@ class MeetingBridge(QObject):
         if action == "stopPreview":
             self.stop_preview()
             return
-        if self.token:
+        if self.token and not (self.writer and action in ("pause", "resume", "finish")):
             raise RuntimeError("Дождитесь завершения операции.")
         self.message = self.error = ""
         if self.writer:
             if action == "pause":
-                capture.detach()
+                try:
+                    if self.writer.live_settings:
+                        self.backend.stop_archive_live()
+                finally:
+                    capture.detach()
                 self.message = "Запись встречи на паузе"
             elif action == "resume":
                 if self.writer.started is None:
                     capture.attach(self.writer, config)
+                    self._start_live_preview(self.writer, resume=True)
                 self.message = "Идёт запись на диск"
             elif action == "finish":
                 self._finish()
+            elif action == "liveSpeakers":
+                self._live_speaker_snapshot()
+            elif action == "smartAsk":
+                if not self.writer.live_settings:
+                    raise RuntimeError("Оперативная расшифровка этой встречи не включена.")
+                self.backend.ask_archive(data)
             elif action != "refresh":
                 raise RuntimeError("Сначала завершите запись встречи.")
             if action in ("pause", "resume"):
@@ -1455,6 +1506,16 @@ class MeetingBridge(QObject):
                 raise RuntimeError("Завершите запись голосового образца.")
             self.stop_preview()
             sources = [k for k in ("mic", "sys") if data.get(k) is True]
+            live_settings = None
+            if data.get("live") is True:
+                if data.get("liveConfirmed") is not True:
+                    raise RuntimeError("Подтвердите отправку звука выбранному сервису Live STT.")
+                if capture.running or self.backend.session.is_generating:
+                    raise RuntimeError("Остановите суфлёр или завершите текущий ответ перед Live STT встречи.")
+                live_settings = self._prepare_stt(config, "")
+                if (live_settings.get("stt_processing_mode") != "live" or
+                        live_settings.get("stt_api_type") == "idp" or live_settings.get("stt_full_repass")):
+                    raise RuntimeError("Выберите профиль Live STT без второго прохода. Итоговый файл обрабатывается отдельно.")
             source_id = data.get("application")
             source = None
             if source_id is not None:
@@ -1462,6 +1523,7 @@ class MeetingBridge(QObject):
                 if not source or "sys" not in sources or not application_audio.supported():
                     raise RuntimeError("Обновите список и выберите приложение для дорожки SYS.")
             writer = Recorder(lib, data.get("title", ""), sources, fmt)
+            writer.live_settings = live_settings
             if source:
                 writer.application, writer.application_name = source["id"], source["name"]
             try:
@@ -1470,9 +1532,11 @@ class MeetingBridge(QObject):
                 writer.finish()
                 raise
             self.writer = writer
+            self.live_speakers = None
             self._recording_title()
             self.current = self.answer = None
             self.message = "Идёт запись на диск"
+            self._start_live_preview(writer)
             return
         if action == "folder":
             path = QFileDialog.getExistingDirectory(self.backend.parent(), "Где хранить встречи", str(lib.parent))

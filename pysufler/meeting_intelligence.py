@@ -27,13 +27,14 @@ _CONTINUATION = re.compile(r"^(?:перед|после|чтобы|для|до|б
 _ILLUSTRATION = re.compile(r"^(?:для|в)\s+(?:(?:эт\w+|данн\w+|учебн\w+)\s+){0,3}"
                            r"(?:иллюстрац\w*|демонстрац\w*|пример\w*)\b", re.I)
 _QUESTION = {
-    "mine": re.compile(r"\b(?:поручи\w*|сделать|выполнить)\s+мне\b|\bмне\s+(?:поручи\w*|нужно|надо)\b|\bчто я должен\w*\b", re.I),
+    "mine": re.compile(r"\b(?:поручи\w*|сделать|выполнить|назначены)\s+мне\b|\bмне\s+(?:поручи\w*|нужно|надо)\b|\bчто я должен\w*\b", re.I),
     "decision": re.compile(r"\b(?:какие решения|что (?:мы )?(?:решили|согласовали))\b", re.I),
     "action": re.compile(r"\b(?:что (?:ещ[её] )?осталось (?:сделать|выполнить)|какие поручения)\b", re.I),
-    "question": re.compile(r"\b(?:открытые вопросы|вопросы (?:остались|ещ[её])|что осталось открытым)\b", re.I),
+    "question": re.compile(r"\b(?:открытые вопросы|вопросы (?:остались|ещ[её])|что осталось (?:открытым|нереш[её]нным))\b", re.I),
     "proposal": re.compile(r"\bкто\s+(?:это\s+)?предложил\w*\b", re.I),
     "deadline": re.compile(r"\b(?:какие сроки|сроки были|к какому сроку|сроки\?)", re.I),
     "recent": re.compile(r"\bпоследние\s+(?:пять|5)\s+минут\b", re.I),
+    "discussed": re.compile(r"\b(?:что (?:мы )?уже обсудили|что (?:мы )?обсудили|о ч[её]м говорили)\b", re.I),
 }
 _PAST = re.compile(r"\b(?:раньше|ранее|прошл\w*|предыдущ\w*|в памяти)\b", re.I)
 MEMORY_KINDS = {"decision": "decision", "action": "task", "question": "question", "deadline": "milestone"}
@@ -240,7 +241,7 @@ class LiveMeeting:
         mentions = [turn for _, turn, group in self.turns.values() if selected and any(
             row["kind"] == "task" and row["text"] == selected for row in group)][-12:]
         self._view = {"events": events, "tasks": tasks, "selected": selected, "mentions": mentions,
-                      "topic": theme, "highlights": notes[-3:], "turns": len(self.turns)}
+                      "topic": theme, "highlights": notes[-3:], "turns": len(self.turns), "recent": self.recent()}
         return self._view
 
     def quick(self, question, owner, previous="", details=False, *, role=""):
@@ -253,6 +254,13 @@ class LiveMeeting:
             return None
         if kind == "mine" and not (owner or role):
             return kind, [], "Укажите имя или роль в настройках активного AI-профиля."
+        if kind == "discussed":
+            events = [row for row in self.view()["events"]
+                      if row["kind"] in ("topic", "decision", "action", "question", "blocker")]
+            if not events:
+                events = [{"kind": "recent", "text": turn["quote"], "ref": turn, "confirmed": False}
+                          for turn in self.recent()]
+            return kind, events[-(12 if details else 3):], "В текущей встрече пока нет завершённых реплик."
         if kind == "recent":
             turns = [turn for _, turn, _ in self.turns.values() if turn["at"] is not None]
             latest = max((turn["end"] for turn in turns), default=0)
@@ -278,6 +286,9 @@ class LiveMeeting:
             # Only explicit same-task later evidence removes an item from quick answers.
             filtered = [row for row in filtered if not self._resolved(row, kind)]
         return kind, filtered[-(12 if details else 3):], "В текущих репликах подходящие сведения не найдены."
+
+    def recent(self):
+        return [turn for _, turn, _ in list(self.turns.values())[-30:]]
 
     def _resolved(self, row, kind):
         ids = set(row.get("tasks", ()))

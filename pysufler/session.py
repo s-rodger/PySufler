@@ -72,7 +72,14 @@ class SessionController:
         self._spawn(self._stop_at_limit, generation)
 
     def _stop_at_limit(self, generation):
-        self.stop_recording(_generation=generation, _limit=True)
+        with self._capture_lock:
+            if not self.is_current(generation):
+                return
+            if self.settings.get("_archive_live"):
+                self._interrupt()
+                self.on_status(self.generation, "Оперативное распознавание остановлено. Запись встречи сохраняется отдельно.")
+            else:
+                self._stop_recording(generation, True)
 
     def configure(self, settings):
         with self._capture_lock:

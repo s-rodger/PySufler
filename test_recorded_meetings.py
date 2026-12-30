@@ -166,6 +166,21 @@ class StoreTests(LibraryCase):
             self.assertTrue(np.array_equal(np.frombuffer(f.readframes(RATE), "<i2"),
                                            (left.astype(np.int32) + right) // 2))
 
+    def test_speaker_snapshot_copies_only_recent_checkpointed_frames(self):
+        now = [0.]
+        writer = Recorder(self.lib, "Срез", {"sys"}, "wav", lambda: now[0])
+        writer.resume()
+        now[0] = 2.
+        writer.accept("sys", np.repeat(np.array([100, 200], np.int16), RATE), 2.)
+        meta = writer.finish()
+        original = self.lib.track(meta, "sys")
+        before = original.read_bytes()
+        snapshot = self.root / "tail.wav"
+        self.assertEqual(writer.copy_recent_audio("sys", snapshot, seconds=1), (1., 1.))
+        with wave.open(str(snapshot)) as audio:
+            self.assertEqual(audio.readframes(RATE), b"\xc8\x00" * RATE)
+        self.assertEqual(original.read_bytes(), before)
+
     def test_edits_do_not_allow_client_timestamp_injection(self):
         item = self.meeting()
         _edit(item, {"changes": {"0": {"text": "Исправлено", "speaker": "Анна", "start": -20}}})

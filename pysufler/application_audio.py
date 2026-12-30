@@ -171,6 +171,9 @@ def _sessions(ole):
             if _call(devices, 4, HRESULT, (UINT, C.POINTER(HANDLE)), index, C.byref(device)) >= 0:
                 try:
                     _device_sessions(device, active)
+                except OSError:
+                    # A device can disappear while Windows enumerates sessions.
+                    continue
                 finally:
                     _release(device)
         return active
@@ -260,8 +263,9 @@ def discover():
         except OSError:
             continue
         name = APPLICATIONS.get(exe.casefold(), PureWindowsPath(exe).stem)
+        browser = exe.casefold() in BROWSERS
         result.append(dict(id=f"{pid}:{created}", name=name, pid=pid, active=on,
-                           browser=exe.casefold() in BROWSERS))
+                           browser=browser, conference=exe.casefold() in APPLICATIONS and not browser))
     return sorted(result, key=lambda row: (not row["active"], row["name"].casefold(), row["pid"]))[:128]
 
 
@@ -400,6 +404,7 @@ def _read_packets(reader, process, stop, deliver):
                    C.byref(flags), C.byref(counter), C.byref(ticks))
         _check(hr)
         if not frames.value:
+            stop.wait(.01)
             continue
         try:
             shape = (frames.value, CHANNELS)

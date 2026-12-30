@@ -451,6 +451,9 @@ class WebBackend(QObject):
     def _transcript(self, generation, text, final):
         if self.session.is_current(generation):
             self.state["transcript"] = text
+            if generation == getattr(self, "_smart_generation", None):
+                self._emit({"transcript": text})
+                return
             if not self.state["questionEdited"] and not self.state["dialogue"]:
                 effective = self._correct_stt(text, preview=not final)
                 self.state["question"] = effective
@@ -858,6 +861,64 @@ class WebBackend(QObject):
         if hasattr(self, "library"):
             self.library.live_sources.revoke()
             self.library.live_sources.focus = ""
+
+    def start_archive_live(self, settings, sources, *, resume=False):
+        if self.session.audio.running or self.session.is_generating or self.state["dialogue"]:
+            raise RuntimeError("Остановите суфлёр, диалог или текущий ответ перед запуском Live STT встречи.")
+        if not resume:
+            grants = self.library.live_sources
+            self.meeting = self._meeting_context()
+            self._intelligence_followup = ""
+            self._meeting_flush.clear()
+            self.state.update(transcript="", answer="", memoryAnswer=None)
+            grants.revoke()
+            grants.focus = ""
+        self._cancel_stt_probe()
+        started = time.monotonic()
+        runtime = {**settings, "save_history": False, "_meeting_split_sources": True,
+                   "_dialogue": False, "_dialogue_barge": False, "_archive_live": True,
+                   "mic_enabled": "mic" in sources, "system_audio_enabled": "sys" in sources}
+        if settings.get("stt_live_tiny_url"):
+            if settings.get("connection_scope") != "personal":
+                raise RuntimeError("Отдельный TinyASR Live доступен только в личном профиле.")
+            runtime.update(whisper_url=settings["stt_live_tiny_url"], stt_api_type="tinyasr",
+                           stt_model="tinyasr-en-ru-uk", stt_vad=None, stt_live_tiny_url="")
+        self.session.start_recording(runtime)
+        self._smart_generation = self.session.generation
+        self.meeting.new_capture(started)
+        self._record_started = started
+        self.state["stt"] = {"state":"listening", "message":"Live STT встречи", "seconds":None}
+
+    def stop_archive_live(self):
+        if getattr(self, "_smart_generation", None) is None:
+            return
+        self.session.interrupt()
+        self._smart_generation = None
+        self.meeting.flush()
+        self._meeting_flush.clear()
+        self.state["stt"] = {"state":"idle", "message":"Live STT встречи остановлен", "seconds":None}
+
+    def ask_archive(self, data):
+        question = data.get("question")
+        if not isinstance(question, str) or not 1 <= len(question.strip()) <= 1600:
+            raise RuntimeError("Введите вопрос до 1600 символов.")
+        question = question.strip()
+        details = data.get("details") is True
+        if data.get("sources") is True:
+            if data.get("confirmed") is not True:
+                raise RuntimeError("Подтвердите запрос к разрешённым источникам.")
+            if self.session.is_generating:
+                raise RuntimeError("Дождитесь текущего ответа.")
+            self.library.assistant_copilot("copilot", question, details=details, confirmed=True, archive=True)
+        elif self._quick_meeting_answer(question, details=details, explicit=True):
+            return
+        elif self.session.is_generating:
+            raise RuntimeError("Дождитесь текущего ответа.")
+        elif data.get("history") is True:
+            self.library.assistant_memory("memory", question, local_only=True, details=details)
+        else:
+            self.library.assistant_copilot("current", question, details=details, archive=True)
+        self.state.update(question=question, questionEdited=True, answer="", memoryAnswer=None)
 
     def _quick_meeting_answer(self, question, *, details=False, explicit=False):
         live = self.meeting.intelligence
@@ -1540,6 +1601,8 @@ class WebBackend(QObject):
             self.agent.cancel()
             self.session.cancel_answer()
         elif action in ("session:clear", "meeting:new", "conversation:new"):
+            if getattr(self, "_smart_generation", None) is not None:
+                raise RuntimeError("Сначала остановите оперативную расшифровку встречи.")
             if action == "conversation:new" and (self.session.audio.running or self.session.is_generating):
                 raise RuntimeError("Остановите запись или ответ перед началом нового разговора.")
             if action == "meeting:new" and self.session.audio.running:
@@ -1581,6 +1644,8 @@ class WebBackend(QObject):
                 self._request_answer("Объясни предыдущий ответ подробнее.", automatic=True,
                                      details=True, dialogue_turn=True)
         elif action in ("record:toggle", "record:voiceQuestion"):
+            if getattr(self, "_smart_generation", None) is not None:
+                raise RuntimeError("Управляйте оперативной расшифровкой в разделе «Совещания».")
             voice = action == "record:voiceQuestion"
             if self.session.audio.running:
                 if voice and not self.state["voiceQuestion"]:

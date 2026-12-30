@@ -236,6 +236,7 @@ class Recorder:
     """Bounded callback queue. The writer aligns silent WASAPI intervals to MIC."""
     def __init__(self, library, title, sources, fmt, clock=time.monotonic):
         self.library, self.sources = library, set(sources)
+        self.live_settings = None
         if not self.sources or not self.sources <= {"mic", "sys"}:
             raise RuntimeError("Выберите хотя бы один источник записи.")
         self.clock = clock
@@ -292,6 +293,20 @@ class Recorder:
         if self.problem:
             raise RuntimeError(self.problem)
         return self.meta
+
+    def copy_recent_audio(self, source, destination, seconds=35):
+        """Copy the checkpointed WAV tail without locking or stopping its writer."""
+        with wave.open(str(self.library.path(self.meta["id"]) / self.meta["tracks"][source]), "rb") as audio:
+            length = min(audio.getnframes(), RATE * seconds)
+            if length < RATE:
+                raise RuntimeError("Дождитесь хотя бы секунды записи.")
+            start = audio.getnframes() - length
+            audio.setpos(start)
+            pcm = audio.readframes(length)
+        with wave.open(str(destination), "wb") as target:
+            target.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
+            target.writeframes(pcm)
+        return start / RATE, len(pcm) / (RATE * 2)
 
     def _write(self):
         streams = {}
