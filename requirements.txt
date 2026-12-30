@@ -10,3 +10,6 @@ httpx==0.28.1
 jsonschema==4.26.0
 cryptography==51.0.1
 pypdf==7.4.2
+icalendar==6.3.2
+python-dateutil==2.9.0.post0
+tzdata==2026.6

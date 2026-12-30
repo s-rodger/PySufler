@@ -2765,9 +2765,9 @@ def main():
     if ICON_PATH.exists():
         app.setWindowIcon(QIcon(str(ICON_PATH)))
     app.setStyle("Fusion")
-    win = ModernMeetingHelperGui()
-    win.show()
-    app.exec()
+    import config_manager as config
+    from pysufler.instance_guard import run_desktop
+    return run_desktop(app, config.APP_DIR, ModernMeetingHelperGui)
 
 
 if __name__ == "__main__":

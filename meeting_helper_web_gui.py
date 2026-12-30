@@ -31,17 +31,16 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == "--diarization-worker":
         from pysufler.diarization_worker import run_cli as diarize
         raise SystemExit(diarize(sys.argv[2:]))
-    if getattr(sys, "frozen", False):
-        import os
-        from pysufler.app_info import appdata_base, appdata_namespace, build_info
+    import os
+    from pysufler.app_info import appdata_base, appdata_namespace, build_info
 
-        os.environ["APPDATA"] = str(appdata_base() / appdata_namespace(build_info()["version"]))
+    os.environ["APPDATA"] = str(appdata_base() / appdata_namespace(build_info()["version"]))
     if "--classic" in sys.argv:
         sys.argv.remove("--classic")
         from meeting_helper_modern_gui import main as launch
     else:
         from pysufler.web_window import main as launch
-    launch()
+    return launch()
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -1,4 +1,4 @@
-# PySufler 2.6.1 distribution notices
+# PySufler 2.7 Preview 3 distribution notices
 
 The PySufler application code is MIT. The license text is supplied in this directory.
 
@@ -10,5 +10,7 @@ The Windows builds dynamically load Qt 6.11.1, PySide6 and Shiboken. The Qt comp
 - [Qt for Python licenses](https://doc.qt.io/qtforpython-6/licenses.html)
 
 The dynamic libraries in the portable distribution are separate files. Their licenses continue to apply when changing or replacing these files for debugging library modifications. See the accompanying dependency license files and upstream notices.
+
+The local calendar importer uses icalendar (BSD-2-Clause), python-dateutil (Apache-2.0 or BSD-3-Clause), six (MIT), and tzdata (Apache-2.0 for the Python packaging, with IANA time zone data under its upstream terms). The bundled license files accompany the Windows packages.
 
 The distribution does not include TinyASR executables or weights, Sherpa or Nemotron weights, server TTS engines or model weights, or private speech samples. Any additional component obtained separately retains its own terms.

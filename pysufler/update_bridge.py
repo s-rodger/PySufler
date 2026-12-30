@@ -117,7 +117,8 @@ class UpdateBridge(QObject):
 
     def _idle(self):
         host = self.host
-        if (host.library.writer or host.library.token or host.session.is_generating or host.speech.busy()
+        if (host.library.writer or host.library.token or getattr(host.library,"batch_active",None)
+                or getattr(host.library,"batch_running",False) or host.session.is_generating or host.speech.busy()
                 or host.session.audio.running or host.state.get("dialogue") or host.sample_recorder.active
                 or host.agent.pending or any(row["state"] == "checking" for row in
                                              host.agent.store.snapshot(*host.agent.identity())["connections"])):
@@ -214,7 +215,7 @@ class UpdateBridge(QObject):
                 from .app_info import appdata_base
                 env = {**os.environ,"APPDATA":str(appdata_base())}
                 subprocess.Popen([str(target),"--wait-for-pysufler",str(os.getpid())],cwd=target.parent,env=env)
-                QTimer.singleShot(0,self.host.parent().close)
+                self.host.parent().close()
         else:
             raise ValueError("Неизвестная операция обновления.")
         return True

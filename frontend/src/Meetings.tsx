@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, ArrowUpRight, AudioLines, BookOpen, Check, ChevronRight, Circle, Clock3, Download, FileAudio,
+import { ArrowLeft, ArrowUpRight, AudioLines, BookOpen, CalendarDays, Check, ChevronRight, Circle, Clock3, Download, FileAudio,
   FileText, FolderOpen, Headphones, ListChecks, LoaderCircle, LockKeyhole, MessageSquare, Mic, Monitor,
   Pause, Pencil, Play, RotateCcw, Save, Search, Send as SendIcon, Sparkles, Square, Upload, Users, X, AppWindow, Globe, RefreshCw } from 'lucide-react'
 import { Button, Combo, Confirm, Field, IconButton, Toggle } from './components'
-import type { Evidence, Library, MeetingFile, MeetingStage, Recording, Segment, Send, State } from './types'
+import type { CalendarEvent, Evidence, Library, MeetingFile, MeetingStage, Recording, Segment, Send, State } from './types'
 import { SafeMarkdown } from './Markdown'
 import { MeetingDictionary, ProcessingOptions } from './MeetingProcessing'
 import { MeetingSpeakers, SpeakerBadge } from './MeetingSpeakers'
@@ -12,7 +12,7 @@ import { MeetingQueue } from './MeetingQueue'
 import { ArchivedIntelligence, SmartMeetingPanel } from './MeetingIntelligence'
 
 type Props = {state:State; send:Send}
-type Tab = 'record'|'library'|'ask'|'queue'
+type Tab = 'record'|'library'|'ask'|'queue'|'calendar'
 type Seek = {at:number; index:number}
 type Dialog = {title:string; body:string; action:string; run:()=>void; destructive?:boolean}
 const time = (value:number) => {
@@ -55,9 +55,64 @@ function Track({label,sys,checked,toggle,level,locked,paused}:{label:string;sys:
   </div>
 }
 
-function RecorderView({state,send,lib,visible}:{state:State;send:Send;lib:Library;visible:boolean}){
+function planned(event:CalendarEvent) {
+  if(event.allDay)return new Date(event.start+'T00:00:00').toLocaleDateString('ru-RU')+' · Весь день'
+  if(event.timeUncertain)return event.start.replace('T',' ').slice(0,16)+' · '+event.timeZone+' не распознан'
+  return date(event.start)+(event.end?' — '+new Date(event.end).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'}):'')
+}
+
+function CalendarPanel({events,busy,send,prepare,confirm}:{events:CalendarEvent[];busy:boolean;send:Send;
+  prepare:(event:CalendarEvent)=>void;confirm:(dialog:Dialog)=>void}){
+  const [offset,setOffset]=useState(0)
+  const now=Date.now(),pageSize=12
+  const future=(event:CalendarEvent)=>{
+    if(event.timeUncertain)return false
+    const end=event.end||event.start
+    return Date.parse(event.allDay?end+'T00:00:00':end)+(event.allDay&&!event.end?86400000:0)>=now
+  }
+  const ordered=[...events].sort((a,b)=>{
+    const aNext=future(a),bNext=future(b)
+    if(aNext!==bNext)return aNext?-1:1
+    return aNext?Date.parse(a.start)-Date.parse(b.start):Date.parse(b.start)-Date.parse(a.start)
+  })
+  const start=Math.min(offset,Math.max(0,Math.floor((events.length-1)/pageSize)*pageSize))
+  const upcoming=ordered.find(future)
+  return <section className="calendar-panel" aria-label="Календарь совещаний">
+    <div className="rec-buttons">
+      <Button variant="primary" disabled={busy} onClick={()=>{setOffset(0);void send('library:calendarImport')}}><Upload size={15}/>Импортировать ICS</Button>
+      {!!events.length&&<Button variant="ghost" disabled={busy} onClick={()=>confirm({
+        title:'Очистить локальный календарь?',body:'Импортированные события будут удалены из приложения. Исходные ICS и записи встреч сохранятся.',
+        destructive:true,action:'Очистить',run:()=>{setOffset(0);void send('library:calendarClear',{confirmed:true})}
+      })}>Очистить календарь</Button>}
+    </div>
+    {!events.length&&<p className="hint">Импортируйте файл календаря, чтобы подготовить карточку встречи.</p>}
+    {ordered.slice(start,start+pageSize).map(event=><article key={event.id} className="calendar-event">
+      <div>
+        <h3>{event.title}</h3>
+        <small>{[planned(event),event.platform,event.id===upcoming?.id?'Ближайшая встреча':''].filter(Boolean).join(' · ')}</small>
+        {!!event.invitees.length&&<details><summary>Приглашены · {event.invitees.length}</summary>
+          <ul>{event.invitees.map(name=><li key={name}>{name}</li>)}</ul></details>}
+      </div>
+      <div className="rec-buttons">
+        <Button disabled={busy} onClick={()=>prepare(event)}>Подготовить запись</Button>
+        {event.host&&<Button variant="ghost" disabled={busy} onClick={()=>confirm({
+          title:'Открыть конференцию в браузере?',body:`В браузере откроется ссылка из календаря на ${event.host}. Нажмите «Открыть», чтобы продолжить.`,
+          action:'Открыть',run:()=>void send('library:calendarOpen',{id:event.id,confirmed:true})
+        })}>Открыть конференцию <ArrowUpRight size={14}/></Button>}
+      </div>
+    </article>)}
+    {events.length>pageSize&&<div className="rec-buttons">
+      <Button disabled={start===0} onClick={()=>setOffset(start-pageSize)}>Назад</Button>
+      <small>{start+1}–{Math.min(start+pageSize,events.length)} из {events.length}</small>
+      <Button disabled={start+pageSize>=events.length} onClick={()=>setOffset(start+pageSize)}>Далее</Button>
+    </div>}
+  </section>
+}
+
+function RecorderView({state,send,lib,visible,schedule,clearSchedule}:{state:State;send:Send;lib:Library;
+  visible:boolean;schedule:CalendarEvent|null;clearSchedule:()=>void}){
   const c=state.capture
-  const [title,setTitle]=useState(''),[format,setFormat]=useState('wav')
+  const [title,setTitle]=useState(schedule?.title||''),[format,setFormat]=useState('wav')
   const [mic,setMic]=useState(state.config.mic_enabled), [sys,setSys]=useState(state.config.system_audio_enabled)
   const [mode,setMode]=useState('system'), [application,setApplication]=useState('')
   const [live,setLive]=useState(false),[approveLive,setApproveLive]=useState(false)
@@ -66,9 +121,11 @@ function RecorderView({state,send,lib,visible}:{state:State;send:Send;lib:Librar
   const selected=apps.find(source=>source.id===application)
   const scoped=sys&&mode==='application'
   const active=!!c?.active, disabled=!!lib.busy||active
-  const suggested=apps.find(source=>source.active&&source.conference)
+  const suggested=apps.find(source=>source.active&&source.conference&&source.name===schedule?.platform)
+    ||apps.find(source=>source.active&&source.conference)
   const stt=state.sttProfiles?.profiles.find(p=>p.id===(lib.processing?.stt||state.sttProfiles?.activeId))
   const start=(liveConfirmed=false)=>send('library:start',{title,mic,sys,format,...(live?{live,liveConfirmed}:{}),
+    ...(schedule?{calendarEvent:schedule.id}:{}),
     ...(scoped?{application:selected?.id}:{})})
   useEffect(()=>{
     if(visible&&lib.applicationAudio&&!scanned.current&&!active&&!lib.busy){
@@ -82,6 +139,10 @@ function RecorderView({state,send,lib,visible}:{state:State;send:Send;lib:Librar
     {active?<div className="live-title"><h2>{c.title}</h2><strong>{time(c.seconds)}</strong></div>:
       <div className="rec-name"><Field label="Название встречи"><input maxLength={180} value={title} onChange={e=>setTitle(e.target.value)} placeholder="Например, планирование недели"/></Field>
         <Field label="Формат"><Combo label="Формат записи" disabled={disabled} options={formats} value={format} onChange={setFormat}/></Field></div>}
+    {!active&&schedule&&<div className="rec-buttons">
+      <CalendarDays size={16}/><small>{planned(schedule)}{schedule.platform&&` · ${schedule.platform}`}</small>
+      <Button variant="ghost" disabled={disabled} onClick={clearSchedule}>Отвязать событие</Button>
+    </div>}
     <div className="rec-tracks">
       <Track label="Микрофон" sys={false} checked={active?c.sources.includes('mic'):mic} toggle={setMic} locked={active} paused={!!c?.paused} level={c?.micLevel||0}/>
       <Track label={active&&c.application?'Звук приложения':'Системный звук'} sys checked={active?c.sources.includes('sys'):sys} toggle={setSys} locked={active} paused={!!c?.paused} level={c?.sysLevel||0}/>
@@ -132,6 +193,7 @@ function RecorderView({state,send,lib,visible}:{state:State;send:Send;lib:Librar
 export function Meetings({state,send,visible}:{visible:boolean}&Props){
   const lib=state.library
   const [tab,setTab]=useState<Tab>('record'),[query,setQuery]=useState(''),[question,setQuestion]=useState('')
+  const [schedule,setSchedule]=useState<CalendarEvent|null>(null)
   const [listPage,setListPage]=useState(0)
   const [chosen,setChosen]=useState<Map<string,string>>(new Map()), [prompt,setPrompt]=useState<Dialog|null>(null)
   const [pendingSeek,setPendingSeek]=useState<Seek|null>(null)
@@ -148,11 +210,11 @@ export function Meetings({state,send,visible}:{visible:boolean}&Props){
   },[visible,lib,send,recording])
   useEffect(()=>{
     if(recording)setTab('record')
-    if(!recording&&wasRecording.current){setTab('library');setQuery('')}
+    if(!recording&&wasRecording.current){setTab('library');setQuery('');setSchedule(null)}
     wasRecording.current=recording
   },[recording])
   useEffect(()=>{
-    setChosen(new Map());setQuery('');setQuestion('');setPrompt(null);setPendingSeek(null);setUnsaved(false)
+    setChosen(new Map());setQuery('');setQuestion('');setPrompt(null);setPendingSeek(null);setUnsaved(false);setSchedule(null)
   },[lib?.folder])
   useEffect(()=>{if(!visible&&state.capture?.playing)void send('library:stopPreview')},[visible,state.capture?.playing,send])
   useEffect(()=>{if(lib?.current)setTab('library')},[lib?.current?.id])
@@ -185,7 +247,7 @@ export function Meetings({state,send,visible}:{visible:boolean}&Props){
   return <div className="archive-page" hidden={!visible}>
     <div className="archive-head">
       <div className="archive-tabs" aria-label="Работа со встречами">
-        {([['record','Запись',AudioLines],['library','Библиотека',BookOpen],['ask','Вопрос по встречам',MessageSquare],['queue','Очередь',ListChecks]] as const).map(([id,title,Icon])=>
+        {([['record','Запись',AudioLines],['calendar','Календарь',CalendarDays],['library','Библиотека',BookOpen],['ask','Вопрос по встречам',MessageSquare],['queue','Очередь',ListChecks]] as const).map(([id,title,Icon])=>
           <button key={id} disabled={busy||recording} aria-pressed={tab===id} onClick={()=>change(id)}><Icon size={16}/>{title}</button>)}
       </div>
       <span className="archive-scope" title={active.name}><LockKeyhole size={14}/><span>{active.name}</span></span>
@@ -194,8 +256,11 @@ export function Meetings({state,send,visible}:{visible:boolean}&Props){
       {busy?<LoaderCircle className="spin" size={17}/>:lib.error||cancelled?<Circle size={13}/>:<Check size={16}/>}
       <span>{lib.error||lib.message}</span>{busy&&<Button onClick={()=>void send('library:cancel')}>Отменить</Button>}
     </div>}
-    {tab==='record'&&<RecorderView state={state} send={send} lib={lib} visible={visible}/>}
-    {tab==='queue'&&lib.queue&&!recording?<MeetingQueue queue={lib.queue} send={send} visit={go} disabled={busy}/>:tab==='library'&&current&&!recording?<MeetingDetail key={current.id} visible={visible} state={state} send={send} item={current} lib={lib}
+    {tab==='record'&&<RecorderView key={schedule?.id||'manual'} state={state} send={send} lib={lib} visible={visible}
+      schedule={schedule} clearSchedule={()=>setSchedule(null)}/>}
+    {tab==='calendar'?<CalendarPanel events={lib.calendarEvents||[]} busy={busy} send={send}
+      prepare={event=>{setSchedule(event);change('record')}} confirm={setPrompt}/>:
+    tab==='queue'&&lib.queue&&!recording?<MeetingQueue queue={lib.queue} send={send} visit={go} disabled={busy}/>:tab==='library'&&current&&!recording?<MeetingDetail key={current.id} visible={visible} state={state} send={send} item={current} lib={lib}
       confirm={setPrompt} back={()=>change('library')} setDirty={setUnsaved} initialSeek={pendingSeek}/>:!recording&&<>
       {tab==='ask'&&<section className="ask-box">
         <h2>Вопрос по расшифровкам</h2>
@@ -427,6 +492,11 @@ function MeetingDetail({visible,item,lib,state,send,confirm,back,setDirty,initia
         action:'Удалить',destructive:true,run:()=>void action('delete',{confirmed:true}),
       })}><X size={15}/></IconButton>}
     </div>
+    {!edit&&item.calendar&&<section className="calendar-meeting-card" aria-label="Сведения из календаря">
+      <small>{[planned(item.calendar),item.calendar.platform].filter(Boolean).join(' · ')}</small>
+      {!!item.calendar.invitees.length&&<details><summary>Приглашены по календарю · {item.calendar.invitees.length}</summary>
+        <ul>{item.calendar.invitees.map(name=><li key={name}>{name}</li>)}</ul></details>}
+    </section>}
     {!edit&&!!item.participants.length&&<details className="meeting-participants">
       <summary>Участники · {item.participants.length}</summary>
       <ul>{[...new Set(item.participants)].map(name=><li key={name}><SpeakerBadge name={name}/></li>)}</ul>

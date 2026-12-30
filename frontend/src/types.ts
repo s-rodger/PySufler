@@ -67,6 +67,10 @@ export interface MeetingEntry {
   id:string; title:string; status:string; date:string; duration:number; tracks:Record<string,string>
   transcribed?:boolean; analyzed?:boolean
 }
+export interface CalendarEvent {
+  id:string; title:string; start:string; end:string; allDay:boolean; timeZone:string
+  timeUncertain:boolean; invitees:string[]; platform:string; host:string
+}
 export interface Segment {text:string; speaker:string; start:number|null; end:number|null; at:number; overlap?:string[]; speaker_manual?:boolean; speaker_change?:boolean}
 export interface Evidence {text:string;ref:number;refs?:number[];owner?:string;due?:string;at?:number}
 export type MeetingStage = 'transcribe'|'diarize'|'align'|'dictionary'|'analyze'
@@ -80,6 +84,7 @@ export interface Minutes {
   milestones?:Evidence[]
 }
 export interface MeetingFile extends MeetingEntry {
+  calendar?:CalendarEvent|null
   participants:string[]; segments:Segment[]; minutes?:Minutes|null; warnings:string[]; diarized:boolean; selection:string
   hasOriginal?:boolean; speakerCounts?:{speaker:string; first:number; intervals:number; seconds?:number|null}[]
   diarization_engine?:string; canUndoSpeaker?:boolean
@@ -132,6 +137,7 @@ export interface Library {
   applicationAudio?:boolean
   audioApplications?:{id:string;name:string;pid:number;active:boolean;browser:boolean;conference?:boolean}[]
   liveSpeakers?:{names:string[];source:string;from:number;to:number}|null
+  calendarEvents?:CalendarEvent[]
   queue?:MeetingQueueState
   dictionary?:DictionaryEntry[]
   suggestions?:{index:number; before:string; after:string}[]

@@ -129,7 +129,7 @@ class Library:
                 raise RuntimeError("Каталог встречи не должен быть ссылкой.")
         return directory
 
-    def create(self, title, sources, fmt="wav", importing=False, *, key=None):
+    def create(self, title, sources, fmt="wav", importing=False, *, key=None, calendar=None):
         if not sources or not set(sources) <= set(SOURCES) or fmt not in ("wav", "flac"):
             raise ValueError("Invalid sources")
         now = datetime.now().astimezone()
@@ -138,6 +138,8 @@ class Library:
                     status="importing" if importing else "recording",
                     duration=0, format=fmt, tracks={s: s + ".wav" for s in sorted(sources)},
                     participants=[], segments=[], minutes=None, diarized=False, warnings=[])
+        if calendar:
+            meta["calendar"] = calendar
         self.path(meta["id"]).mkdir(parents=True, exist_ok=False)
         self.save(meta)
         return meta
@@ -234,13 +236,13 @@ class Library:
 
 class Recorder:
     """Bounded callback queue. The writer aligns silent WASAPI intervals to MIC."""
-    def __init__(self, library, title, sources, fmt, clock=time.monotonic):
+    def __init__(self, library, title, sources, fmt, clock=time.monotonic, *, calendar=None):
         self.library, self.sources = library, set(sources)
         self.live_settings = None
         if not self.sources or not self.sources <= {"mic", "sys"}:
             raise RuntimeError("Выберите хотя бы один источник записи.")
         self.clock = clock
-        self.meta = library.create(title, self.sources, fmt)
+        self.meta = library.create(title, self.sources, fmt, calendar=calendar)
         self.elapsed = 0.0
         self.started = None
         self.problem = ""

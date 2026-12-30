@@ -78,6 +78,12 @@
 .meeting-connect>.field{margin-bottom:0}
 .meeting-app-picker{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px}
 .meeting-connect>small{color:var(--muted);overflow-wrap:anywhere}
+.calendar-panel{display:grid;gap:12px;padding:20px;border-radius:17px;background:var(--panel);min-width:0}
+.calendar-event{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:12px;border-top:1px solid var(--line);padding-top:12px;overflow-wrap:anywhere}
+.calendar-event h3{margin:0 0 4px;font-size:1rem}
+.calendar-event small,.calendar-meeting-card>small{color:var(--muted)}
+.calendar-event details,.calendar-meeting-card details{margin-top:5px}
+@media(max-width:980px){.calendar-event{grid-template-columns:minmax(0,1fr)}}
 .rec-buttons .button{min-height:40px;padding-inline:16px}
 .archive-folder{gap:12px;border-top:1px solid var(--line);padding-top:18px}
 .archive-folder b{font-size:13px;font-weight:550}

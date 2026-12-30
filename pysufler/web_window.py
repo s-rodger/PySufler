@@ -5,9 +5,9 @@ import json
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QTimer, QUrl, Qt
+from PySide6.QtCore import QByteArray, QEvent, QTimer, QUrl, Qt
 from PySide6.QtGui import QColor, QIcon
-from PySide6.QtWidgets import QApplication, QMainWindow
+from PySide6.QtWidgets import QApplication, QMainWindow, QMenu, QSystemTrayIcon
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineSettings, QWebEngineUrlRequestInterceptor
 from PySide6.QtWebEngineWidgets import QWebEngineView
@@ -17,6 +17,7 @@ from .profiles import _atomic_json
 from .web_backend import WebBackend
 from .app_info import APP_ID
 from .windows_brand import set_app_id, titlebar_theme
+from .instance_guard import run_desktop, show_existing
 
 ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
 FRONTEND = ROOT / "frontend" / "dist"
@@ -90,6 +91,16 @@ class WebWindow(QMainWindow):
         self.backend.ui.update({k: v for k, v in self.preferences.items()
                                 if k in ("theme", "collapsed", "mode", "topmost", "split", "questionFont", "answerFont", "compactQuestionCollapsed", "quickAnswers", "onboardingDone", "dialogueBarge")})
         self.backend.window_action.connect(self._window_action)
+        self.tray = None
+        if QSystemTrayIcon.isSystemTrayAvailable():
+            self.tray = QSystemTrayIcon(self.windowIcon(), self)
+            self.tray.setToolTip("PySufler")
+            menu = QMenu(self)
+            menu.addAction("Открыть PySufler", lambda: show_existing(self))
+            menu.addAction("Выйти", self.close)
+            self.tray.setContextMenu(menu)
+            self.tray.activated.connect(self._tray_activated)
+            self.tray.show()
         self.view = LocalFileView(self)
         self.profile = QWebEngineProfile(self)  # off-the-record: no cookie/cache profile
         self.profile.setPersistentCookiesPolicy(QWebEngineProfile.NoPersistentCookies)
@@ -136,6 +147,19 @@ class WebWindow(QMainWindow):
     def _screen_changed(self, *_):
         QTimer.singleShot(0, self._fit_screen)
 
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange and getattr(self, "tray", None) and self.isMinimized():
+            QTimer.singleShot(0, self._hide_minimized)
+
+    def _hide_minimized(self):
+        if self.isMinimized():
+            self.hide()
+
+    def _tray_activated(self, reason):
+        if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
+            show_existing(self)
+
     def _save_preferences(self):
         mode = self.backend.ui["mode"]
         self.preferences.update(self.backend.ui)
@@ -179,6 +203,8 @@ class WebWindow(QMainWindow):
         if action == "archive":
             indicator = {"recording": "● Запись встречи", "paused": "Пауза записи"}.get(payload)
             self.setWindowTitle("PySufler — " + indicator if indicator else "PySufler")
+            if self.tray:
+                self.tray.setToolTip(self.windowTitle())
             return
         if action == "close":
             self.close()
@@ -205,8 +231,15 @@ class WebWindow(QMainWindow):
             QTimer.singleShot(300, self.view.reload)
 
     def closeEvent(self, event):
+        if getattr(getattr(self.backend, "updates", None), "busy", "") == "stage":
+            event.ignore()
+            show_existing(self)
+            self.backend._error("Дождитесь сохранения резервной копии и новой версии или отмените подготовку.")
+            return
         self._save_preferences()
         self.backend.close()
+        if self.tray:
+            self.tray.hide()
         event.accept()
 
 
@@ -215,6 +248,4 @@ def main():
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName("PySufler")
     app.setWindowIcon(QIcon(str(ROOT / "meeting_helper.ico")))
-    window = WebWindow()
-    window.show()
-    app.exec()
+    return run_desktop(app, config.APP_DIR, WebWindow)

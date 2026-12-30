@@ -2,7 +2,7 @@
 
 from pathlib import Path
 from importlib.util import find_spec
-from PyInstaller.utils.hooks import collect_dynamic_libs
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
 
 
 a = Analysis(
@@ -11,7 +11,8 @@ a = Analysis(
     binaries=collect_dynamic_libs('sherpa_onnx') if find_spec('sherpa_onnx') else [],
     datas=[('meeting_helper.ico', '.'), ('frontend/dist', 'frontend/dist'), ('assets/stt-probe.wav', 'assets'),
            ('LICENSE', 'licenses'), ('docs/third-party-distribution.md', 'licenses'),
-           ('dist/build-info.json', '.'), ('pysufler/pyannote_worker.py', 'pysufler')],
+           ('dist/build-info.json', '.'), ('pysufler/pyannote_worker.py', 'pysufler')]
+          + collect_data_files('tzdata'),
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

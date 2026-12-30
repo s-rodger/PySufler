@@ -12,6 +12,7 @@ import time
 import weakref
 
 from PySide6.QtCore import QObject, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QFileDialog, QInputDialog, QLineEdit
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
 
@@ -34,6 +35,7 @@ from .optional_models import download_segmentation
 from .memory_query import issue_id
 from .meeting_processing import MeetingProcessing, entries, export_dictionary, hints, load_dictionary, suggest
 from .meeting_store import Library, Recorder, clock_text, lock_record, partition
+from .meeting_calendar import CalendarStore, conference_url
 from .providers import ProviderRegistry, uses_hub
 from .meeting_stt import transcribe
 from .minutes import analyze, ask
@@ -206,6 +208,7 @@ class MeetingBridge(QObject):
 
     def reset(self):
         self.application_sources = []
+        self.calendar_events = []
         self.live_speakers = None
         self._intelligence_review = None
         if hasattr(self, "live_sources"):
@@ -246,6 +249,11 @@ class MeetingBridge(QObject):
         except (ValueError, RuntimeError, OSError, TypeError, AttributeError):
             self.lib = None
             self.error = "Не удалось открыть библиотеку выбранного профиля."
+        if self.lib:
+            try:
+                self.calendar_events = [event.public() for event in CalendarStore(self.lib).events()]
+            except (ValueError, RuntimeError, OSError, TypeError, AttributeError, KeyError):
+                self.error = "Не удалось прочитать локальный календарь. Библиотека встреч доступна."
 
     def state(self):
         current = None
@@ -269,6 +277,7 @@ class MeetingBridge(QObject):
                            canUndoSpeaker=bool(self.current.get("speaker_undo")),
                            workflow=view_workflow,
                            diarization_engine=self.current.get("diarization_engine", ""))
+            current["calendar"] = self.current.get("calendar")
             review = getattr(self, "_intelligence_review", None)
             if review and review[0] is self.current:
                 current["intelligence"] = review[1]
@@ -282,6 +291,7 @@ class MeetingBridge(QObject):
                     speakerVoices=self._speaker_voices(),
                     memory=self.memory_view, memorySeek=self.memory_seek, queue=self._batch_state(),
                     dictionary=self._dictionary(),
+                    calendarEvents=self.calendar_events,
                     applicationAudio=application_audio.supported(), audioApplications=self.application_sources,
                     liveSpeakers=self.live_speakers if self.writer else None,
                     folder=str(self.lib.root) if self.lib else "")
@@ -873,6 +883,8 @@ class MeetingBridge(QObject):
             self.answer = result["answer"]
         if "items" in result:
             self.rows = result["items"]
+        if "calendarEvents" in result:
+            self.calendar_events = result["calendarEvents"]
         if kind in ("import", "compress") and "current" not in result:
             self.rows = self.lib.search(self.query)
         if kind == "assistantMemory":
@@ -1486,6 +1498,33 @@ class MeetingBridge(QObject):
         if action.startswith("memory"):
             self._memory(action, data, lib, config)
             return
+        if action.startswith("calendar"):
+            store = CalendarStore(lib)
+            if action == "calendarImport":
+                file, _ = QFileDialog.getOpenFileName(self.backend.parent(), "Импорт календаря",
+                                                       "", "Календарь iCalendar (*.ics)")
+                if file:
+                    def read_ics(token, _):
+                        count = store.import_file(Path(file), token)
+                        return {"calendarEvents": [event.public() for event in store.events()],
+                                "message": f"Событий в импортированном календаре · {count}"}
+                    self._run("calendarImport", "Читаю локальный файл ICS", read_ics)
+            elif action == "calendarOpen":
+                if data.get("confirmed") is not True:
+                    raise RuntimeError("Подтвердите открытие ссылки в браузере.")
+                event = store.find(data.get("id"))
+                link = conference_url(event.url)
+                url = QUrl(link, QUrl.ParsingMode.StrictMode)
+                if not link or not url.isValid() or not QDesktopServices.openUrl(url):
+                    raise RuntimeError("Не удалось открыть ссылку конференции.")
+            elif action == "calendarClear":
+                if data.get("confirmed") is not True:
+                    raise RuntimeError("Подтвердите очистку импортированного календаря.")
+                store.clear()
+                self.calendar_events = []
+            else:
+                raise RuntimeError("Неизвестное действие календаря.")
+            return
         if action == "audioApplications":
             self._run("audioApplications", "Ищу приложения со звуком",
                       lambda token, _: {"audioApplications": application_audio.discover()})
@@ -1522,7 +1561,10 @@ class MeetingBridge(QObject):
                 source = next((row for row in self.application_sources if row["id"] == source_id), None)
                 if not source or "sys" not in sources or not application_audio.supported():
                     raise RuntimeError("Обновите список и выберите приложение для дорожки SYS.")
-            writer = Recorder(lib, data.get("title", ""), sources, fmt)
+            title = data.get("title", "")
+            event = CalendarStore(lib).find(data["calendarEvent"]) if data.get("calendarEvent") else None
+            writer = Recorder(lib, title or (event.title if event else ""), sources, fmt,
+                              calendar=event.public() if event else None)
             writer.live_settings = live_settings
             if source:
                 writer.application, writer.application_name = source["id"], source["name"]

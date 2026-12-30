@@ -61,6 +61,24 @@ it('показывает обзор сразу и открывает допол�
 })
 
 describe('Локальные совещания',()=>{
+  it('подготавливает карточку из календаря без захвата и открытия ссылки',()=>{
+    const state=fixture(),send=vi.fn().mockResolvedValue(true)
+    state.library={items:[],current:null,error:'',message:'',busy:'',query:'',folder:'qa',
+      codecs:{flac:true,mp4:false},calendarEvents:[{id:'event-one',title:'Планирование QA',
+        start:'2030-01-02T09:00:00+03:00',end:'',allDay:false,timeZone:'Europe/Moscow',timeUncertain:false,
+        platform:'Microsoft Teams',host:'teams.microsoft.com',invitees:['Вера']}]}
+    render(<Meetings visible state={state} send={send}/>)
+    press('Календарь')
+    press('Открыть конференцию')
+    expect(send.mock.calls.some(([name])=>name==='library:calendarOpen')).toBe(false)
+    press('Отмена')
+    press('Подготовить запись')
+    expect((screen.getByDisplayValue('Планирование QA') as HTMLInputElement).value).toBe('Планирование QA')
+    expect(send.mock.calls.some(([name])=>name==='library:start')).toBe(false)
+    press('Записать встречу')
+    expect(send).toHaveBeenLastCalledWith('library:start',expect.objectContaining({calendarEvent:'event-one',title:'Планирование QA'}))
+  })
+
   it('просит отдельно подтвердить отправку фрагментов в Live STT',()=>{
     const send=setup()
     fireEvent.click(screen.getByRole('switch',{name:'Оперативная расшифровка встречи'}))

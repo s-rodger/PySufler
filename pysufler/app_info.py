@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 
-VERSION='2.7.0-preview.2'
+VERSION='2.7.0-preview.3'
 APP_ID='PySufler.Modern.Voice26RC'
 ROOT=Path(getattr(sys,'_MEIPASS',Path(__file__).resolve().parents[1]))
 
@@ -16,12 +16,14 @@ def appdata_base():
     base = Path(os.environ.get("APPDATA") or Path.home())
     return base.parent if base.name.casefold() in {
         "pysufler-2.4", "pysufler-2.5-rc1", "pysufler-2.6", "pysufler-2.6-rc1", "pysufler-2.7",
+        "pysufler-2.7-desktop",
     } else base
 
 
 def appdata_namespace(release):
     if release.startswith("2.7."):
-        return "PySufler-2.7"
+        # The first two previews have no profile lock. They keep their own data namespace.
+        return "PySufler-2.7" if release in ("2.7.0-preview.1", "2.7.0-preview.2") else "PySufler-2.7-Desktop"
     if release.startswith("2.6."):
         return "PySufler-2.6" if "-preview." in release else "PySufler-2.6-RC1"
     return "PySufler-2.5-RC1"
