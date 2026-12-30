@@ -277,7 +277,9 @@ export function Meetings({state,send,visible}:{visible:boolean}&Props){
       confirm={setPrompt} back={()=>change('library')} setDirty={setUnsaved} initialSeek={pendingSeek}/>:!recording&&<>
       {tab==='ask'&&<section className="ask-box">
         <h2>Вопрос по расшифровкам</h2>
-        <p>Выберите встречи этого профиля в списке ниже. Ответ подготовит {active.settings.llm_model}.</p>
+        <p>Выберите встречи этого профиля в списке ниже. {active.settings.llm_model.trim()
+          ? <>Ответ подготовит модель <strong>{active.settings.llm_model}</strong>.</>
+          : 'Чтобы получить ответ, выберите модель в активном AI-профиле.'}</p>
         <div className="chosen-rows">{[...chosen.entries()].map(([id,name])=><button key={id} disabled={busy} aria-label={'Убрать из выбора '+name} title={name} onClick={()=>{const next=new Map(chosen);next.delete(id);setChosen(next)}}><span>{name}</span><X size={14}/></button>)}</div>
         <div className="ask-input"><input maxLength={2500} disabled={busy} aria-label="Вопрос по встречам" placeholder="Например, что решили о сроках?" value={question} onChange={e=>setQuestion(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();submit()}}}/>
           <IconButton label="Задать вопрос" onClick={submit} disabled={busy||!chosen.size||!question.trim()}><SendIcon size={17}/></IconButton>

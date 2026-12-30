@@ -244,9 +244,9 @@ export function MeetingMemory({state,send,visit}:{state:State;send:Send;visit:()
     </Confirm>}
     {tab==='overview'&&<>
       <dl className="memory-metrics">{metrics.map(([key,label])=><div key={key}><dt>{label}</dt><dd>{view?.counts?.[key]??'—'}</dd></div>)}</dl>
-      <div className="rec-buttons"><Combo label="Формат сводки" value={format} onChange={setFormat}
+      <div className="rec-buttons"><div className="memory-export" role="group" aria-label="Экспорт сводки"><Combo label="Формат сводки" value={format} onChange={setFormat}
         options={['docx','md','txt'].map(id=>({id,label:id.toUpperCase()}))}/>
-        <Button disabled={busy||!view?.overview} onClick={()=>void execute('Export',{format,documents:prepDocs,includeMcp:prepMcp},tab,applied)}><Download size={15}/>Экспорт сводки</Button>
+        <Button disabled={busy||!view?.overview} onClick={()=>void execute('Export',{format,documents:prepDocs,includeMcp:prepMcp},tab,applied)}><Download size={15}/>Экспорт сводки</Button></div>
         {!!view?.counts?.pending&&<Button onClick={()=>select('review')} disabled={busy}>Проверить предложения</Button>}</div>
       {(attachments.length>0||availableMcp)&&<details className="processing-card">
         <summary>Материалы к совещанию</summary>

@@ -66,7 +66,7 @@ export function Integrations({state, send}: {state: State; send: Send}) {
       if (connection?.kind === 'stdio') localConfirm(connection,run); else run()
     } catch {setError('Параметры инструмента должны быть корректным JSON-объектом.')}
   }
-  return <div className="settings-content">
+  return <div className="settings-content integrations-page">
     <Section title="Agent" description="Инструменты подключаются явно. Изменения требуют подтверждения.">
       <div className="setting-row"><div><strong>Использовать Agent</strong><p>Источники и этапы работы видны в помощнике.</p></div><Toggle label="Использовать Agent" checked={data.agentEnabled} disabled={pending} onChange={enabled => void perform('agent:toggle',{enabled})}/></div>
       <details><summary>Журнал действий</summary>
@@ -104,11 +104,12 @@ export function Integrations({state, send}: {state: State; send: Send}) {
         </article>)}</div>
       </div>}
     </Section>
-    <Section title="Ручной поиск по источникам" description="Для моделей без tool calling: выберите инструмент чтения и передайте параметры вручную.">
+    <details className="connection-details"><summary>Ручной поиск по источникам</summary>
+      <p className="hint">Выберите разрешённый инструмент чтения и укажите параметры.</p>
       <Field label="Инструмент чтения"><Combo label="Инструмент чтения" disabled={pending || !readTools.length} value={tool} options={readTools} onChange={setTool}/></Field>
       {!readTools.length && <p className="hint">Включите подключение и разрешите хотя бы один инструмент чтения.</p>}
       <div className="stage3-editor"><Field label="Параметры поиска (JSON)"><textarea value={argumentsText} disabled={pending} onChange={e => setArgumentsText(e.target.value)}/></Field></div><Button disabled={pending || !readTools.some(t => t.id === tool)} onClick={search}>Выполнить поиск</Button><AgentContext state={state}/>
-    </Section>
+    </details>
     {error && <p role="alert" className="failed">{error}</p>}
     {confirm && <Confirm title={confirm.title} onCancel={() => setConfirm(null)} onConfirm={confirm.run}><p>{confirm.message || 'Подтвердите изменение настроек интеграции.'}</p></Confirm>}
   </div>

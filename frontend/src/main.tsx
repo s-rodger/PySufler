@@ -5,5 +5,6 @@ import './polish.css'
 import './brand.css'
 import './models.css'
 import './archives.css'
+import './design-system.css'
 
 createRoot(document.getElementById('root')!).render(<App />)

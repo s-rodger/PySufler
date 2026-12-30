@@ -42,7 +42,7 @@ export function IconButton({ label, children, className = '', ...props }: React.
   return <TooltipButton className={`icon-button ${className}`} title={label} aria-label={label} {...props}>{children}</TooltipButton>
 }
 export function Toggle({ checked, onChange, label, title, disabled = false }: {checked: boolean; onChange: (v: boolean) => void; label: string; title?: string; disabled?: boolean}) {
-  return <TooltipButton type="button" className={`toggle ${checked ? 'on' : ''}`} role="switch" aria-checked={checked} aria-label={label} title={title} disabled={disabled} onClick={() => onChange(!checked)}><span /></TooltipButton>
+  return <TooltipButton type="button" className={`toggle ${checked ? 'on' : ''}`} role="switch" aria-checked={checked} aria-label={label} title={title||label} disabled={disabled} onClick={() => onChange(!checked)}><span /></TooltipButton>
 }
 export function Field({ label, hint, children }: {label: string; hint?: string; children: ReactNode}) {
   return <label className="field"><span className="field-label">{label}</span>{children}{hint && <span className="hint">{hint}</span>}</label>

@@ -75,9 +75,13 @@ export function Voice({speech,send,...microphones}: {speech:SpeechState;send:Sen
     <HomeConnection speech={speech} send={send}/>
     <VoiceWizard speech={speech} send={send} {...microphones} phrases={phrases} base={defaults} onClose={()=>{setDraft(current||defaults);setWizard(false)}}/>
   </>
-  return <div className="settings-frame">
+  return <div className="settings-frame voice-frame">
     <div className="settings-scroll">
-    <HomeConnection speech={speech} send={send}/>
+    <Section title="Активный голос" description={engines.find(engine=>engine.id===current?.engine)?.label}>
+      <Field label="Профиль озвучивания"><Combo label="Активный профиль TTS" searchable disabled={recording}
+        value={speech.active} options={speech.profiles.map(p=>({id:p.id,label:p.name}))}
+        onChange={id=>{setDraft(speech.profiles.find(p=>p.id===id)||defaults);void send('speech:select',{id})}}/></Field>
+    </Section>
     {speech.modes&&<Section title="Голосовой режим">
       <Field label="Режим ответов" hint="Модель берётся из текущего AI-профиля. Голос назначается из сохранённых профилей TTS.">
         <Combo label="Режим ответов" disabled={active||recording} value={speech.modes.active}
@@ -101,13 +105,38 @@ export function Voice({speech,send,...microphones}: {speech:SpeechState;send:Sen
         </div>
       </details>
     </Section>}
+    <Section title="Воспроизведение">
+      <div className="form-grid">
+        <div className="field"><span className="field-label">Устройство вывода</span><div className="voice-output"><Combo searchable label="Устройство вывода" value={draft.device}
+          options={[{id:'',label:'Вывод Windows по умолчанию'},...speech.devices.map(d=>({id:d.id,label:d.name}))]} onChange={device=>update({device})}/>
+          <IconButton label="Обновить список устройств" onClick={()=>void send('speech:devices')}><RefreshCw size={15}/></IconButton></div></div>
+        <Field label={`Громкость · ${draft.volume}%`}><input aria-label="Громкость TTS" type="range" min={0} max={100}
+          style={{'--range-progress':`${draft.volume}%`} as CSSProperties}
+          value={draft.volume} onChange={e=>update({volume:Number(e.target.value)})}/></Field>
+        <Field label={`Скорость · ${draft.speed.toFixed(1)}×`}><input aria-label="Скорость TTS" type="range" min={0.6} max={1.8}
+          style={{'--range-progress':`${(draft.speed - .6) / 1.2 * 100}%`} as CSSProperties}
+          step={0.1} value={draft.speed} onChange={e=>update({speed:Number(e.target.value)})}/></Field>
+      </div>
+      <div className="setting-row"><div><strong>Озвучивать готовые ответы автоматически</strong></div><Toggle label="Автоматическое озвучивание" checked={draft.auto} onChange={auto=>update({auto})}/></div>
+      <div className="setting-row"><div><strong>Разрешить виртуальный выход</strong><p>Используйте только если хотите передавать синтетический голос в совещание.</p></div><Toggle label="Разрешить виртуальный выход" checked={draft.virtual} onChange={virtual=>update({virtual})}/></div>
+    </Section>
+    {home&&<Tuning profile={draft} update={update} pcm={speech.home?.pcm}/>}
+    {speech.pronunciation&&<Pronunciation
+      key={speech.pronunciationProfile}
+      work={speech.work} saved={speech.pronunciation} profile={draft} send={send} busy={active||recording}
+      canSpeak={!(remote&&!draft.url.trim())&&!(home&&speech.home?.state!=='online')&&!(owner&&!draft.samples)&&!(remote&&speech.work)}/>}
+    <Section title="Диагностика и прослушивание">
+      <Field label="Тестовый текст"><textarea rows={2} placeholder="Проверка голоса. Помощник готов озвучить ответ." maxLength={8000} value={text} onChange={e=>setText(e.target.value)}/></Field>
+      <div className="setting-row"><div><strong role="status">{speech.message}</strong>
+        <p>В очереди: {speech.queued??0}{speech.synthesisSeconds!=null?` · До первого аудиоблока: ${speech.synthesisSeconds.toLocaleString('ru-RU')} с`:''}</p></div>
+        <div className="speech-controls"><Button disabled={active||recording||(remote&&!draft.url.trim())||(home&&speech.home?.state!=='online')||(owner&&!draft.samples)||(remote&&speech.work)} onClick={()=>void send('speech:test',{text,profile:draft})}><Volume2 size={15}/>Прослушать</Button>
+          <Button disabled={!active} onClick={()=>void send('speech:stop')}><Square size={14}/>Стоп</Button></div></div>
+    </Section>
     {!speech.work&&<div className="voice-entry"><div><strong>Личный голос</strong><p>Запишите 2–3 короткие фразы или послушайте готовый голос.</p></div>
       <div className="voice-actions"><Button disabled={recording||active||!speech.home?.voices?.length} onClick={demo}><Volume2 size={16}/>Демо XTTS</Button>
         <Button disabled={recording||active} variant="primary" onClick={()=>setWizard(true)}><AudioLines size={16}/>Мастер голоса</Button></div></div>}
-    <Section title="Профиль озвучивания" action={<Button disabled={recording} onClick={()=>setDraft({...defaults})}><Plus size={16}/>Добавить</Button>}>
+    <Section title="Голосовые профили" action={<Button disabled={recording} onClick={()=>setDraft({...defaults})}><Plus size={16}/>Добавить</Button>}>
       <div className="form-grid">
-        <div className="field"><span className="field-label">Активный профиль</span><Combo label="Активный профиль TTS" disabled={recording}
-          value={speech.active} options={speech.profiles.map(p=>({id:p.id,label:p.name}))} onChange={id=>{setDraft(speech.profiles.find(p=>p.id===id)||defaults);void send('speech:select',{id})}}/></div>
         <Field label="Название"><input value={draft.name} onChange={e=>update({name:e.target.value})} maxLength={100}/></Field>
         <div className="field"><span className="field-label">Движок</span><Combo label="Движок TTS" options={speech.work?[engines[0]]:engines} disabled={speech.work||draft.id==='windows'||recording||!!draft.samples}
           value={draft.engine} onChange={engine=>update({engine,pcm_stream:engine==='xtts',url:engine==='xtts'?ownerURL:'',voice:'',model:engine==='xtts'?'xtts-v2':'',pcm_rate:24000})}/></div>
@@ -126,22 +155,6 @@ export function Voice({speech,send,...microphones}: {speech:SpeechState;send:Sen
       {remote&&!owner&&!home&&draft.engine!=='piper'&&<div className="setting-row"><div><strong>Потоковый PCM</strong><p>Требуется ответ в формате mono PCM 16 бит.</p></div><Toggle label="Потоковый PCM" checked={draft.pcm_stream} onChange={pcm_stream=>update({pcm_stream})}/></div>}
       {remote&&!owner&&!home&&draft.pcm_stream&&<Field label="Частота PCM, Гц"><input type="number" min={8000} max={96000} value={draft.pcm_rate} onChange={e=>update({pcm_rate:Number(e.target.value)})}/></Field>}
     </Section>
-    <Section title="Воспроизведение">
-      <div className="form-grid">
-        <div className="field"><span className="field-label">Устройство вывода</span><div className="voice-output"><Combo searchable label="Устройство вывода" value={draft.device}
-          options={[{id:'',label:'Вывод Windows по умолчанию'},...speech.devices.map(d=>({id:d.id,label:d.name}))]} onChange={device=>update({device})}/>
-          <IconButton label="Обновить список устройств" onClick={()=>void send('speech:devices')}><RefreshCw size={15}/></IconButton></div></div>
-        <Field label={`Громкость · ${draft.volume}%`}><input aria-label="Громкость TTS" type="range" min={0} max={100}
-          style={{'--range-progress':`${draft.volume}%`} as CSSProperties}
-          value={draft.volume} onChange={e=>update({volume:Number(e.target.value)})}/></Field>
-        <Field label={`Скорость · ${draft.speed.toFixed(1)}×`}><input aria-label="Скорость TTS" type="range" min={0.6} max={1.8}
-          style={{'--range-progress':`${(draft.speed - .6) / 1.2 * 100}%`} as CSSProperties}
-          step={0.1} value={draft.speed} onChange={e=>update({speed:Number(e.target.value)})}/></Field>
-      </div>
-      <div className="setting-row"><div><strong>Озвучивать готовые ответы автоматически</strong></div><Toggle label="Автоматическое озвучивание" checked={draft.auto} onChange={auto=>update({auto})}/></div>
-      <div className="setting-row"><div><strong>Разрешить виртуальный выход</strong><p>Используйте только если хотите передавать синтетический голос в совещание.</p></div><Toggle label="Разрешить виртуальный выход" checked={draft.virtual} onChange={virtual=>update({virtual})}/></div>
-    </Section>
-    {home&&<Tuning profile={draft} update={update} pcm={speech.home?.pcm}/>}
     {owner&&<Section title="Образцы вашего голоса" description="До пяти образцов по 3–30 секунд. Записи хранятся на этом ПК.">
       <div className="voice-prompt"><p>{phrases[phrase]}</p><Button disabled={recording} onClick={()=>setPhrase((phrase+1)%phrases.length)}>Другая фраза</Button></div>
       <div className="setting-row"><span role="status">{recording?`Запись образца · ${speech.recordingSeconds||0} с`:`Добавлено: ${draft.samples} из 5`}</span>
@@ -155,17 +168,10 @@ export function Voice({speech,send,...microphones}: {speech:SpeechState;send:Sen
         </div></li>)}</ul>}
       {!!draft.samples&&<Button disabled={recording||changed} onClick={()=>setConfirm('clear')}>Удалить все образцы</Button>}
     </Section>}
-    <Section title="Диагностика и прослушивание">
-      <Field label="Тестовый текст"><textarea rows={2} placeholder="Проверка голоса. Помощник готов озвучить ответ." maxLength={8000} value={text} onChange={e=>setText(e.target.value)}/></Field>
-      <div className="setting-row"><div><strong role="status">{speech.message}</strong>
-        <p>В очереди: {speech.queued??0}{speech.synthesisSeconds!=null?` · До первого аудиоблока: ${speech.synthesisSeconds.toLocaleString('ru-RU')} с`:''}</p></div>
-        <div className="speech-controls"><Button disabled={active||recording||(remote&&!draft.url.trim())||(home&&speech.home?.state!=='online')||(owner&&!draft.samples)||(remote&&speech.work)} onClick={()=>void send('speech:test',{text,profile:draft})}><Volume2 size={15}/>Прослушать</Button>
-          <Button disabled={!active} onClick={()=>void send('speech:stop')}><Square size={14}/>Стоп</Button></div></div>
-    </Section>
-    {speech.pronunciation&&<Pronunciation
-      key={speech.pronunciationProfile}
-      work={speech.work} saved={speech.pronunciation} profile={draft} send={send} busy={active||recording}
-      canSpeak={!(remote&&!draft.url.trim())&&!(home&&speech.home?.state!=='online')&&!(owner&&!draft.samples)&&!(remote&&speech.work)}/>}
+    {!speech.work&&<details className="connection-details">
+      <summary>Дополнительные подключения</summary>
+      <HomeConnection speech={speech} send={send}/>
+    </details>}
     </div>
     <div className="save-bar"><span>{changed?'Есть несохранённые изменения':'Профиль сохранён'}</span><div>
       <Button disabled={recording||changed||current?.id==='windows'} onClick={()=>setConfirm('delete')}><Trash2 size={16}/>Удалить профиль</Button>

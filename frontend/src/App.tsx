@@ -4,7 +4,7 @@ import { Activity, ArrowLeft, ArrowUpRight, AudioLines, Check, CheckCircle2, Che
   PanelLeftOpen, Pin, Plus, RefreshCw, Search, Settings2, ShieldCheck, Sparkles, Square, Sun, Trash2, Volume2,
   CalendarDays, Info, X, XCircle, SlidersHorizontal, Pencil, Send as SendIcon, ArrowDownToLine } from 'lucide-react'
 import type { Config, Page, Profile, Send, State } from './types'
-import { Button, Combo, Confirm, Field, IconButton, Section, Toggle, TooltipButton } from './components'
+import { Button, Combo, Confirm, Dialog, Field, IconButton, Section, Toggle, TooltipButton } from './components'
 import { availabilityLabels, blockedModel, chatOptions, ModelCatalog, ProfileCard, throughHub } from './ModelCatalog'
 import { HistoryPanel } from './HistoryPanel'
 import { STTProfiles } from './STTProfiles'
@@ -107,7 +107,7 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
       owner={state.profiles.find(p=>p.id===state.activeProfile)?.settings.meeting_owner}
       role={state.profiles.find(p=>p.id===state.activeProfile)?.settings.meeting_role}
       onMic={async()=>{if(await send('intelligence:mic')&&folded)void send('ui:update',{compactQuestionCollapsed:false})}}/>}
-    <div className="assistant-memory-controls">
+    <div className="assistant-memory-controls" role="group" aria-label="Режим ответа">
       <Combo label="Источник ответа" value={source} disabled={state.generating}
         options={[{id:'llm',label:'Обычный ответ'},{id:'memory',label:'Память встреч'},
           {id:'current',label:'Текущее совещание'},{id:'sources',label:'Подключённые источники'},
@@ -130,6 +130,9 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
       </small>}
       {copilot&&<IconButton label="Подготовить помощника" disabled={state.generating}
         onClick={()=>{setWarm(false);setPrepare(true)}}><RefreshCw size={16}/></IconButton>}
+      <Button disabled={!state.dialogue&&state.audio.recording} aria-pressed={!!state.dialogue}
+        onClick={()=>state.dialogue?void send('record:dialogue'):setDialogConfirm(true)}>
+        <Headphones size={15}/>{state.dialogue?'Завершить диалог':'Живой диалог'}</Button>
     </div>
     {(copilot||state.dialogue)&&<details className="copilot-availability">
       <summary>Доступные источники</summary>
@@ -159,10 +162,7 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
       <div className="source-card"><div className="source-title"><Monitor size={16}/><strong>SYS</strong><small>{sourceState(state.config.system_audio_enabled,state.audio.sysOpen,state.audio.sysLevel,state.audio.recording)}</small><Meter value={state.audio.sysLevel}/><Toggle label="Включить SYS" checked={state.config.system_audio_enabled} disabled={state.audio.recording||state.capture?.active} onChange={v=>updateSource('system_audio_enabled',v)}/></div><Combo searchable label="Устройство системного звука" value={String(state.config.system_audio_device ?? 'auto')} options={deviceOptions(true)} disabled={state.audio.recording||state.capture?.active} onChange={id=>void send('settings:save',{system_audio_device:id==='auto'?null:Number(id)})}/></div>
       <div className="record-control"><Button title={recordHint} variant={state.audio.recording?'danger':'primary'} disabled={!state.audio.recording && !state.config.mic_enabled && !state.config.system_audio_enabled} onClick={()=>void send('record:toggle')}>{state.audio.recording?<Square size={15}/>:<Mic size={17}/>}<span>{state.audio.recording?'Остановить':state.capture?.active?'Суфлёр':'Запись'}</span></Button><span className={`timer ${state.audio.recording?'active':''}`}>{state.audio.recording&&<i/>}{clock(state.audio.seconds)}</span></div>
     </div>}
-    <div className="stage3-actions dialogue-controls">
-      <Button disabled={!state.dialogue&&state.audio.recording} aria-pressed={!!state.dialogue}
-        onClick={()=>state.dialogue?void send('record:dialogue'):setDialogConfirm(true)}>
-        <Headphones size={15}/>{state.dialogue?'Завершить диалог':'Живой диалог'}</Button>
+    {(state.dialogue||state.sttRetry&&!state.audio.recording||state.generating&&state.lookupStatus)&&<div className="stage3-actions dialogue-controls">
       {state.dialogue&&<>
         <span role="status">{state.dialoguePhase||'Слушаю'}</span>
         <IconButton label="Повторить последний ответ" disabled={!state.answer||state.generating}
@@ -181,7 +181,7 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
         <Button onClick={()=>void send('stt:retry')}>Повторить распознавание</Button>
         <Button onClick={()=>void send('stt:exportRetryAudio')}>Сохранить WAV</Button>
       </>}
-    </div>
+    </div>}
     {dialogConfirm&&<Confirm title="Начать живой диалог?" onCancel={()=>{setDialogConfirm(false);setDialogSources(false)}}
       onConfirm={()=>{setDialogConfirm(false);void send('record:dialogue',{confirmed:true,sources:dialogSources});setDialogSources(false)}}>
       <p>MIC будет записываться. Активный AI-профиль получает вопросы и ограниченный контекст этой сессии. Ответы озвучиваются выбранным голосом.</p>
@@ -269,12 +269,18 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
 }
 
 function Profiles({state,send}: {state:State;send:Send}) {
-  const [draft,setDraft] = useState<Profile|null>(null), [query,setQuery] = useState(''), [advanced,setAdvanced] = useState(false)
+  const activeProfile=state.profiles.find(p=>p.id===state.activeProfile)
+  const [draft,setDraft] = useState<Profile|null>(()=>activeProfile?clone(activeProfile):null)
+  const [query,setQuery] = useState(''), [advanced,setAdvanced] = useState(false), [wizard,setWizard] = useState(false)
   const [confirm,setConfirm] = useState<{title:string;action:()=>void}|null>(null)
   const original=state.profiles.find(p=>p.id===draft?.id)
   const gateway=state.profiles.find(p=>p.gateway)
   const prevSetup=useRef(state.gatewaySetup?.revision)
   const pendingNew = useRef<string[] | null>(null)
+  useEffect(()=>{
+    setDraft(activeProfile?clone(activeProfile):null)
+    setAdvanced(false)
+  },[state.activeProfile])
   useEffect(()=>{
     if (draft) document.querySelector('.profile-detail')?.scrollIntoView?.({block:'start'})
   },[draft?.id])
@@ -299,7 +305,13 @@ function Profiles({state,send}: {state:State;send:Send}) {
   const settings = (value:Partial<Profile['settings']>) => setDraft(previous=>previous?{...previous,settings:{...previous.settings,...value}}:null)
   const create = () => {
     const value:Profile={id:'',name:'Новый профиль',scope:'personal',provider:'openai',hasKey:false,models:[],checks:{},settings:{llm_api_type:'openai',llm_url:'http://127.0.0.1:8000/v1',llm_model:'',temperature:0.2,max_tokens:500,llm_timeout:90,connect_timeout:10,stream_answers:true}}
-    edit(value)
+    setAdvanced(false)
+    setDraft(value)
+  }
+  const add = () => {
+    const show = () => {setConfirm(null);setDraft(activeProfile?clone(activeProfile):null);setWizard(true)}
+    if(dirty)setConfirm({title:'Отменить несохранённые изменения?',action:show})
+    else show()
   }
   const viaHub = !!draft && throughHub(draft)
   const pairedHub = original?.pairedHub === true
@@ -317,16 +329,15 @@ function Profiles({state,send}: {state:State;send:Send}) {
     if (!ok) pendingNew.current = null
     if (ok && draft.id) setDraft(null)
   }
-  return <div className="settings-frame profile-frame"><div className="settings-scroll"><div className="profiles-layout"><section className="profile-list"><header><h2>Подключения <span className="count">{state.profiles.length}</span></h2><IconButton label="Создать профиль" onClick={create}><Plus size={18}/></IconButton></header><div className="search"><Search size={16}/><input aria-label="Поиск профилей" placeholder="Найти профиль" value={query} onChange={e=>setQuery(e.target.value)}/></div>
+  return <div className="settings-frame profile-frame"><div className="settings-scroll"><div className="profiles-layout"><section className="profile-list"><header><h2>Подключения <span className="count">{state.profiles.length}</span></h2></header>
+    <Button className="add-profile" variant="primary" onClick={add}><Plus size={16}/>Добавить подключение</Button>
+    <div className="search"><Search size={16}/><input aria-label="Поиск профилей" placeholder="Найти профиль" value={query} onChange={e=>setQuery(e.target.value)}/></div>
     <div className="profile-cards">{state.profiles.filter(p =>
       [p.name, p.provider, providerName(p.provider), p.settings.llm_model, throughHub(p) ? 'Hub' : 'напрямую']
         .join(' ').toLowerCase().includes(query.toLowerCase())).map(p =>
       <ProfileCard key={p.id} profile={p} provider={p.gateway ? 'HTTPS-шлюз' : providerName(p.provider)}
         selected={draft?.id === p.id} active={p.id === state.activeProfile} onClick={() => edit(p)}/>)}</div>
-    {!gateway&&<Button disabled={dirty} onClick={()=>void send('gateway:setup')}><ShieldCheck size={16}/>Подключить HTTPS-шлюз</Button>}
-    <Button disabled={dirty||state.audio.recording||state.generating}
-      onClick={()=>void send('hub:pair')}><ShieldCheck size={16}/>Подключить AI Agent Hub</Button>
-    <Button variant="ghost" onClick={create}><Plus size={16}/>Добавить подключение</Button></section>
+    </section>
     <div className="profile-detail">{draft?<><div className="editor-heading"><div><span className="eyebrow">ПОДКЛЮЧЕНИЕ</span><h2>{draft.id?draft.name:'Новый AI-профиль'}</h2></div>{dirty&&<span className="badge dirty">Не сохранено</span>}</div>
       <div className="form-grid"><Field label="Название"><input value={draft.name} maxLength={80} onChange={e=>patch({name:e.target.value})}/></Field><Field label="Область"><Combo label="Область профиля" disabled={locked} value={draft.scope} options={[{id:'personal',label:'Личный'},{id:'work',label:'Рабочий'}]} onChange={scope=>patch({scope:scope as Profile['scope']})}/></Field>
       <Field label="Подключение"><Combo label="Способ подключения" disabled={locked} value={viaHub?'hub':'direct'}
@@ -382,8 +393,16 @@ function Profiles({state,send}: {state:State;send:Send}) {
       </div></details>
       <button className="advanced-toggle" onClick={()=>setAdvanced(!advanced)}><SlidersHorizontal size={15}/>Расширенные настройки<ChevronRight size={15} className={advanced?'rotated':''}/></button>{advanced&&<div className="advanced"><Field label="Подключение, сек"><input type="number" min={1} max={120} value={draft.settings.connect_timeout} onChange={e=>settings({connect_timeout:Number(e.target.value)})}/></Field>{draft.settings.llm_api_type==='openwebui'&&<Field label="ID существующего чата (необязательно)"><input value={draft.settings.openwebui_chat_id||''} onChange={e=>settings({openwebui_chat_id:e.target.value})}/></Field>}{draft.settings.llm_api_type==='ollama'&&<div className="setting-row"><div><strong>Рассуждения модели</strong><p>Могут увеличить задержку и расход токенов</p></div><Toggle label="Рассуждения Ollama" checked={!!draft.settings.ollama_think} onChange={v=>settings({ollama_think:v})}/></div>}</div>}</Section>
       {draft.id&&<Section title="Проверка возможностей" action={<Button disabled={dirty||unsupported||!draft.settings.llm_model.trim()||original?.availability==='busy'} onClick={()=>void send('connection:check',{id:draft.id})}><Activity size={15}/>Проверить API</Button>}><div className="profile-probes"><Button disabled={dirty} onClick={()=>void send('connection:probe',{id:draft.id})}>Доступность</Button><span>{availabilityLabels[original?.availability||'unknown']}</span></div><Checks checks={original?.checks||{}}/></Section>}
-    </>:<div className="detail-empty"><Layers3 size={36}/><h2>AI-профили</h2><p>Выберите профиль или создайте новый.<br/>Параметры и ключи хранятся независимо.</p><Button variant="primary" onClick={create}><Plus size={16}/>Создать профиль</Button></div>}</div></div></div>
+    </>:<div className="detail-empty"><Layers3 size={36}/><h2>AI-профили</h2><p>Выберите подключение в списке.</p></div>}</div></div></div>
     {draft&&<div className="editor-footer">{draft.id&&<>{!pairedHub&&<IconButton label="Копировать профиль" onClick={()=>void send('profile:duplicate',{id:draft.id})}><Copy size={17}/></IconButton>}<IconButton label="Удалить профиль" disabled={state.profiles.length<2} onClick={()=>setConfirm({title:'Удалить профиль и его защищённый ключ?',action:()=>{void send('profile:delete',{id:draft.id});setDraft(null);setConfirm(null)}})}><Trash2 size={17}/></IconButton></>}<span className="spacer"/>{draft.id!==state.activeProfile&&draft.id&&<Button disabled={dirty||unsupported||state.audio.recording||!draft.settings.llm_model.trim()} onClick={()=>void send('profile:activate',{id:draft.id})}><Check size={15}/>Использовать</Button>}<Button onClick={()=>setDraft(null)}>Отмена</Button><Button variant="primary" disabled={!dirty||unsupported||!draft.name.trim()||!draft.settings.llm_url.trim()||(draft.id===state.activeProfile&&!draft.settings.llm_model.trim())} onClick={()=>void save()}>Сохранить профиль</Button></div>}
+    {wizard&&<Dialog title="Добавить подключение" onClose={()=>setWizard(false)}>
+      <div className="modal-content provider-options">
+        <Button onClick={()=>{setWizard(false);create()}}>Прямое подключение</Button>
+        {!gateway&&<Button onClick={()=>{setWizard(false);void send('gateway:setup')}}>HTTPS-шлюз</Button>}
+        <Button disabled={state.audio.recording||state.generating}
+          onClick={()=>{setWizard(false);void send('hub:pair')}}>AI Agent Hub</Button>
+      </div>
+    </Dialog>}
     {confirm&&<Confirm title={confirm.title} onCancel={()=>setConfirm(null)} onConfirm={confirm.action}>Действие затронет только выбранное подключение.</Confirm>}</div>
 }
 
