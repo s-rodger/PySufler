@@ -25,7 +25,7 @@ class WorkGatewayTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.settings = config.normalize_settings({"system_audio_enabled": False, "save_history": False})
+        self.settings = config.normalize_settings({"system_audio_enabled": False, "save_history": False, "llm_model": "fixture"})
         self.store = ProfileStore(self.root/"profiles.json").load(self.settings)
         self.personal = self.store.active_id
         self.options = dict(api_type="corporate", url="https://gateway.invalid/v1",

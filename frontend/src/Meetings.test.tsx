@@ -323,7 +323,7 @@ describe('Связь встреч с профилями',()=>{
     const view=render(<STTProfiles state={s} send={send}/>)
     press('Добавить STT-профиль')
     press('Сервис STT')
-    expect(screen.queryByRole('option',{name:/IDP/})).toBeNull()
+    expect(screen.queryByRole('option',{name:/STT по HTTPS с токеном/})).toBeNull()
     expect(screen.getByRole('option',{name:/TinyASR/})).toBeTruthy()
     view.unmount()
     s.profiles[0].scope='work'
@@ -334,7 +334,7 @@ describe('Связь встреч с профилями',()=>{
     expect((screen.getByLabelText('Endpoint STT-профиля') as HTMLInputElement).value).toBe('')
     press('Сервис STT')
     expect(screen.queryByRole('option',{name:/TinyASR/})).toBeNull()
-    fireEvent.click(screen.getByRole('option',{name:/IDP/}))
+    fireEvent.click(screen.getByRole('option',{name:/STT по HTTPS с токеном/}))
     fireEvent.change(screen.getByLabelText('Модель STT'),{target:{value:'supported-model'}})
     fireEvent.click(screen.getByRole('switch',{name:'Диаризация встреч'}))
     press('Сохранить STT-профиль')

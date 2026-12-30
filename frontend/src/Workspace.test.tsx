@@ -138,13 +138,13 @@ describe('Desktop workspace',()=>{
     const state=fixture()
     const {rerender}=render(<Workspace state={state} send={send}/>)
     fireEvent.click(screen.getByRole('button',{name:'AI-профили и модели'}))
-    fireEvent.click(screen.getByRole('button',{name:'Подключить ПочтаТех AI'}))
+    fireEvent.click(screen.getByRole('button',{name:'Подключить HTTPS-шлюз'}))
     expect(send).toHaveBeenLastCalledWith('gateway:setup')
-    const entry={...state.profiles[0],name:'ПочтаТех AI',id:'work',gateway:true,scope:'work' as const,
+    const entry={...state.profiles[0],name:'HTTPS-шлюз',id:'work',gateway:true,scope:'work' as const,
       settings:{...state.profiles[0].settings,llm_url:'https://gateway.invalid/v1',llm_model:''}}
     rerender(<Workspace state={{...state,profiles:[...state.profiles,entry],gatewaySetup:{id:'work',revision:'new'}}} send={send}/>)
     expect(screen.getByDisplayValue(entry.settings.llm_url)).toHaveProperty('readOnly',true)
-    expect(screen.queryByText('Подключить ПочтаТех AI')).toBeNull()
+    expect(screen.queryByText('Подключить HTTPS-шлюз')).toBeNull()
     expect(document.querySelector('input[type=password]')).toBeNull()
     fireEvent.click(screen.getByRole('button',{name:'Настроить шлюз'}))
     expect(send).toHaveBeenLastCalledWith('gateway:setup')

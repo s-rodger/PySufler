@@ -128,7 +128,7 @@ class ProfileStore:
             raise RuntimeError("Проверьте параметры авторизации и ответа.")
         if item.get("template") == gateway.TEMPLATE:
             if (scope or item["scope"]) != "work":
-                raise RuntimeError("ПочтаТех AI доступен только в рабочем профиле.")
+                raise RuntimeError("HTTPS-шлюз доступен только в рабочем профиле.")
             gateway.validate_gateway(provider, url, method)
         if item.get("template") == "agent-hub-v1":
             if ((scope or item["scope"]) != "personal" or provider != "hub"

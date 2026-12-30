@@ -53,7 +53,7 @@ export interface SpeechState {
   modes?:{active:VoiceMode;voices:Partial<Record<VoiceMode,string>>}
   sampleIds?: string[]; recordingSample?: boolean; recordingSeconds?: number
   work?:boolean; samplePeak?:number; sampleInfo?:{id:string;seconds:number}[]
-  home?:{state:string;message:string;managed:boolean;checking:boolean;pcm?:boolean;voices?:string[];device?:string;busy?:boolean;waiting?:number}
+  home?:{state:string;message:string;managed:boolean;checking:boolean;alias?:string;port?:number;pcm?:boolean;voices?:string[];device?:string;busy?:boolean;waiting?:number}
   catalog?: {engine:string;url:string;state:'checking'|'online'|'offline'|'unsupported';voices:string[];message?:string} | null
 }
 export interface Recording {

@@ -1,7 +1,9 @@
 """A user-started, loopback-only Windows OpenSSH forward for the home voice engine."""
 import ctypes
+import json
 import os
 from pathlib import Path
+import re
 import socket
 import struct
 import subprocess
@@ -10,11 +12,21 @@ import time
 
 import httpx
 
+from .meeting_store import atomic_json
+
 HOST, PORT = "127.0.0.1", 8019
 ROOT = f"http://{HOST}:{PORT}"
 OWNER_URL = ROOT + "/tts"
 DEMO_URL = ROOT + "/v1/audio/speech"
-PROFILE = "home-AI"
+SSH_ALIAS = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}")
+
+
+def connection_settings(alias, port):
+    if not isinstance(alias, str) or not SSH_ALIAS.fullmatch(alias):
+        raise ValueError("Введите имя профиля Host из конфигурации OpenSSH.")
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("Укажите порт XTTS от 1 до 65535.")
+    return {"alias": alias, "port": port}
 
 
 def socket_owner(client_port=None):
@@ -47,7 +59,8 @@ def socket_owner(client_port=None):
     return None
 
 
-def start_ssh():
+def start_ssh(alias, port):
+    connection_settings(alias, port)
     if os.name != "nt":
         raise ValueError("Управление SSH доступно в Windows.")
     executable = Path(os.environ.get("SystemRoot",r"C:\Windows")) / "System32/OpenSSH/ssh.exe"
@@ -56,7 +69,7 @@ def start_ssh():
     args = [str(executable), "-N", "-T", "-o", "StrictHostKeyChecking=yes", "-o", "ForwardAgent=no",
             "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=4",
             "-o", "ConnectTimeout=10", "-o", "NumberOfPasswordPrompts=1", "-o", "ControlPath=none",
-            "-o", "PermitLocalCommand=no", "-L", f"{HOST}:{PORT}:{HOST}:{PORT}", PROFILE]
+            "-o", "PermitLocalCommand=no", "-L", f"{HOST}:{PORT}:{HOST}:{port}", alias]
     env = os.environ.copy()
     # OpenSSH uses the agent and prompts via native askpass, or its own terminal.
     askpass = Path(env.get("SSH_ASKPASS", ""))
@@ -94,17 +107,36 @@ def health():
     return {"state":"online", "message":"XTTS-v2 готов", "device":"GPU" if data.get("device")=="cuda" else "CPU",
             "pcm":"pcm" in formats, "busy":data.get("active") is True,
             "waiting":max(0, waiting) if type(waiting) is int else 0,
-            "voices":[v["id"] for v in rows if isinstance(v,dict) and v.get("id") in ("demo-ruslan","demo-irina")]}
+            "voices":[v["id"] for v in rows if isinstance(v, dict) and isinstance(v.get("id"), str)
+                      and SSH_ALIAS.fullmatch(v["id"])]}
 
 
 class HomeTunnel:
     """Own only the SSH process we launched. Never trust a third-party localhost listener."""
-    def __init__(self):
+    def __init__(self, path=None):
         self._lock = threading.RLock()
         self._proc = None
         self._generation = 0
         self._probing = False
         self._info = {"state":"offline", "message":"Туннель отключён"}
+        self._path = path
+        self._settings = {"alias": "", "port": PORT}
+        if path is not None:
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                self._settings = connection_settings(data["alias"], data["port"])
+            except (OSError, ValueError, TypeError, KeyError):
+                pass
+
+    def configure(self, alias, port):
+        settings = connection_settings(alias, port)
+        with self._lock:
+            status = self.snapshot()
+            if status["checking"] or status["managed"]:
+                raise ValueError("Сначала отключите SSH-туннель.")
+            if self._path is not None:
+                atomic_json(self._path, settings)
+            self._settings = settings
 
     def snapshot(self):
         with self._lock:
@@ -112,8 +144,9 @@ class HomeTunnel:
                 self._proc = None
                 self._generation += 1
                 self._probing = False
-                self._info = {"state":"error", "message":"SSH завершён. Проверьте сеть, профиль home-AI и авторизацию."}
-            return {**self._info, "managed":self._proc is not None, "checking":self._probing}
+                self._info = {"state":"error", "message":"SSH завершён. Проверьте сеть, профиль OpenSSH и авторизацию."}
+            return {**self._info, "managed":self._proc is not None, "checking":self._probing,
+                    **self._settings}
 
     def disconnect(self):
         with self._lock:
@@ -145,12 +178,13 @@ class HomeTunnel:
                 if generation != self._generation:
                     return
                 proc = self._proc
+                settings = self._settings
             if proc is None:
                 if socket_owner() is not None:
                     raise ValueError("Порт 8019 занят. Закройте внешний туннель и подключитесь в PySufler.")
                 if not connect:
                     raise ValueError("Для проверки подключите SSH-туннель.")
-                proc = start_ssh()
+                proc = start_ssh(**settings)
                 with self._lock:
                     if generation != self._generation:
                         proc.terminate()
@@ -163,7 +197,7 @@ class HomeTunnel:
                         raise ValueError("Время входа в OpenSSH истекло.")
                     time.sleep(.2)
             if proc.poll() is not None or socket_owner() != proc.pid:
-                raise ValueError("Не удалось открыть туннель. Проверьте профиль home-AI и авторизацию SSH.")
+                raise ValueError("Не удалось открыть туннель. Проверьте профиль OpenSSH и авторизацию.")
             result = health()
         except ValueError as exc:
             result = {"state":"error","message":str(exc) if type(exc) is ValueError else "Некорректный ответ XTTS."}
@@ -178,7 +212,7 @@ class HomeTunnel:
             status = self.snapshot()
             if (not status["managed"] or status["state"] != "online"
                     or socket_owner() != self._proc.pid):
-                raise ValueError("Подключите домашний XTTS через SSH в разделе «Голос и TTS».")
+                raise ValueError("Подключите XTTS через SSH в разделе «Голос и TTS».")
             if pcm and not status.get("pcm"):
                 raise ValueError("Сервер не подтвердил поддержку PCM. Выберите WAV.")
             return self._proc

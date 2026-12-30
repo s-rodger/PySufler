@@ -72,7 +72,7 @@ class CatalogTests(unittest.TestCase):
     def test_empty_final_at_budget_has_actionable_error_and_no_reasoning(self):
         content = {"choices": [{"delta": {"reasoning_content": "private"}, "finish_reason": "length"}]}
         with patch("pysufler.providers.http_events", return_value=[content, {"_done": True}]):
-            with self.assertRaisesRegex(ProviderError, "Лимит токенов") as caught:
+            with self.assertRaisesRegex(ProviderError, "Лимит исчерпан до появления текста") as caught:
                 list(ChatProvider(config.normalize_settings({})).generate("question", stream=True))
         self.assertNotIn("private", str(caught.exception))
 

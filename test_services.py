@@ -34,7 +34,8 @@ class ProviderTest(unittest.TestCase):
             ("ollama_generate", "/api/generate", {"response": "ok"}),
         ):
             with self.subTest(kind=kind):
-                settings = normalize_settings({"llm_api_type": kind, "llm_url": "http://127.0.0.1" + path})
+                settings = normalize_settings({"llm_api_type": kind, "llm_url": "http://127.0.0.1" + path,
+                                               "llm_model": "qwen3.5:9b"})
                 transport = Mock()
                 transport.post.return_value = response(result)
                 provider = ProviderRegistry(transport).create(settings)
@@ -59,7 +60,8 @@ class ProviderTest(unittest.TestCase):
             ("ollama_generate", "/api/generate", "/api/tags", {"models": [{"name": "qwen3.5:9b"}]}),
         ):
             with self.subTest(kind=kind):
-                settings = normalize_settings({"llm_api_type": kind, "llm_url": "http://127.0.0.1" + path})
+                settings = normalize_settings({"llm_api_type": kind, "llm_url": "http://127.0.0.1" + path,
+                                               "llm_model": "qwen3.5:9b"})
                 transport = Mock()
                 transport.get.return_value = response(models)
                 provider = ProviderRegistry(transport).create(settings)

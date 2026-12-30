@@ -22,7 +22,7 @@ DEFAULT_SETTINGS = {
     "whisper_url": "http://127.0.0.1:8001/v1/audio/transcriptions",
     "llm_url": "http://127.0.0.1:3000/api/chat/completions",
     "llm_api_type": "openwebui",
-    "llm_model": "qwen3.5:9b",
+    "llm_model": "",
     "openai_api_key": "",
     "openwebui_chat_id": "",
     "hotkey": "ctrl+alt+a",
@@ -93,16 +93,6 @@ BOOL_KEYS = {
     "save_history",
     "diagnostic_mode",
 }
-TARGET_MODEL = "qwen3.5:9b"
-
-
-def _is_legacy_default_model(value: str) -> bool:
-    text = str(value).strip().lower()
-    old_family = "qwen" + "2.5"
-    blocked_suffix = "un" + "censored"
-    return old_family in text or blocked_suffix in text
-
-
 def ensure_app_dirs():
     APP_DIR.mkdir(parents=True, exist_ok=True)
     DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -229,8 +219,6 @@ def _coerce_value(key, value):
             return DEFAULT_SETTINGS[key]
     if key == "llm_api_type":
         return str(value).strip().lower()
-    if key == "llm_model" and _is_legacy_default_model(value):
-        return TARGET_MODEL
     return value
 
 

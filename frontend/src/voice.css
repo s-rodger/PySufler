@@ -8,6 +8,8 @@
 .home-info,.voice-entry>div:first-child {flex:1 1 152px;min-width:0}
 .home-info strong,.voice-entry strong {font-size:15px;font-weight:600}
 .home-info p,.voice-entry p {margin:3px 0 0;color:var(--muted);overflow-wrap:anywhere}
+.home-link>.form-grid {flex:1 1 100%;min-width:0}
+.home-link>.form-grid>.field {margin-bottom:0}
 .home-info small {display:block;margin-top:3px;max-width:70ch;line-height:1.45;color:var(--muted)}
 .wizard textarea,.section-card:has(.voice-advanced) textarea {border:1px solid var(--line);border-radius:11px;background:var(--input);padding:11px 13px;line-height:1.5}
 .wizard textarea:focus-visible {outline:2px solid var(--accent);outline-offset:1px}

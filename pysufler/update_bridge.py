@@ -17,6 +17,8 @@ import json
 import os
 
 DEFAULT_INTERVAL = 30
+PUBLIC_REPOSITORY = "s-rodger/PySufler"
+RELEASE_VERIFY_KEY = "c3fa7819cb4188beed4ad010db3e02b6404ad741d21f7b1ff849802ba825df73"
 
 
 class UpdateBridge(QObject):
@@ -30,7 +32,8 @@ class UpdateBridge(QObject):
         self.store = UpdateStore(state / "updates", state)
         self.settings = self.store.root / "feed.json"
         self.current = build_info()["version"]
-        self.defaults = {"repo":"","key":"","protected":"","channel":release_channel(self.current),
+        self.defaults = {"repo":PUBLIC_REPOSITORY,"key":RELEASE_VERIFY_KEY,"protected":"",
+                         "channel":release_channel(self.current),
                          "localFolder":"","dismissed":"","automatic":True,"autoDownload":False,"interval":DEFAULT_INTERVAL}
         self.feed = self.defaults.copy()
         try:

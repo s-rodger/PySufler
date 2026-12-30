@@ -47,7 +47,7 @@ class UpdateCandidate(unittest.TestCase):
         config.parent.mkdir(parents=True)
         config.write_text(json.dumps({"localFolder": str(self.folder), "key": self.key.public_key().public_bytes_raw().hex(),
                                       "channel": "preview"}))
-        self.release("2.6.1-rc.1")
+        self.release("2.6.2-rc.1")
         self.bridge = UpdateBridge(self.host)
 
     def tearDown(self):
@@ -77,15 +77,15 @@ class UpdateCandidate(unittest.TestCase):
         self.assertGreater(self.bridge.timer.remainingTime(), 1_700_000)
         with self.assertRaises(RuntimeError):
             self.bridge.dispatch("update:stage", {})
-        self.bridge.dispatch("update:dismiss", {"version":"2.6.1-rc.1"})
+        self.bridge.dispatch("update:dismiss", {"version":"2.6.2-rc.1"})
         self.assertFalse(self.bridge.public()["notify"])
-        self.assertEqual(self.bridge.public()["available"], "2.6.1-rc.1")
+        self.assertEqual(self.bridge.public()["available"], "2.6.2-rc.1")
         self.bridge.close()
         self.bridge = UpdateBridge(self.host)
         self.bridge._automatic_check()
         self.await_check()
         self.assertFalse(self.bridge.public()["notify"])
-        self.release("2.6.2-rc.1")
+        self.release("2.6.3-rc.1")
         self.bridge._automatic_check()
         self.await_check()
         self.assertTrue(self.bridge.public()["notify"])
@@ -99,7 +99,7 @@ class UpdateCandidate(unittest.TestCase):
         self.await_check()
         self.assertEqual(self.bridge.public()["interval"], 17)
         self.assertFalse(self.bridge.timer.isActive())
-        self.assertEqual(self.bridge.public()["available"], "2.6.1-rc.1")
+        self.assertEqual(self.bridge.public()["available"], "2.6.2-rc.1")
 
     def test_isolated_rc_data_and_rollback_appdata(self):
         self.assertEqual(appdata_namespace("2.6.0-preview.3"), "PySufler-2.6")

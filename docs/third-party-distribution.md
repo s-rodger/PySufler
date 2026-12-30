@@ -1,4 +1,4 @@
-# PySufler 2.6.0 distribution notices
+# PySufler 2.6.1 distribution notices
 
 The PySufler application code is MIT. The license text is supplied in this directory.
 

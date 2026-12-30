@@ -13,20 +13,34 @@ export type Microphones={inputs?:Input[];mic?:number|null;meeting?:boolean}
 
 export function HomeConnection({speech,send}:Common){
   const home=speech.home
+  const [alias,setAlias]=useState<string>()
+  const [port,setPort]=useState<string>()
   if(!home)return null
   const on=home.state==='online', wait=home.state==='connecting', disabled=!!speech.recordingSample
-  return <section className="home-link" aria-label="Домашний XTTS">
+  const host=alias??home.alias??''
+  const remotePort=port??String(home.port??8019)
+  const valid=/^[a-z0-9][a-z0-9._-]{0,62}$/i.test(host.trim())
+    && /^\d+$/.test(remotePort) && Number(remotePort)>0 && Number(remotePort)<=65535
+  return <section className="home-link" aria-label="XTTS через SSH">
     <i className={'voice-glyph '+(on?'ok':'')}><LockKeyhole size={19}/></i>
-    <div className="home-info"><strong>{speech.work?'Озвучивание на этом ПК':'Домашний XTTS'}</strong>
+    <div className="home-info"><strong>{speech.work?'Озвучивание на этом ПК':'XTTS через SSH'}</strong>
       <p role="status">{speech.work?'В рабочем профиле доступен только голос Windows.':home.message}
         {!speech.work&&on&&` · ${home.device} · ${home.busy?'Синтез':'Готов к запросам'} · Очередь ${home.waiting||0}`}
       </p>
       {!speech.work&&on&&home.device==='CPU'&&<small>На процессоре возможны паузы. Для непрерывного звучания выберите WAV, отключив потоковый PCM.</small>}
     </div>
+    {!speech.work&&!home.managed&&!home.checking&&<div className="form-grid">
+      <Field label="Профиль OpenSSH" hint="Имя Host из конфигурации OpenSSH.">
+        <input aria-label="Профиль OpenSSH" value={host} disabled={disabled} onChange={e=>setAlias(e.target.value)}/>
+      </Field>
+      <Field label="Порт XTTS на сервере">
+        <input type="number" min={1} max={65535} value={remotePort} disabled={disabled} onChange={e=>setPort(e.target.value)}/>
+      </Field>
+    </div>}
     {!speech.work&&<div className="voice-actions">
       {home.managed&&<IconButton label="Проверить состояние XTTS" disabled={disabled||home.checking} onClick={()=>void send('speech:health')}><RefreshCw size={16}/></IconButton>}
       {home.managed||wait?<Button disabled={disabled} onClick={()=>void send('speech:disconnect')}><Unplug size={15}/>{wait?'Отмена':'Отключить'}</Button>:
-        <Button variant="primary" disabled={disabled} onClick={()=>void send('speech:connect')} title="Открыть туннель к home-AI через Windows OpenSSH"><LockKeyhole size={15}/>Подключить SSH</Button>}
+        <Button variant="primary" disabled={disabled||home.checking||!valid} onClick={()=>void send('speech:connect',{alias:host.trim(),port:Number(remotePort)})} title="Открыть туннель через Windows OpenSSH"><LockKeyhole size={15}/>Подключить SSH</Button>}
     </div>}
   </section>
 }
@@ -100,7 +114,7 @@ export function VoiceWizard({speech,send,base,phrases,inputs=[],mic=null,meeting
     {step===1&&<>
       <Field label="Название голосового профиля"><input value={name} onChange={e=>setName(e.target.value)} placeholder="Ваше имя" maxLength={80}/></Field>
       {duplicate&&<p className="hint">Профиль с таким названием уже существует. Выберите другое имя.</p>}
-      <p className="voice-notice"><ShieldCheck size={20}/>Запишите 2–3 фразы по 6–10 секунд. WAV хранятся на этом ПК. Для синтеза текст и образцы передаются только на домашний XTTS через SSH. При передаче голоса другим участникам сообщите, что речь синтезирована.</p>
+      <p className="voice-notice"><ShieldCheck size={20}/>Запишите 2–3 фразы по 6–10 секунд. WAV хранятся на этом ПК. Для синтеза текст и образцы передаются только на XTTS через SSH. При передаче голоса другим участникам сообщите, что речь синтезирована.</p>
       <div className="voice-actions">{owner&&<Button onClick={()=>setStep(2)}>Продолжить · {owner.name}</Button>}
         <Button variant="primary" disabled={busy||!name.trim()||duplicate||playing} onClick={()=>void create()}>Создать профиль<ChevronRight size={15}/></Button></div>
     </>}

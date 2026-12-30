@@ -8,19 +8,20 @@ const base:VoiceProfile={id:'owner',name:'Образец',engine:'xtts',url:owne
   volume:60,speed:1,auto:false,virtual:false,pcm_stream:true,pcm_rate:24000,samples:2,...tuning}
 const state:SpeechState={active:'owner',profiles:[base],message:'Готово',state:'idle',devices:[],
   sampleIds:['x','y'],sampleInfo:[{id:'x',seconds:8},{id:'y',seconds:7.5}],
-  home:{state:'online',managed:true,checking:false,device:'GPU',pcm:true,message:'XTTS-v2 готов'}}
+  home:{state:'online',managed:true,checking:false,device:'GPU',pcm:true,voices:['demo-ruslan'],message:'XTTS-v2 готов'}}
 
 function openWizard(){
   fireEvent.click(screen.getByRole('button',{name:'Мастер голоса'}))
   fireEvent.click(screen.getByRole('button',{name:/Продолжить/}))
 }
 
-describe('Домашний голос',()=>{
+describe('XTTS через SSH',()=>{
   it('uses native SSH actions and never asks for passwords in the renderer',()=>{
     const send=vi.fn(async()=>true)
     const {rerender}=render(<Voice speech={{...state,home:{state:'offline',managed:false,message:'Отключён',checking:false}}} send={send}/>)
+    fireEvent.change(screen.getByLabelText('Профиль OpenSSH'),{target:{value:'speech-fixture'}})
     fireEvent.click(screen.getByRole('button',{name:'Подключить SSH'}))
-    expect(send).toHaveBeenLastCalledWith('speech:connect')
+    expect(send).toHaveBeenLastCalledWith('speech:connect',{alias:'speech-fixture',port:8019})
     expect(document.querySelector('input[type=password]')).toBeNull()
     rerender(<Voice speech={state} send={send}/>)
     fireEvent.click(screen.getByRole('button',{name:'Проверить состояние XTTS'}))

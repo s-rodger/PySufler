@@ -140,10 +140,11 @@ class ClientRecoveryTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_dead_tunnel_needs_fresh_authorization_and_rejects_stale_socket(self):
         tunnel = xtts_tunnel.HomeTunnel()
+        tunnel.configure("speech-fixture", 18019)
         first, second = Mock(pid=81), Mock(pid=82)
         first.poll.return_value = second.poll.return_value = None
         owner = [None]
-        def launch():
+        def launch(**settings):
             proc = first if not first.poll.return_value else second
             owner[0] = proc.pid
             return proc

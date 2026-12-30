@@ -391,10 +391,10 @@ def http_audio(profile, text, files, token, *, tunnel=None):
     url = voice_url(profile.url, samples=profile.engine == "xtts")
     multipart = profile.engine == "xtts"
     if multipart and (url != OWNER_URL or not files or len(files) > 5):
-        raise ValueError("Для своих образцов выберите домашний XTTS через SSH и добавьте 1–5 записей.")
+        raise ValueError("Для своих образцов выберите XTTS через SSH и добавьте 1–5 записей.")
     if profile.home:
         if tunnel is None:
-            raise ValueError("Для домашнего XTTS подключите SSH-туннель в PySufler.")
+            raise ValueError("Для XTTS через SSH подключите SSH-туннель в PySufler.")
         guard = tunnel.guard(profile.pcm_stream)
         payload.update(profile.synthesis_params())
 

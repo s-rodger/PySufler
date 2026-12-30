@@ -70,7 +70,7 @@ export function STTProfiles({state, send}: {state: State; send: Send}) {
       <fieldset disabled={locked}><legend>{draft.id ? 'Редактирование STT-профиля' : 'Новый STT-профиль'}</legend>
         <div className="form-grid"><Field label="Название STT-профиля"><input required maxLength={80} value={draft.name} onChange={e => setDraft({...draft, name: e.target.value})}/></Field><Field label="Область STT-профиля" hint="Определяется активным AI-профилем."><Combo label="Область STT-профиля" value={scope} disabled options={[{id:'personal',label:'Личный'},{id:'work',label:'Рабочий'}]} onChange={() => {}}/></Field></div>
         <Field label="Сервис STT" hint={idp?'Укажите разрешённую модель и выделенный ключ. Файл отправляется по HTTPS целиком.':undefined}>
-          <Combo label="Сервис STT" value={draft.settings.stt_api_type||'whisper'} options={[{id:'whisper',label:'Whisper / совместимый API'},scope==='work'?{id:'idp',label:'ПочтаТех AI · IDP'}:{id:'tinyasr',label:'TinyASR · эксперимент'}]}
+          <Combo label="Сервис STT" value={draft.settings.stt_api_type||'whisper'} options={[{id:'whisper',label:'Whisper / совместимый API'},scope==='work'?{id:'idp',label:'STT по HTTPS с токеном'}:{id:'tinyasr',label:'TinyASR · эксперимент'}]}
             onChange={value=>{
               if(value==='idp'){
                 const url=profile?.settings.llm_url||''
@@ -96,7 +96,7 @@ export function STTProfiles({state, send}: {state: State; send: Send}) {
           </div>
           {preview!==null&&<p role="status">{preview===sample?'Без изменений':preview}</p>}
         </details>}
-        {tiny&&<p className="hint">Для TinyASR запустите отдельный сервис на этом ПК или подключите домашний API. TinyASR возвращает метки слов, диаризацию можно выполнить отдельным движком.</p>}
+        {tiny&&<p className="hint">Для TinyASR запустите отдельный сервис на этом ПК или подключите собственный API. TinyASR возвращает метки слов, диаризацию можно выполнить отдельным движком.</p>}
         {!idp&&draft.settings.live_transcription&&<div className="setting-row">
           <div><strong>Финальный проход по всей записи</strong><p>Запись ограничена размером буфера. Обычный Live обрабатывает после остановки только остаток.</p></div>
           <Toggle label="Финальный проход по всей записи" checked={!!draft.settings.stt_full_repass||!!draft.settings.stt_live_tiny_url}

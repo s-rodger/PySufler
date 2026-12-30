@@ -144,7 +144,7 @@ class WebBackend(QObject):
         self._pronunciation_cache = (None, None)
         self._voice_modes_cache = (None, None)
         self.speech_echo = PlaybackEcho()
-        self.tunnel = HomeTunnel()
+        self.tunnel = HomeTunnel(config.APP_DIR / "tts_ssh.json")
         self._tunnel_state = self.tunnel.snapshot()
         self._tunnel_next = 0
         self.speech = SpeechService(weak_emit(self.events, "speech"), self.speech_echo, tunnel=self.tunnel)
@@ -339,7 +339,7 @@ class WebBackend(QObject):
             draft.bind_ai_profile(self.profiles.active_id,identifier)
         if action in ("stt:select", "stt:save") and draft.record(identifier)["settings"].get("stt_api_type") == "idp":
             if scope != "work":
-                raise RuntimeError("IDP доступен для рабочих профилей.")
+                raise RuntimeError("STT по HTTPS с токеном доступно для рабочих профилей.")
             validate_idp_url(draft.record(identifier)["settings"]["whisper_url"])
         draft.persist()
         self.stt_profiles = draft
@@ -1969,7 +1969,7 @@ class WebBackend(QObject):
         if profile.engine == "xtts" and not profile.samples:
             raise ValueError("Добавьте образец своего голоса перед синтезом XTTS.")
         if profile.engine == "xtts" and not profile.home:
-            raise ValueError("Для передачи образцов выберите домашний XTTS через SSH.")
+            raise ValueError("Для передачи образцов выберите XTTS через SSH.")
         if profile.home:
             self.tunnel.require(profile.pcm_stream)
         self.speech.enqueue(text, profile, tuple(self.speech_profiles.sample_path(s) for s in profile.samples),
@@ -2037,7 +2037,9 @@ class WebBackend(QObject):
                 self.tunnel.disconnect()
             else:
                 if self.settings.get("connection_scope") == "work":
-                    raise ValueError("Переключитесь на личный AI-профиль для домашнего XTTS.")
+                    raise ValueError("Переключитесь на личный AI-профиль для XTTS через SSH.")
+                if action == "speech:connect" and "alias" in data:
+                    self.tunnel.configure(data["alias"], data.get("port"))
                 self.tunnel.check(connect=action == "speech:connect")
         elif action == "speech:devices":
             try:

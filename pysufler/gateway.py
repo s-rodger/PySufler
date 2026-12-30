@@ -1,7 +1,8 @@
 """Connection rules for the opt-in workplace gateway. No hostnames or credentials in templates."""
 from urllib.parse import urlsplit
 
-NAME = "ПочтаТех AI"
+NAME = "HTTPS-шлюз"
+# Stable storage identifier shared with earlier releases and rollback.
 TEMPLATE = "pochtatech"
 TYPES = {"corporate": "LiteLLM · OpenAI API", "openai": "OpenAI-compatible"}
 AUTH = {"bearer": "Authorization · Bearer", "litellm": "X-LiteLLM-API-Key",

@@ -16,7 +16,7 @@ from test_update_rc26 import UpdateCandidate
 
 class FinalBackground(UpdateCandidate):
     def test_auto_download_does_not_prepare_or_interrupt_recording(self):
-        release = "2.6.1-rc.1"
+        release = "2.6.2-rc.1"
         (self.folder / f"PySufler-{release}-portable.zip").write_bytes(b"test")
         self.bridge.dispatch("update:save", {"key":self.bridge.feed["key"],"autoDownload":True})
         self.host.library.writer = object()

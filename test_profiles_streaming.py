@@ -200,7 +200,7 @@ class StreamingTest(unittest.TestCase):
     def provider(self, prefix="/sse", native=False):
         settings = config.normalize_settings({"llm_api_type": "ollama" if native else "openai",
                                               "llm_url": self.base + prefix + ("" if native else "/v1"),
-                                              "stream_answers": True, "llm_timeout": 5})
+                                              "llm_model": "qwen3.5:9b", "stream_answers": True, "llm_timeout": 5})
         return ProviderRegistry().create(settings)
 
     def test_sse_and_ndjson_and_nonstream(self):

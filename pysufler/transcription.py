@@ -97,11 +97,11 @@ class TranscriptionService:
             if idp:
                 reason = {401: "Проверьте ключ рабочего профиля.", 403: "Нет доступа к выбранной модели STT.",
                           413: "Размер записи превышает лимит сервиса."}.get(code, "Проверьте модель и адрес STT.")
-                raise RuntimeError(f"IDP HTTP {code}. {reason}") from exc
+                raise RuntimeError(f"STT HTTP {code}. {reason}") from exc
             raise RuntimeError(f"{name} HTTP {code}. Проверьте настройки сервиса распознавания.") from exc
         except (requests.Timeout, httpx.TimeoutException) as exc:
             if idp:
-                raise RuntimeError("Таймаут IDP. Проверьте сеть и таймаут STT.") from exc
+                raise RuntimeError("Таймаут HTTPS-сервиса STT. Проверьте сеть и таймаут STT.") from exc
             raise RuntimeError(f"{name}: таймаут обработки. Сервер не ответил вовремя; проверьте загрузку STT-модели.") from exc
         except (requests.RequestException, httpx.RequestError) as exc:
             if idp:

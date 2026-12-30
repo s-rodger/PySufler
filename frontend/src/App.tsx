@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Activity, ArrowLeft, ArrowUpRight, AudioLines, Check, CheckCircle2, ChevronRight, Circle, Copy, Expand,
-  Headphones, History, Layers3, LoaderCircle, LockKeyhole, MessageSquare, Mic, Monitor, Moon, PanelLeftClose,
+  Headphones, History, Layers3, LoaderCircle, MessageSquare, Mic, Monitor, Moon, PanelLeftClose,
   PanelLeftOpen, Pin, Plus, RefreshCw, Search, Settings2, ShieldCheck, Sparkles, Square, Sun, Trash2, Volume2,
   CalendarDays, Info, X, XCircle, SlidersHorizontal, Pencil, Send as SendIcon, ArrowDownToLine } from 'lucide-react'
 import type { Config, Page, Profile, Send, State } from './types'
@@ -39,7 +39,7 @@ const pages: {id: Page; title: string; icon: typeof Activity; subtitle: string}[
   {id: 'memory', title: 'Память', icon: Layers3, subtitle: 'Решения, поручения и источники'},
 ]
 const providers = [{id:'openwebui',label:'Open WebUI'}, {id:'ollama',label:'Ollama'}, {id:'openai',label:'OpenAI-compatible'},
-  {id:'corporate',label:'Корпоративный AI'}, {id:'rustingstrata',label:'RustingStrata'}, {id:'ollama_generate',label:'Ollama Generate'}]
+  {id:'corporate',label:'LiteLLM · OpenAI API'}, {id:'rustingstrata',label:'RustingStrata'}, {id:'ollama_generate',label:'Ollama Generate'}]
 const authTypes = [{id:'bearer', label:'Bearer'}, {id:'litellm', label:'X-LiteLLM-API-Key'},
   {id:'x-api-key', label:'X-API-Key'}, {id:'api-key', label:'API-Key'}]
 const accessTypes = [{id:'direct', label:'Напрямую'}, {id:'hub', label:'AI Agent Hub v1'}]
@@ -321,9 +321,9 @@ function Profiles({state,send}: {state:State;send:Send}) {
     <div className="profile-cards">{state.profiles.filter(p =>
       [p.name, p.provider, providerName(p.provider), p.settings.llm_model, throughHub(p) ? 'Hub' : 'напрямую']
         .join(' ').toLowerCase().includes(query.toLowerCase())).map(p =>
-      <ProfileCard key={p.id} profile={p} provider={p.gateway ? 'ПочтаТех AI' : providerName(p.provider)}
+      <ProfileCard key={p.id} profile={p} provider={p.gateway ? 'HTTPS-шлюз' : providerName(p.provider)}
         selected={draft?.id === p.id} active={p.id === state.activeProfile} onClick={() => edit(p)}/>)}</div>
-    {!gateway&&<Button disabled={dirty} onClick={()=>void send('gateway:setup')}><ShieldCheck size={16}/>Подключить ПочтаТех AI</Button>}
+    {!gateway&&<Button disabled={dirty} onClick={()=>void send('gateway:setup')}><ShieldCheck size={16}/>Подключить HTTPS-шлюз</Button>}
     <Button disabled={dirty||state.audio.recording||state.generating}
       onClick={()=>void send('hub:pair')}><ShieldCheck size={16}/>Подключить AI Agent Hub</Button>
     <Button variant="ghost" onClick={create}><Plus size={16}/>Добавить подключение</Button></section>
@@ -337,7 +337,7 @@ function Profiles({state,send}: {state:State;send:Send}) {
         }}/></Field>
       {viaHub ? <Field label="Провайдер"><input value="AI Agent Hub · v1" readOnly/></Field>
         : <Field label="Провайдер"><Combo label="Тип провайдера" disabled={locked} value={draft.settings.llm_api_type}
-          options={draft.gateway ? [{id:'corporate', label:'ПочтаТех AI · LiteLLM'}, {id:'openai', label:'ПочтаТех AI · OpenAI'}] : providers}
+          options={draft.gateway ? [{id:'corporate', label:'LiteLLM · OpenAI API'}, {id:'openai', label:'OpenAI-compatible'}] : providers}
           onChange={type=>{if(type!==draft.settings.llm_api_type)settings({llm_api_type:type, llm_url:'', llm_model:'', openwebui_chat_id:''})}}/></Field>}
       <Field label={viaHub?'Адрес Hub':'Базовый URL'} hint={viaHub?'Локальный HTTP или защищённый HTTPS.':'Адрес API без ключа и параметров.'}>
         <input aria-label="Адрес AI" readOnly={locked} placeholder={viaHub?'URL AI Agent Hub':'URL провайдера'}
@@ -474,7 +474,7 @@ export function Workspace({state,send}: {state:State;send:Send}) {
   const current=pages.find(p=>p.id===page)!,active=state.profiles.find(p=>p.id===state.activeProfile)!
   const save=async()=>{if(await send('settings:save',draft))setDraft(clone(draft))}
   return <><div className={`app-shell ${state.ui.collapsed?'collapsed':''} ${compact?'compact':''}`}>
-    {!compact&&<aside className="sidebar"><Brand collapsed={state.ui.collapsed} version={state.about?.version}/><div className="workspace-label">{active.scope==='work'?'РАБОЧЕЕ ПРОСТРАНСТВО':'ЛИЧНОЕ ПРОСТРАНСТВО'}</div><nav aria-label="Основная навигация">{pages.map(item=><TooltipButton key={item.id} aria-current={page===item.id?'page':undefined} title={item.title} aria-label={item.title} className={page===item.id?'active':''} onClick={()=>setPage(item.id)}><item.icon size={19}/><span>{item.title}</span>{dirty&&['settings','audio'].includes(item.id)&&<i className="dirty-dot"/>}</TooltipButton>)}</nav><div className="sidebar-bottom"><div className="local-label"><ShieldCheck size={15}/><span>Локальный интерфейс</span></div><TooltipButton className="collapse-button" title={state.ui.collapsed?'Развернуть навигацию':'Свернуть навигацию'} onClick={()=>void send('ui:update',{collapsed:!state.ui.collapsed})} aria-label={state.ui.collapsed?'Развернуть навигацию':'Свернуть навигацию'}>{state.ui.collapsed?<PanelLeftOpen size={18}/>:<PanelLeftClose size={18}/>}<span>Свернуть панель</span></TooltipButton></div></aside>}
+    {!compact&&<aside className="sidebar"><Brand collapsed={state.ui.collapsed} version={state.about?.version}/><nav aria-label="Основная навигация">{pages.map(item=><TooltipButton key={item.id} aria-current={page===item.id?'page':undefined} title={item.title} aria-label={item.title} className={page===item.id?'active':''} onClick={()=>setPage(item.id)}><item.icon size={19}/><span>{item.title}</span>{dirty&&['settings','audio'].includes(item.id)&&<i className="dirty-dot"/>}</TooltipButton>)}</nav><div className="sidebar-bottom"><TooltipButton className="collapse-button" title={state.ui.collapsed?'Развернуть навигацию':'Свернуть навигацию'} onClick={()=>void send('ui:update',{collapsed:!state.ui.collapsed})} aria-label={state.ui.collapsed?'Развернуть навигацию':'Свернуть навигацию'}>{state.ui.collapsed?<PanelLeftOpen size={18}/>:<PanelLeftClose size={18}/>}<span>Свернуть панель</span></TooltipButton></div></aside>}
     <main className="main-area"><header className="page-header"><div>{compact?<Brand collapsed/>:<><h1>{current.title}</h1><p>{current.subtitle}</p></>}</div><div className="header-actions">{!compact&&(page==='settings'||(state.firstRun&&!state.ui.onboardingDone))&&<IconButton label="Мастер настройки" onClick={()=>setFirstRunOpen(true)}><Settings2 size={18}/></IconButton>}
       {state.updates&&<IconButton label={updateVersion?'Центр обновлений. Доступна '+updateVersion:'Центр обновлений'} onClick={openUpdates}
         className="update-icon"><ArrowDownToLine size={17}/>{updateVersion&&<i className="update-dot" aria-hidden="true"/>}</IconButton>}
@@ -488,7 +488,7 @@ export function Workspace({state,send}: {state:State;send:Send}) {
       <div className={`page-content ${page==='assistant'||compact?'is-assistant':''}`} onFocusCapture={e=>{if((e.target as HTMLElement).tagName==='TEXTAREA')editing.current=true}} onBlurCapture={e=>{if((e.target as HTMLElement).tagName==='TEXTAREA')editing.current=false}}>
         {state.library&&<Meetings key={active.scope+':'+active.id} visible={page==='meetings'&&!compact} state={state} send={send}/>}
         {(page==='assistant'||compact)?<Assistant state={state} send={send} question={question} setQuestion={setQuestion} request={request} openMemory={()=>{setPage('meetings');if(compact)void send('window:mode')}}/>:page==='meetings'?null:page==='memory'?<MeetingMemory key={state.activeProfile} state={state} send={send} visit={()=>setPage('meetings')}/>:page==='profiles'?<Profiles state={state} send={send}/>:page==='audio'?<Audio state={state} draft={draft} setDraft={setDraft} dirty={dirty} save={()=>void save()} send={send}/>:page==='settings'?<Settings key={updatesNavigation} state={state} draft={draft} setDraft={setDraft} dirty={dirty} save={()=>void save()} send={send}/>:page==='voice'&&state.speech?<Voice key={state.activeProfile} speech={state.speech} send={send} inputs={state.devices.inputs} mic={state.config.input_device} meeting={state.audio.recording||!!state.capture?.active}/>:page==='mcp'?<Integrations key={state.activeProfile} state={state} send={send}/>:page==='history'?<HistoryPanel state={state} send={send} onOpen={()=>setPage('assistant')}/>:<Diagnostics state={state} send={send}/>}
-      </div><footer className="status-bar"><span className={`dot ${state.audio.recording||archive?'recording':''}`}/><span title={captureStatus}>{captureStatus}</span><div className="spacer"/><span className={state.audio.micOpen||archive?.sources.includes('mic')?'source-active':''}>MIC</span><span className={state.audio.sysOpen||archive?.sources.includes('sys')?'source-active':''}>SYS</span><span className="private-label"><LockKeyhole size={12}/>Локальный интерфейс</span></footer></main>
+      </div><footer className="status-bar"><span className={`dot ${state.audio.recording||archive?'recording':''}`}/><span title={captureStatus}>{captureStatus}</span><div className="spacer"/><span className={state.audio.micOpen||archive?.sources.includes('mic')?'source-active':''}>MIC</span><span className={state.audio.sysOpen||archive?.sources.includes('sys')?'source-active':''}>SYS</span></footer></main>
   </div>{firstRunOpen&&<FirstRun state={state} send={send} visit={setPage} close={done=>{setFirstRunOpen(false);if(done)void send('ui:update',{onboardingDone:true})}}/>}
   {memoryConsent&&<Confirm title={state.answerSource==='sources'||state.answerSource==='copilot'?
       'Выполнить поиск Copilot?':'Использовать память встреч?'} variant="primary" onCancel={()=>setMemoryConsent(null)}

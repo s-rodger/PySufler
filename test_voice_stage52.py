@@ -44,6 +44,7 @@ def mock_process():
 class TunnelTests(unittest.TestCase):
     def setUp(self):
         self.tunnel=HomeTunnel()
+        self.tunnel.configure("speech-fixture", 18019)
         self.process=mock_process()
         self.addCleanup(self.tunnel.disconnect)
 
@@ -56,10 +57,23 @@ class TunnelTests(unittest.TestCase):
             self.assertIs(self.tunnel.require(True),self.process)
             self.tunnel.check(connect=True)
             wait_for(lambda:not self.tunnel.snapshot()['checking'])
-            start.assert_called_once()
+            start.assert_called_once_with(alias="speech-fixture", port=18019)
             self.tunnel.disconnect()
             self.tunnel.disconnect()
             self.process.terminate.assert_called_once()
+
+    def test_connection_settings_persist_and_reject_options(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "tts_ssh.json"
+            tunnel = HomeTunnel(path)
+            self.assertEqual(tunnel.snapshot()["alias"], "")
+            tunnel.configure("speech-fixture", 18019)
+            with self.assertRaises(ValueError):
+                tunnel.configure("-oProxyCommand", 18019)
+            with self.assertRaises(ValueError):
+                tunnel.configure("speech-fixture", True)
+            restored = HomeTunnel(path).snapshot()
+            self.assertEqual((restored["alias"], restored["port"]), ("speech-fixture", 18019))
 
     def test_foreign_listener_is_not_accepted_or_killed(self):
         with patch.object(xtts_tunnel,'socket_owner',return_value=90),patch.object(xtts_tunnel,'start_ssh') as start:
@@ -73,7 +87,7 @@ class TunnelTests(unittest.TestCase):
 
     def test_disconnect_during_connection_cannot_resurrect(self):
         opened,release = threading.Event(),threading.Event()
-        def launch():
+        def launch(**settings):
             opened.set()
             release.wait(2)
             return self.process
@@ -112,7 +126,7 @@ class TunnelTests(unittest.TestCase):
                                         "status":"ready","formats":["pcm","wav"]}
             with self.assertRaises(ValueError):
                 xtts_tunnel.health()
-            response.json.return_value.update(sample_rate=24000,data=[{"id":"demo-ruslan"},{"id":"unknown"}])
+            response.json.return_value.update(sample_rate=24000,data=[{"id":"demo-ruslan"},{"id":"invalid id"}])
             info=xtts_tunnel.health()
             self.assertEqual(info['voices'],['demo-ruslan'])
             self.assertTrue(info["pcm"])
@@ -120,12 +134,12 @@ class TunnelTests(unittest.TestCase):
     @unittest.skipUnless(os.name=="nt","Windows OpenSSH")
     def test_no_password_in_ssh_command(self):
         with patch.object(xtts_tunnel.subprocess,'Popen') as start,patch.object(Path,'is_file',return_value=True):
-            xtts_tunnel.start_ssh()
+            xtts_tunnel.start_ssh("speech-fixture", 18019)
         args=start.call_args.args[0]
-        self.assertEqual(args[-1],"home-AI")
+        self.assertEqual(args[-1],"speech-fixture")
         self.assertIn("StrictHostKeyChecking=yes",args)
         self.assertIn("ForwardAgent=no",args)
-        self.assertIn("127.0.0.1:8019:127.0.0.1:8019",args)
+        self.assertIn("127.0.0.1:8019:127.0.0.1:18019",args)
         self.assertNotIn("shell",start.call_args.kwargs)
 
 

@@ -71,4 +71,6 @@ Desktop.ini
 node_modules/
 .cache/
 ui.json
+tts_ssh.json
+*.dpapi
 *.jsonl

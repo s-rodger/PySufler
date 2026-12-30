@@ -49,6 +49,7 @@ class AgentBridgeTests(unittest.TestCase):
     def test_isolation_and_ordinary_ai_without_stt_binding(self):
         self.create()
         other = self.backend.profiles.create("Рабочий", "openai", scope="work")
+        self.backend.profiles.update(other, {"llm_model": "fixture"})
         self.assertTrue(self.send("profile:activate", id=other))
         snapshot = self.backend.snapshot()
         self.assertEqual(snapshot["integrations"]["connections"], [])

@@ -65,6 +65,7 @@ class WebBridgeTest(unittest.TestCase):
         self.assertFalse(self.send("speech:voiceModes", active="owner", voices={"owner": "windows"}))
         self.assertFalse(self.send("speech:voiceModes", active="natural", voices={"natural": "missing"}))
         other = self.store.create("Other", "ollama", "work")
+        self.store.update(other, {"llm_model": "fixture"})
         self.assertTrue(self.send("profile:activate", id=other))
         self.assertEqual(self.bridge.snapshot()["speech"]["modes"], {"active": "custom", "voices": {}})
 
@@ -80,6 +81,7 @@ class WebBridgeTest(unittest.TestCase):
         other = self.store.create("Other", "ollama", "work")
         self.bridge.state.update(question="private question", answer="private answer")
         self.bridge.session.history.add_exchange("private", "reply")
+        self.store.update(other, {"llm_model": "fixture"})
         self.assertTrue(self.send("profile:activate", id=other))
         self.assertEqual(self.bridge.state["question"], "")
         self.assertEqual(self.bridge.session.history.get_messages(), [])
@@ -117,6 +119,7 @@ class WebBridgeTest(unittest.TestCase):
         self.assertTrue(self.send("answer:cancel"))
         self.assertTrue(token.event.is_set())
         other = self.store.create("Другой профиль","openai")
+        self.store.update(other, {"llm_model": "fixture"})
         self.assertTrue(self.send("profile:activate",id=other))
         stale = {"assistant":{"text":"Не показывать","sources":[],"status":"ready"}}
         self.bridge.library._receive(ticket,stale)

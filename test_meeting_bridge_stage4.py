@@ -47,7 +47,7 @@ class MeetingBridgeTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         root = Path(self.temp.name)
-        settings = config.normalize_settings({"save_history": False})
+        settings = config.normalize_settings({"save_history": False, "llm_model": "fixture"})
         profiles = ProfileStore(root / "profiles.json").load(settings)
         self.answers = FixtureAnswers()
         self.backend = WebBackend(settings=settings, profiles=profiles, history=HistoryStore(root / "history"),

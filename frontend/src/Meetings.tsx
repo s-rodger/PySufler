@@ -350,7 +350,7 @@ function MeetingDetail({visible,item,lib,state,send,confirm,back,setDirty,initia
   const visibleRows=rows.slice(chunk*40,chunk*40+40).map(({i})=>({i,seg:changes[i]||item.segments[i]}))
   const formats=kind==='audio'?['wav',...(lib.codecs.flac?['flac']:[]),...(lib.codecs.mp4?['mp4']:[])]:
     ['docx','md','txt','json',...((kind==='transcript'||kind==='original')&&timed?['srt','vtt']:[])]
-  const dialect=stt?.settings.stt_api_type==='idp'?'IDP':'STT'
+  const dialect=stt?.settings.stt_api_type==='idp'?'STT по HTTPS':'STT'
   const setup=item.workflow
   const confirmProcessing=(name:'processMeeting'|'continueProcessing'|'retryProcessing',stage?:MeetingStage,queue=false)=>{
     const start=name==='processMeeting'

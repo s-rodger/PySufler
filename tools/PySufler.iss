@@ -8,11 +8,11 @@
   #define ReleaseVersion "2.5.0-rc.1"
 #endif
 #ifdef Final26
-  #define ProductName "PySufler 2.6.0"
+  #define ProductName "PySufler " + ReleaseVersion
   #define ProductId "833DA123-CCB8-49EB-B84D-EB627D8A87B4"
   #define ProductFolder "PySufler 2.6.0"
   #define DataName "PySufler-2.6-RC1\PySufler"
-  #define ProductNumeric "2.6.0.100"
+  #define ProductNumeric "2.6.1.100"
 #elif defined(RC26)
   #define ProductName "PySufler 2.6 RC1"
   #define ProductId "66B0FB47-D37E-4815-A281-C5097B2C7D08"
