@@ -233,6 +233,14 @@ describe('Stage3 assistant context and mutation approval', () => {
   it('does not render agent chrome for legacy state', () => {
     const state=fixture();delete state.integrations;const {container}=render(<AgentContext state={state}/>);expect(container.textContent).toBe('');
   });
+  it('clears live agent stage text once generation finishes', () => {
+    const state=fixture()
+    state.integrations!.events=[{kind:'stage',message:'Формирую ответ'}]
+    const {rerender}=render(<AgentContext state={{...state,generating:true}}/>)
+    expect(screen.getByText('Формирую ответ')).toBeTruthy()
+    rerender(<AgentContext state={{...state,generating:false}}/>)
+    expect(screen.queryByText('Формирую ответ')).toBeNull()
+  })
   it('renders backend tool provenance and manual search result as text', () => {
     const state=fixture();state.integrations!.sources=[{connection:'Документы',tool:'read_docs'}];state.integrations!.events=[{kind:'result',tool:'read_docs',result:{content:[{type:'text',text:'<script>untrusted</script>'}]}}];
     render(<AgentContext state={state}/>);

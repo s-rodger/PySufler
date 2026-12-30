@@ -118,7 +118,7 @@ export function Integrations({state, send}: {state: State; send: Send}) {
 export function AgentContext({state}: {state:State}) {
   const data = state.integrations
   if (!data) return null
-  const events = data.events.slice(-3)
+  const events = data.events.filter(event=>state.generating||event.kind!=='stage').slice(-3)
   const steps = data.events.filter(event => event.kind === 'plan' || event.kind === 'step')
   const safeURL = (url?:string) => {try {const parsed = new URL(url || ''); return ['http:','https:'].includes(parsed.protocol) && !parsed.username && !parsed.password ? parsed.href : undefined} catch {return undefined}}
   return <div className="stage3-context" aria-label="Этапы Agent и источники"><div className="stage3-status" aria-live="polite"><b>Agent: {data.agentEnabled ? 'включён' : 'выключен'}</b>{events.filter(event=>event.kind!=='plan'&&event.kind!=='step').map((event,i) => <span key={event.id || i} className={event.state === 'error' || event.state === 'blocked' ? 'failed' : ''}>{[event.stage,event.state,event.message].filter(Boolean).join(' · ')}</span>)}</div>
