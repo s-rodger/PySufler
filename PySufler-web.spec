@@ -5,6 +5,10 @@ from importlib.util import find_spec
 from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
 
 
+bundle = Path(SPECPATH) / 'dist' / 'native-tinyasr'
+if not (bundle / 'tinyasr.dll').is_file() or not (bundle / 'en-ru-uk.tzf.gz').is_file():
+    raise SystemExit('Build the pinned TinyASR bundle before freezing PySufler.')
+
 a = Analysis(
     ['meeting_helper_web_gui.py'],
     pathex=[],
@@ -12,7 +16,7 @@ a = Analysis(
     datas=[('meeting_helper.ico', '.'), ('frontend/dist', 'frontend/dist'), ('assets/stt-probe.wav', 'assets'),
            ('LICENSE', 'licenses'), ('docs/third-party-distribution.md', 'licenses'),
            ('dist/build-info.json', '.'), ('pysufler/pyannote_worker.py', 'pysufler')]
-          + collect_data_files('tzdata'),
+          + [(str(bundle), 'tinyasr'), ('docs/THIRD-PARTY-NOTICES.md', 'tinyasr')] + collect_data_files('tzdata'),
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},
@@ -55,7 +59,7 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon=['meeting_helper.ico'],
-    version='version_info_28.txt',
+    version='version_info_29.txt',
 )
 coll = COLLECT(
     exe,

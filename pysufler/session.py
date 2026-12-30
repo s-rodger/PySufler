@@ -17,6 +17,8 @@ from .provider_errors import ProviderError
 from .transcription import TranscriptionService, merge_transcription_chunks, merge_segment_text, _clean_live_transcription_text
 from .transcription import STTBusyError, retry_status
 from .streaming import CancellationToken, GenerationCancelled
+from .stt_profiles import has_separate_live, live_route
+from .tinyasr_local import LOCAL, LiveReader
 
 
 class SessionController:
@@ -117,17 +119,13 @@ class SessionController:
         self._preview = ""
         self._stt_stopping = False
         self._stt_limit_reached = False
+        self._local_preview_failed = False
         live = dict(self.settings)
         capture = self.settings
-        if self._stt_live_enabled() and (live.get("stt_live_tiny_url") or live.get("stt_full_repass")):
+        if self._stt_live_enabled() and (has_separate_live(live) or live.get("stt_full_repass")):
             capture = {**capture, "stt_processing_mode": "final"}
+            live = live_route(live)
             live["_preview_only"] = True
-        if self._stt_live_enabled() and live.get("stt_live_tiny_url"):
-            if live.get("connection_scope") != "personal":
-                raise ValueError("TinyASR Live доступен только в личном профиле")
-            # Retain the complete bounded PCM for a deliberate second pass. No spooling personal audio.
-            live.update(whisper_url=live["stt_live_tiny_url"], stt_api_type="tinyasr",
-                        stt_model="tinyasr-en-ru-uk", stt_vad=None)
         if self._stt_live_enabled():
             capture = {**capture, "_stt_early_pause": True}
         status = self.audio.start(capture, self.stop_event)
@@ -203,6 +201,8 @@ class SessionController:
                 self._stt_stopping = False
             raise
         settings, generation = dict(self.settings), self.generation
+        if settings.get("stt_live_local") and getattr(self, "_local_preview_failed", False):
+            settings["_local_preview_failed"] = True
         if callable(getattr(type(self.audio), "final_chunks", None)):
             chunks = self.audio.final_chunks(settings)
             self.on_status(generation, "Распознаю...")
@@ -265,18 +265,21 @@ class SessionController:
                 # Use windowed VAD for the preview without reusing its checkpoint
                 # or sending any preview text to the meeting agent.
                 progress = ContinuousTranscript()
+        native = LiveReader(settings, token) if progress is not None and settings.get("stt_api_type") == LOCAL else None
         try:
             if progress is not None:
-                self._continuous_live(generation, settings, stop_event, token, progress)
+                self._continuous_live(generation, settings, stop_event, token, progress, native=native)
             else:
                 self._live_chunks(generation, settings, stop_event, token)
         finally:
+            if native is not None:
+                native.close()
             with self._lock:
                 self._stt_tokens.discard(token)
                 if self._live_token is token:
                     self._live_token = None
 
-    def _read_window(self, generation, settings, token, window, progress):
+    def _read_window(self, generation, settings, token, window, progress, native=None):
         def waiting(seconds, attempt, limit):
             progress.retry_at = time.monotonic() + seconds
             self.on_status(generation, retry_status(seconds, attempt, limit))
@@ -294,11 +297,18 @@ class SessionController:
                 self.on_status(generation, f"Сервис распознавания занят. Ожидание {remaining:.1f} с.")
                 token.event.wait(remaining)
                 token.check()
-            text = self._stt_call(self.transcription.transcribe, settings, samples, token, waiting)
+            if native is not None:
+                span = self._audio_span(window.spans, source)
+                origin = round(span[0] * SAMPLE_RATE) if span else window.start
+                text = native.read(source, origin, samples, window.complete)
+            else:
+                text = self._stt_call(self.transcription.transcribe, settings, samples, token, waiting)
             parts[source] = self._exclude_echo(_clean_live_transcription_text(text), window.spans, source)
+        if native is not None and window.complete:
+            native.finish_window()
         return parts
 
-    def _continuous_live(self, generation, settings, stop_event, token, progress):
+    def _continuous_live(self, generation, settings, stop_event, token, progress, native=None):
         # A single reader drains the ring. A slow server can't grow an audio queue.
         delay = 0
         failures = 0
@@ -318,10 +328,12 @@ class SessionController:
                 if window.probe and not window.pause:
                     delay = .1
                     continue
-                parts = self._read_window(generation, settings, token, window, progress)
+                parts = self._read_window(generation, settings, token, window, progress, native)
             except GenerationCancelled:
                 return
             except Exception as exc:
+                if settings.get("stt_api_type") == LOCAL:
+                    self._local_preview_failed = True
                 # Do not advance the checkpoint. Retry against retained PCM after backoff.
                 self._diagnose(settings, "whisper_live_error", error_type=type(exc).__name__)
                 failures = min(failures + 1, 4)
@@ -330,7 +342,8 @@ class SessionController:
                     delay = min(threading.TIMEOUT_MAX, max(delay, exc.retry_after))
                     progress.retry_at = time.monotonic() + delay
                 if self.is_current(generation) and not stop_event.is_set():
-                    message = ("Сервис распознавания занят" if isinstance(exc, STTBusyError)
+                    message = (str(exc) if settings.get("stt_api_type") == LOCAL and isinstance(exc, RuntimeError) else
+                               "Сервис распознавания занят" if isinstance(exc, STTBusyError)
                                else "Распознавание временно недоступно")
                     self.on_status(generation, f"{message}. Повтор через {delay:.1f} с. Запись продолжается.")
                 continue
@@ -382,6 +395,8 @@ class SessionController:
             except GenerationCancelled:
                 return
             except Exception as exc:
+                if settings.get("stt_api_type") == LOCAL:
+                    self._local_preview_failed = True
                 self._diagnose(settings, "whisper_live_error", error_type=type(exc).__name__)
                 if not stop_event.is_set() and self.is_current(generation):
                     self.on_status(generation, f"Ошибка: {exc}" if isinstance(exc, STTBusyError)
@@ -505,6 +520,7 @@ class SessionController:
             if self.audio.running or self._retry_audio is None:
                 raise RuntimeError("Нет записи для повторного распознавания.")
             settings, chunks, progress = self._retry_audio
+            settings = {key: value for key, value in settings.items() if key != "_local_preview_failed"}
             self._retry_audio = None
             self.on_status(self.generation, "Повторяю распознавание…")
             self._spawn(self._final_chunks_worker, self.generation, settings, chunks, progress)
@@ -519,6 +535,9 @@ class SessionController:
             self._stt_tokens.add(token)
         retained = False
         try:
+            if settings.get("_local_preview_failed"):
+                raise RuntimeError("Встроенный TinyASR не завершил Live. Запись не отправлена в сетевой STT. "
+                                   "Сохраните её локально или подтвердите повтор вручную.")
             if progress is not None:
                 while window := chunks.tail_window(progress.committed):
                     token.check()
@@ -596,7 +615,7 @@ class SessionController:
             if incomplete:
                 self.on_status(generation, "Ошибка распознавания. Текст неполный, в историю не записан.")
                 return
-            if settings.get("stt_api_type") == "tinyasr":
+            if settings.get("stt_api_type") in {"tinyasr", LOCAL}:
                 corrected = correct(text, settings.get("stt_corrections", ""))
                 if corrected != text:
                     settings = {**settings, "_stt_corrected_question": corrected}

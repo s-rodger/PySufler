@@ -3,6 +3,9 @@ import sys
 
 
 def main():
+    if sys.argv[1:] == ["--tinyasr-worker"]:
+        from pysufler.tinyasr_worker import main as recognize
+        raise SystemExit(recognize())
     handoff = False
     if len(sys.argv) > 2 and sys.argv[1] == "--document-worker":
         from pysufler.documents import main as extract
@@ -39,7 +42,7 @@ def main():
     base = appdata_base()
     release = build_info()["version"]
     os.environ["APPDATA"] = str(base / appdata_namespace(release))
-    migration_option = next((arg for arg in ("--migrate-2.6.1", "--migrate-2.7.0") if arg in sys.argv), "")
+    migration_option = next((arg for arg in ("--migrate-2.6.1", "--migrate-2.7.0", "--migrate-2.8.0") if arg in sys.argv), "")
     if migration_option:
         sys.argv.remove(migration_option)
     if "--classic" in sys.argv:
@@ -53,6 +56,8 @@ def main():
         previous = "2.6.1"
     elif release.startswith("2.8.") and (migration_option == "--migrate-2.7.0" or handoff):
         previous = "2.7.0"
+    elif release.startswith("2.9.") and (migration_option == "--migrate-2.8.0" or handoff):
+        previous = "2.8.0"
     legacy = base / appdata_namespace(previous) / "PySufler" if previous else None
     return launch(migration=legacy, migration_version=previous)
 

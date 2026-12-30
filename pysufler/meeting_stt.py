@@ -143,7 +143,7 @@ def transcribe(settings, audio, duration, token, progress, service=None):
     def retry(delay, *args):
         progress(f"Сервис занят. Повтор через {delay} с")
     rows = []
-    if cfg.get("stt_api_type") == "idp" or cfg.get("stt_diarize"):
+    if cfg.get("stt_api_type") in {"idp", "tinyasr_local"} or cfg.get("stt_diarize"):
         # Speaker IDs are meaningful within ONE response only.
         progress("Обрабатываю аудиофайл целиком")
         raw, text = service.transcribe_file(cfg, audio, token=token, on_retry=retry)

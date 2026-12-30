@@ -31,7 +31,8 @@ from .provider_errors import ProviderError
 from .model_catalog import CHAT_KINDS, NON_CHAT, catalog, chat_ids, profile_catalog, selected_kind
 from .session import SessionController
 from .streaming import CancellationToken, GenerationCancelled
-from .stt_profiles import SttProfileStore, STT_PROFILE_KEYS, idp_headers, validate_idp_url
+from .stt_profiles import SttProfileStore, STT_PROFILE_KEYS, has_separate_live, idp_headers, live_route, validate_idp_url
+from .tinyasr_local import LOCAL, RECOGNIZER
 from .shared_capture import SharedCapture
 from .meeting_bridge import MeetingBridge
 from .transcription import retry_status, STTBusyError
@@ -117,11 +118,13 @@ class WebBackend(QObject):
     def __init__(self, parent=None, *, settings=None, profiles=None, history=None, answers=None):
         super().__init__(parent)
         first_run = profiles is None and not (config.APP_DIR / "profiles.json").exists()
+        fresh_stt = first_run and settings is None and not config.CONFIG_PATH.exists()
         legacy = settings if settings is not None else config.load_config()
         self.profiles = profiles or ProfileStore().load(legacy, persist_migration=True)
         self.settings = self.profiles.runtime_settings(legacy)
+        default_stt = {**self.settings, "stt_api_type": LOCAL, "language": "ru"} if fresh_stt else self.settings
         self.stt_profiles = SttProfileStore(self.profiles.path.parent / "stt_profiles.json").load(
-            self.settings, persist_migration=True)
+            default_stt, persist_migration=True)
         self._apply_stt(self.settings)
         for item in self.profiles.document["profiles"]:
             item.pop("availability", None)  # reachability must be checked again after restart
@@ -285,7 +288,8 @@ class WebBackend(QObject):
             safe["scope"] = item.get("scope", "personal")
             safe["settings"]["whisper_url"] = public_url(safe["settings"]["whisper_url"])
             profiles.append(safe)
-        return {"activeId": self.stt_profiles.active_for_ai(self.profiles.active_id), "profiles": profiles}
+        return {"activeId": self.stt_profiles.active_for_ai(self.profiles.active_id), "profiles": profiles,
+                "localStatus": RECOGNIZER.health()["state"]}
 
     def _apply_stt(self, settings):
         settings.pop("_dedicated_stt_token", None)
@@ -482,13 +486,11 @@ class WebBackend(QObject):
 
     def _correct_stt(self, text, *, preview=False):
         settings = self.session.settings
-        if settings.get("stt_api_type") != "tinyasr" and not (preview and settings.get("stt_live_tiny_url")):
+        if settings.get("stt_api_type") not in {"tinyasr", LOCAL} and not (preview and has_separate_live(settings)):
             return text
         return correct(text, settings.get("stt_corrections", ""))
 
     def _edit_stt_dictionary(self, action, data):
-        if self.settings.get("connection_scope") != "personal":
-            raise RuntimeError("Словарь TinyASR доступен в личном профиле.")
         request = data.get("request", "")
         if not isinstance(request, str) or not re.fullmatch(r"[a-z0-9-]{1,60}", request):
             raise ValueError("dictionary request")
@@ -878,11 +880,7 @@ class WebBackend(QObject):
         runtime = {**settings, "save_history": False, "_meeting_split_sources": True,
                    "_dialogue": False, "_dialogue_barge": False, "_archive_live": True,
                    "mic_enabled": "mic" in sources, "system_audio_enabled": "sys" in sources}
-        if settings.get("stt_live_tiny_url"):
-            if settings.get("connection_scope") != "personal":
-                raise RuntimeError("Отдельный TinyASR Live доступен только в личном профиле.")
-            runtime.update(whisper_url=settings["stt_live_tiny_url"], stt_api_type="tinyasr",
-                           stt_model="tinyasr-en-ru-uk", stt_vad=None, stt_live_tiny_url="")
+        runtime = live_route(runtime)
         self.session.start_recording(runtime)
         self._smart_generation = self.session.generation
         self.meeting.new_capture(started)
@@ -1232,14 +1230,16 @@ class WebBackend(QObject):
         serial, settings = self._stt_serial, dict(self.settings)
         token = self._probe_token = CancellationToken()
         settings.update(language="en",stt_timeout=45)
-        self.state["stt"]={"state":"checking","message":"Проверяю синтетическую речь…","seconds":None}
+        local = settings.get("stt_api_type") == LOCAL
+        self.state["stt"]={"state":"checking","message":"Загружаю и проверяю встроенный TinyASR…" if local
+                           else "Проверяю синтетическую речь…","seconds":None}
         emit = weak_emit(self.events,"stt_result")
         def run():
             started=time.monotonic()
             initial_health=self.session.transcription.diagnostic_health(settings)
             if token.event.is_set():
                 return
-            if initial_health["reachable"] and initial_health["loaded"] is False:
+            if not local and initial_health["reachable"] and initial_health["loaded"] is False:
                 emit(serial,{"state":"checking","message":"Сервер доступен, модель ещё не загружена. Проверяю речь…","seconds":None})
             try:
                 from scipy.io import wavfile
@@ -1251,16 +1251,17 @@ class WebBackend(QObject):
                     self.session.transcription.transcribe, settings, resample_audio(audio,rate,16000), token,
                     lambda *args: emit(serial, {"state":"checking", "message":retry_status(*args),
                                                "seconds":round(time.monotonic()-started,1)}))
-                result={"state":"ready" if text else "error","message":"Синтетическая речь распознана" if text else "Whisper вернул пустой текст"}
+                message = ("Встроенный TinyASR распознал тестовую речь" if local else "Синтетическая речь распознана") if text else "STT вернул пустой текст"
+                result={"state":"ready" if text else "error","message":message}
             except GenerationCancelled:
                 return
             except Exception as exc:
                 result={"state":"error","message":str(exc) if isinstance(exc,RuntimeError) else "STT недоступен. Проверьте endpoint и наличие файла проверки."}
                 health=self.session.transcription.diagnostic_health(settings)
                 result.update(health)
-                if health["reachable"] and health["loaded"] is False and not isinstance(exc, STTBusyError):
+                if not local and health["reachable"] and health["loaded"] is False and not isinstance(exc, STTBusyError):
                     result["message"]="Whisper доступен, но STT-модель не загружена. Проверьте загрузку модели и CUDA на сервере."
-                elif initial_health["reachable"] and initial_health["loaded"] is False and "таймаут" in str(exc).lower():
+                elif not local and initial_health["reachable"] and initial_health["loaded"] is False and "таймаут" in str(exc).lower():
                     result["message"]="Таймаут STT. До запроса модель не была загружена; проверьте состояние сервера."
                     result["loadedAtStart"]=False
             result["seconds"]=round(time.monotonic()-started,1)
@@ -1651,7 +1652,7 @@ class WebBackend(QObject):
                 return
             if (data.get("confirmed") is not True or self.session.audio.running or uses_hub(self.settings)
                     or self.settings.get("connection_scope") != "personal"
-                    or not self.settings.get("live_transcription") or self.settings.get("stt_live_tiny_url")
+                    or not self.settings.get("live_transcription") or has_separate_live(self.settings)
                     or self.settings.get("stt_full_repass")
                     or not self.settings.get("mic_enabled") or self.state["answerSource"] != "llm"):
                 raise RuntimeError("Для диалога выберите личный прямой AI-профиль, MIC, Live STT без второго прохода и источник AI")

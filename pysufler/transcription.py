@@ -1,4 +1,4 @@
-"""Whisper HTTP adapter. Future local STT can replace this service contract."""
+"""Shared speech recognition contract for local and HTTP providers."""
 
 import asyncio
 import os
@@ -14,6 +14,7 @@ import httpx
 from meeting_helper import audio_to_wav_bytes
 from .streaming import GenerationCancelled
 from .stt_profiles import idp_headers
+from .tinyasr_local import LOCAL, RECOGNIZER
 
 
 class TranscriptionService:
@@ -36,10 +37,17 @@ class TranscriptionService:
     def transcribe_with_raw(self, settings, audio, sample_rate=16000, token=None, on_retry=None):
         if token is not None:
             token.check()
+        if settings.get("stt_api_type") == LOCAL:
+            if sample_rate != 16000:
+                from .audio import resample_audio
+                audio = resample_audio(audio, sample_rate, 16000)
+            return RECOGNIZER.recognize(settings, (audio,), token)
         files = {"file": ("question.wav", audio_to_wav_bytes(audio, sample_rate), "audio/wav")}
         return self._send(settings, files, token, on_retry)
 
     def transcribe_file(self, settings, path, *, token, on_retry=None):
+        if settings.get("stt_api_type") == LOCAL:
+            return RECOGNIZER.file(settings, path, token)
         with path.open("rb") as audio:
             return self._send(settings, {"file": ("meeting.wav", audio, "audio/wav")}, token, on_retry)
 
@@ -140,6 +148,8 @@ class TranscriptionService:
 
     def diagnostic_health(self, settings):
         """Best effort only; health=200 does not prove inference is ready."""
+        if settings.get("stt_api_type") == LOCAL:
+            return RECOGNIZER.health()
         if settings.get("stt_api_type") == "idp":
             return {"reachable": None, "state": "unknown", "loaded": None, "ready": None, "inference_ready": None}
         parts=urlsplit(settings["whisper_url"])

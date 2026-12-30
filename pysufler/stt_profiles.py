@@ -11,6 +11,8 @@ from urllib.parse import urlsplit
 
 import config_manager as config
 from .stt_corrections import compile_rules
+from .tinyasr_local import DEFAULT_THREADS, LOCAL
+from .tinyasr_worker import LANGUAGES, MODEL_ID
 
 
 STT_DEFAULTS = {
@@ -23,14 +25,32 @@ STT_DEFAULTS = {
     "stt_buffer_seconds": 120,
     "stt_processing_mode": "live", "live_transcription": True,
     "stt_live_tiny_url": "", "stt_full_repass": False, "stt_corrections": "",
+    "stt_live_local": False, "stt_local_threads": DEFAULT_THREADS,
 }
 STT_PROFILE_KEYS = frozenset(STT_DEFAULTS)
+
+
+def has_separate_live(settings):
+    return bool(settings.get("stt_live_local") or settings.get("stt_live_tiny_url"))
+
+
+def live_route(settings):
+    if settings.get("stt_live_local"):
+        return {**settings, "stt_api_type": LOCAL, "stt_model": MODEL_ID, "whisper_url": "",
+                "stt_diarize": False, "stt_live_local": False}
+    if settings.get("stt_live_tiny_url"):
+        if settings.get("connection_scope") != "personal":
+            raise ValueError("Удалённый TinyASR Live доступен только в личном профиле.")
+        return {**settings, "stt_api_type": "tinyasr", "stt_model": MODEL_ID, "stt_vad": None,
+                "whisper_url": settings["stt_live_tiny_url"], "stt_live_tiny_url": ""}
+    return dict(settings)
 
 
 def normalize_stt_settings(settings):
     result = copy.deepcopy(STT_DEFAULTS)
     result.update({k: v for k, v in settings.items() if k in STT_PROFILE_KEYS})
-    if result["stt_api_type"] not in ("whisper", "idp", "tinyasr") or type(result["stt_diarize"]) is not bool:
+    provider = result["stt_api_type"]
+    if provider not in ("whisper", "idp", "tinyasr", LOCAL) or type(result["stt_diarize"]) is not bool:
         raise ValueError("Некорректный тип подключения STT")
     if "stt_processing_mode" not in settings:
         result["stt_processing_mode"] = "live" if result["live_transcription"] else "final"
@@ -38,10 +58,21 @@ def normalize_stt_settings(settings):
         raise ValueError("Режим STT должен быть live или final")
     result["live_transcription"] = result["stt_processing_mode"] == "live"
     parts = urlsplit(result["whisper_url"])
-    if parts.scheme not in ("http", "https") or not parts.hostname:
+    if provider != LOCAL and (parts.scheme not in ("http", "https") or not parts.hostname):
         raise ValueError("Некорректный адрес STT")
     if type(result["stt_full_repass"]) is not bool:
         raise ValueError("Проверьте настройку второго прохода STT")
+    threads = result["stt_local_threads"]
+    if type(threads) is not int or not 1 <= threads <= 8 or type(result["stt_live_local"]) is not bool:
+        raise ValueError("Проверьте параметры встроенного TinyASR.")
+    if result["stt_live_local"] and (provider == "idp" or result["stt_live_tiny_url"]):
+        raise ValueError("Выберите один источник Live STT.")
+    if provider == LOCAL or result["stt_live_local"]:
+        if result["language"] not in LANGUAGES:
+            raise ValueError("Встроенный TinyASR поддерживает русский, английский и украинский.")
+    if provider == LOCAL:
+        result.update(whisper_url="", stt_model=MODEL_ID, stt_diarize=False, stt_hint="",
+                      stt_word_times=True, stt_vad=None, stt_live_local=False)
     compile_rules(result["stt_corrections"])
     live_url = result["stt_live_tiny_url"]
     if not isinstance(live_url, str):

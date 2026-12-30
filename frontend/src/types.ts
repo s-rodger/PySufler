@@ -217,7 +217,7 @@ export interface State {
   gatewaySetup?: {id:string;revision:string}
   speech?: SpeechState
   meeting?: MeetingState
-  sttProfiles?: {activeId: string; profiles: STTProfile[]}
+  sttProfiles?: {activeId: string; profiles: STTProfile[]; localStatus?: string}
   integrations?: {connections: MCPConnection[]; agentEnabled: boolean; events: AgentEvent[]; sources: ToolSource[]
     journal?:{time:string;tool:string;state:string}[]}
   about?: {version:string;commit:string;built_at:string}
@@ -241,7 +241,8 @@ export type Send = (action: string, payload?: object) => Promise<boolean>
 export type Page = 'assistant' | 'meetings' | 'profiles' | 'audio' | 'voice' | 'mcp' | 'history' | 'settings' | 'diagnostics' | 'memory'
 
 export interface STTSettings {
-  stt_api_type?: 'whisper'|'idp'|'tinyasr'; stt_live_tiny_url?: string; stt_full_repass?:boolean; stt_corrections?:string; stt_diarize?:boolean
+  stt_api_type?: 'whisper'|'idp'|'tinyasr'|'tinyasr_local'; stt_live_tiny_url?: string; stt_full_repass?:boolean; stt_corrections?:string; stt_diarize?:boolean
+  stt_live_local?: boolean; stt_local_threads?: number
   stt_hint?: ''|'prompt'|'hotwords'; stt_word_times?:boolean
   whisper_url: string; stt_model: string; language: string; stt_timeout: number
   stt_connect_timeout?: number; chunk_seconds?: number
