@@ -16,6 +16,8 @@ class ProfileMigrationTest(unittest.TestCase):
             (source / "profiles.json").write_text("{}", encoding="utf-8")
             (source / "credentials.json").write_bytes(b"synthetic ciphertext")
             (source / "updates").mkdir()
+            (source / "updates" / "feed.json").write_text('{"protected":"synthetic"}', encoding="utf-8")
+            (source / "updates" / "history.json").write_text("[]", encoding="utf-8")
             partition = "work-" + "0" * 24
             external = root / "external"
             library = external / "PySufler-Meetings" / partition
@@ -33,7 +35,9 @@ class ProfileMigrationTest(unittest.TestCase):
                 database.close()
             self.assertTrue((source / "meeting_folders.json").exists())
             self.assertFalse((target / "meeting_folders.json").exists())
-            self.assertFalse((target / "updates").exists())
+            self.assertFalse((target / "updates" / "history.json").exists())
+            self.assertEqual((target / "updates" / "feed.json").read_bytes(),
+                             (source / "updates" / "feed.json").read_bytes())
             self.assertEqual((target / "credentials.json").read_bytes(), b"synthetic ciphertext")
             stored = target / "PySufler-Meetings" / partition / "meeting.wav"
             self.assertEqual(stored.read_bytes(), (library / "meeting.wav").read_bytes())

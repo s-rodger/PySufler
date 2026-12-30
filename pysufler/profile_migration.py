@@ -1,6 +1,7 @@
 """Copy a 2.6.1 profile into a new desktop data directory."""
 from pathlib import Path
 import re
+import shutil
 from tempfile import TemporaryDirectory
 
 from .meeting_store import read_json
@@ -23,6 +24,12 @@ def migrate_profile(source, target):
     with TemporaryDirectory(prefix=".profile-copy-", dir=target.parent) as work:
         snapshot = Path(work) / "profile"
         UpdateStore(source / "updates", source)._backup(snapshot)
+        feed = source / "updates" / "feed.json"
+        if feed.is_file():
+            _regular(feed.parent)
+            _regular(feed)
+            (snapshot / "updates").mkdir()
+            shutil.copy2(feed, snapshot / "updates" / feed.name)
         for partition, parent in redirect.items():
             if not isinstance(partition, str) or not _PARTITION.fullmatch(partition) or not isinstance(parent, str):
                 raise ValueError("Устаревшее расположение библиотеки встреч требует проверки.")
