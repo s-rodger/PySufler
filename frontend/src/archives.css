@@ -79,6 +79,15 @@
 .meeting-app-picker{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px}
 .meeting-connect>small{color:var(--muted);overflow-wrap:anywhere}
 .calendar-panel{display:grid;gap:12px;padding:20px;border-radius:17px;background:var(--panel);min-width:0}
+.calendar-accounts{min-width:0;padding:12px;border:1px solid var(--line);border-radius:12px;overflow-wrap:anywhere}
+.calendar-accounts summary{cursor:pointer;font-weight:650}
+.calendar-connection{display:grid;gap:9px;min-width:0;margin:10px 0;padding:12px;border:1px solid var(--line);border-radius:10px}
+.calendar-connection-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.calendar-connection-head small,.calendar-connection fieldset label{display:block}
+.calendar-connection fieldset{margin:0;min-width:0;border:1px solid var(--line);border-radius:8px}
+.calendar-connection fieldset label{margin:5px 0}
+.calendar-connection label input[type="checkbox"]{margin-right:6px;vertical-align:middle}
+.calendar-connection-error{color:var(--red)}
 .calendar-event{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:12px;border-top:1px solid var(--line);padding-top:12px;overflow-wrap:anywhere}
 .calendar-event h3{margin:0 0 4px;font-size:1rem}
 .calendar-event small,.calendar-meeting-card>small{color:var(--muted)}

@@ -67,6 +67,14 @@ export interface MeetingEntry {
   id:string; title:string; status:string; date:string; duration:number; tracks:Record<string,string>
   transcribed?:boolean; analyzed?:boolean
 }
+export interface CalendarSyncView {
+  accounts:{id:string;name:string;provider:string;authorized:boolean;auto:boolean;interval:number;selected:string[];
+    calendars:{id:string;name:string}[];checked:string;success:string;error:string;count:number}[]
+  busy:string
+  stage:string
+  available:boolean
+  error:string
+}
 export interface CalendarEvent {
   id:string; title:string; start:string; end:string; allDay:boolean; timeZone:string
   timeUncertain:boolean; invitees:string[]; platform:string; host:string
@@ -144,6 +152,7 @@ export interface Library {
   audioApplications?:{id:string;name:string;pid:number;active:boolean;browser:boolean;conference?:boolean}[]
   liveSpeakers?:{names:string[];source:string;from:number;to:number}|null
   calendarEvents?:CalendarEvent[]
+  calendarSync?:CalendarSyncView
   queue?:MeetingQueueState
   dictionary?:DictionaryEntry[]
   suggestions?:{index:number; before:string; after:string}[]

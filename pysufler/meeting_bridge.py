@@ -36,6 +36,7 @@ from .memory_query import issue_id
 from .meeting_processing import MeetingProcessing, entries, export_dictionary, hints, load_dictionary, suggest
 from .meeting_store import Library, Recorder, clock_text, lock_record, partition
 from .meeting_calendar import CalendarStore, conference_url
+from .calendar_controller import CalendarController
 from .providers import ProviderRegistry, uses_hub
 from .meeting_stt import transcribe
 from .minutes import analyze, ask
@@ -204,6 +205,7 @@ class MeetingBridge(QObject):
         self.batch_token = None
         self._batch_idle = threading.Event()
         self.codecs = {"mp4": media.encodable("mp4"), "flac": media.encodable("flac")}
+        self.calendar_sync = CalendarController(self)
         self.reset()
 
     def reset(self):
@@ -249,11 +251,29 @@ class MeetingBridge(QObject):
         except (ValueError, RuntimeError, OSError, TypeError, AttributeError):
             self.lib = None
             self.error = "Не удалось открыть библиотеку выбранного профиля."
+        self.calendar_sync.bind(self.lib)
         if self.lib:
             try:
-                self.calendar_events = [event.public() for event in CalendarStore(self.lib).events()]
+                self._load_calendar()
             except (ValueError, RuntimeError, OSError, TypeError, AttributeError, KeyError):
                 self.error = "Не удалось прочитать локальный календарь. Библиотека встреч доступна."
+
+    def _load_calendar(self):
+        remote = self.calendar_sync.events()
+        try:
+            events = CalendarStore(self.lib).events(remote)
+        except (ValueError, RuntimeError, OSError, TypeError, AttributeError, KeyError):
+            self.calendar_events = [event.public() for event in remote]
+            raise
+        self.calendar_events = [event.public() for event in events]
+
+    def refresh_calendar(self):
+        try:
+            self._load_calendar()
+        except (ValueError, RuntimeError, OSError, TypeError, AttributeError, KeyError):
+            self.calendar_sync.error = "Не удалось прочитать локальный импорт ICS."
+        self.backend._emit({"library": {"calendarEvents": self.calendar_events,
+                                        "calendarSync": self.calendar_sync.public()}})
 
     def state(self):
         current = None
@@ -292,6 +312,7 @@ class MeetingBridge(QObject):
                     memory=self.memory_view, memorySeek=self.memory_seek, queue=self._batch_state(),
                     dictionary=self._dictionary(),
                     calendarEvents=self.calendar_events,
+                    calendarSync=self.calendar_sync.public(),
                     applicationAudio=application_audio.supported(), audioApplications=self.application_sources,
                     liveSpeakers=self.live_speakers if self.writer else None,
                     folder=str(self.lib.root) if self.lib else "")
@@ -883,8 +904,8 @@ class MeetingBridge(QObject):
             self.answer = result["answer"]
         if "items" in result:
             self.rows = result["items"]
-        if "calendarEvents" in result:
-            self.calendar_events = result["calendarEvents"]
+        if kind == "calendarImport":
+            self.refresh_calendar()
         if kind in ("import", "compress") and "current" not in result:
             self.rows = self.lib.search(self.query)
         if kind == "assistantMemory":
@@ -1176,6 +1197,7 @@ class MeetingBridge(QObject):
             self.error = "Live STT не запустился. Запись на диск продолжается."
 
     def close(self):
+        self.calendar_sync.close()
         self._ticket += 1
         if self.token:
             self.token.cancel()
@@ -1495,6 +1517,9 @@ class MeetingBridge(QObject):
         if action.startswith("queue"):
             self._queue_action(action, data, lib, config)
             return
+        if action.startswith("calendarSync"):
+            self.calendar_sync.action(action, data)
+            return
         if action == "resourceProbe":
             if self.token:
                 raise RuntimeError("Дождитесь завершения текущего действия.")
@@ -1549,13 +1574,12 @@ class MeetingBridge(QObject):
                 if file:
                     def read_ics(token, _):
                         count = store.import_file(Path(file), token)
-                        return {"calendarEvents": [event.public() for event in store.events()],
-                                "message": f"Событий в импортированном календаре · {count}"}
+                        return {"message": f"Событий в импортированном календаре · {count}"}
                     self._run("calendarImport", "Читаю локальный файл ICS", read_ics)
             elif action == "calendarOpen":
                 if data.get("confirmed") is not True:
                     raise RuntimeError("Подтвердите открытие ссылки в браузере.")
-                event = store.find(data.get("id"))
+                event = store.find(data.get("id"), self.calendar_sync.events())
                 link = conference_url(event.url)
                 url = QUrl(link, QUrl.ParsingMode.StrictMode)
                 if not link or not url.isValid() or not QDesktopServices.openUrl(url):
@@ -1564,7 +1588,7 @@ class MeetingBridge(QObject):
                 if data.get("confirmed") is not True:
                     raise RuntimeError("Подтвердите очистку импортированного календаря.")
                 store.clear()
-                self.calendar_events = []
+                self.refresh_calendar()
             else:
                 raise RuntimeError("Неизвестное действие календаря.")
             return
@@ -1605,7 +1629,8 @@ class MeetingBridge(QObject):
                 if not source or "sys" not in sources or not application_audio.supported():
                     raise RuntimeError("Обновите список и выберите приложение для дорожки SYS.")
             title = data.get("title", "")
-            event = CalendarStore(lib).find(data["calendarEvent"]) if data.get("calendarEvent") else None
+            event = (CalendarStore(lib).find(data["calendarEvent"], self.calendar_sync.events())
+                     if data.get("calendarEvent") else None)
             writer = Recorder(lib, title or (event.title if event else ""), sources, fmt,
                               calendar=event.public() if event else None)
             writer.live_settings = live_settings

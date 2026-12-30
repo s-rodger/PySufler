@@ -173,11 +173,11 @@ def _starts(component, start, now):
         if parts <= _RULE_KEYS and frequency <= {"DAILY", "WEEKLY", "MONTHLY", "YEARLY"} and frequency:
             dt = _as_datetime(start)
             anchor = now.astimezone(dt.tzinfo) if dt.tzinfo else now.astimezone().replace(tzinfo=None)
-            low, high = anchor - timedelta(days=7), anchor + timedelta(days=90)
+            low, high = anchor - timedelta(days=30), anchor + timedelta(days=90)
             if dt >= low - timedelta(days=3650):
                 try:
                     generated = rrulestr(rule.to_ical().decode("ascii"), dtstart=dt)
-                    for item in generated.xafter(low, count=64, inc=True):
+                    for item in generated.xafter(low, count=121, inc=True):
                         if item > high:
                             break
                         value = item if isinstance(start, datetime) else item.date()
@@ -238,6 +238,11 @@ class IcsSource:
             raise RuntimeError("Выберите локальный обычный файл ICS.")
         with self.path.open("rb") as stream:
             raw = stream.read(MAX_ICS + 1)
+        return self.parse(raw, now=self.now)
+
+    @staticmethod
+    def parse(raw, *, now=None):
+        now = now or datetime.now().astimezone()
         if not raw or len(raw) > MAX_ICS:
             raise RuntimeError("Файл ICS пуст или больше 2 МБ.")
         raw = raw.removeprefix(b"\xef\xbb\xbf")
@@ -263,7 +268,7 @@ class IcsSource:
                 if start is not None:
                     repeats = any(parent.get(field) for field in ("RRULE", "RDATE")) or any(
                         row.get("RECURRENCE-ID") for row in series)
-                    slots = ({key: (parent, when) for key, when in _starts(parent, start, self.now).items()}
+                    slots = ({key: (parent, when) for key, when in _starts(parent, start, now).items()}
                              if repeats else {"single": (parent, start)})
             elif parent is not None:
                 continue
@@ -324,19 +329,22 @@ class CalendarStore:
         atomic_json(self.path, sources)
         return len(events)
 
-    def events(self):
+    def events(self, extra=()):
         unique = {}
-        for rows in self._read().values():
+        for rows in (*self._read().values(), extra):
             for row in rows:
-                event = CalendarEvent(**row)
+                event = row if isinstance(row, CalendarEvent) else CalendarEvent(**row)
                 previous = unique.get(event.id)
                 if previous is None or (event.sequence, event.stamp) >= (previous.sequence, previous.stamp):
                     unique[event.id] = event
+        for event in tuple(unique.values()):
+            if event.legacy_id and event.legacy_id != event.id:
+                unique.pop(event.legacy_id, None)
         return sorted(unique.values(), key=lambda event: event.start)
 
-    def find(self, identifier):
-        for event in self.events():
-            if event.id == identifier or event.legacy_id == identifier:
+    def find(self, identifier, extra=()):
+        for event in self.events(extra):
+            if identifier and (event.id == identifier or event.legacy_id == identifier):
                 return event
         raise RuntimeError("Событие больше не доступно в календаре текущего профиля.")
 

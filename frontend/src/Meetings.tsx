@@ -3,13 +3,14 @@ import { ArrowLeft, ArrowUpRight, AudioLines, BookOpen, CalendarDays, Check, Che
   FileText, FolderOpen, Headphones, ListChecks, LoaderCircle, LockKeyhole, MessageSquare, Mic, Monitor,
   Pause, Pencil, Play, RotateCcw, Save, Search, Send as SendIcon, Sparkles, Square, Upload, Users, X, AppWindow, Globe, RefreshCw } from 'lucide-react'
 import { Button, Combo, Confirm, Field, IconButton, Toggle } from './components'
-import type { CalendarEvent, Evidence, Library, MeetingFile, MeetingStage, Recording, Segment, Send, State } from './types'
+import type { CalendarEvent, CalendarSyncView, Evidence, Library, MeetingFile, MeetingStage, Recording, Segment, Send, State } from './types'
 import { SafeMarkdown } from './Markdown'
 import { MeetingDictionary, ProcessingOptions } from './MeetingProcessing'
 import { MeetingSpeakers, SpeakerBadge } from './MeetingSpeakers'
 import { MeetingVoices } from './MeetingVoices'
 import { MeetingQueue } from './MeetingQueue'
 import { ArchivedIntelligence, SmartMeetingPanel } from './MeetingIntelligence'
+import { CalendarAccounts } from './CalendarAccounts'
 
 type Props = {state:State; send:Send}
 type Tab = 'record'|'library'|'ask'|'queue'|'calendar'
@@ -71,7 +72,7 @@ function eventBoundary(event:CalendarEvent, end=false) {
   return local.getTime()
 }
 
-function CalendarPanel({events,busy,send,prepare,confirm}:{events:CalendarEvent[];busy:boolean;send:Send;
+function CalendarPanel({events,sync,busy,send,prepare,confirm}:{events:CalendarEvent[];sync?:CalendarSyncView;busy:boolean;send:Send;
   prepare:(event:CalendarEvent)=>void;confirm:(dialog:Dialog)=>void}){
   const [offset,setOffset]=useState(0)
   const [period,setPeriod]=useState<'upcoming'|'completed'|'uncertain'>('upcoming')
@@ -87,9 +88,10 @@ function CalendarPanel({events,busy,send,prepare,confirm}:{events:CalendarEvent[
       {!!events.length&&<Button variant="ghost" disabled={busy} onClick={()=>confirm({
         title:'Очистить локальный календарь?',body:'Импортированные события будут удалены из приложения. Исходные ICS и записи встреч сохранятся.',
         destructive:true,action:'Очистить',run:()=>{setOffset(0);void send('library:calendarClear',{confirmed:true})}
-      })}>Очистить календарь</Button>}
+      })}>Очистить импорт ICS</Button>}
     </div>
-    {!events.length&&<p className="hint">Импортируйте файл календаря, чтобы подготовить карточку встречи.</p>}
+    {sync&&<CalendarAccounts view={sync} send={send} confirm={confirm}/>}
+    {!events.length&&<p className="hint">Импортируйте ICS или добавьте подключение, чтобы подготовить карточку встречи.</p>}
     {!!events.length&&<div className="archive-tabs" aria-label="Период календаря">
       {([['upcoming','Предстоящие'],['completed','Завершённые'],['uncertain','Неопределённое время']] as const)
         .filter(([id])=>id!=='uncertain'||events.some(event=>classify(event)===id))
@@ -269,7 +271,7 @@ export function Meetings({state,send,visible}:{visible:boolean}&Props){
     {tab==='record'&&<RecorderView key={schedule?.id||'manual'} state={state} send={send} lib={lib}
       visible={visible&&initialized.current}
       schedule={schedule} clearSchedule={()=>setSchedule(null)}/>}
-    {tab==='calendar'?<CalendarPanel events={lib.calendarEvents||[]} busy={busy} send={send}
+    {tab==='calendar'?<CalendarPanel events={lib.calendarEvents||[]} sync={lib.calendarSync} busy={busy} send={send}
       prepare={event=>{setSchedule(event);change('record')}} confirm={setPrompt}/>:
     tab==='queue'&&lib.queue&&!recording?<MeetingQueue queue={lib.queue} send={send} visit={go} disabled={busy}/>:tab==='library'&&current&&!recording?<MeetingDetail key={current.id} visible={visible} state={state} send={send} item={current} lib={lib}
       confirm={setPrompt} back={()=>change('library')} setDirty={setUnsaved} initialSeek={pendingSeek}/>:!recording&&<>
