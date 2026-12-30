@@ -256,7 +256,8 @@ export function Meetings({state,send,visible}:{visible:boolean}&Props){
       {busy?<LoaderCircle className="spin" size={17}/>:lib.error||cancelled?<Circle size={13}/>:<Check size={16}/>}
       <span>{lib.error||lib.message}</span>{busy&&<Button onClick={()=>void send('library:cancel')}>Отменить</Button>}
     </div>}
-    {tab==='record'&&<RecorderView key={schedule?.id||'manual'} state={state} send={send} lib={lib} visible={visible}
+    {tab==='record'&&<RecorderView key={schedule?.id||'manual'} state={state} send={send} lib={lib}
+      visible={visible&&initialized.current}
       schedule={schedule} clearSchedule={()=>setSchedule(null)}/>}
     {tab==='calendar'?<CalendarPanel events={lib.calendarEvents||[]} busy={busy} send={send}
       prepare={event=>{setSchedule(event);change('record')}} confirm={setPrompt}/>:
