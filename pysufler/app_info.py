@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 
-VERSION='2.9.0-rc.1'
+VERSION='2.9.0'
 APP_ID='PySufler.Modern.Voice26RC'
 ROOT=Path(getattr(sys,'_MEIPASS',Path(__file__).resolve().parents[1]))
 
@@ -17,13 +17,13 @@ def appdata_base():
     return base.parent if base.name.casefold() in {
         "pysufler-2.4", "pysufler-2.5-rc1", "pysufler-2.6", "pysufler-2.6-rc1", "pysufler-2.7",
         "pysufler-2.7-desktop", "pysufler-2.7-stable", "pysufler-2.8-preview", "pysufler-2.8-stable",
-        "pysufler-2.9-preview",
+        "pysufler-2.9-preview", "pysufler-2.9-stable",
     } else base
 
 
 def appdata_namespace(release):
     if release.startswith("2.9."):
-        return "PySufler-2.9-Preview"
+        return "PySufler-2.9-Preview" if "-" in release else "PySufler-2.9-Stable"
     if release.startswith("2.8."):
         return "PySufler-2.8-Preview" if "-" in release else "PySufler-2.8-Stable"
     if release.startswith("2.7."):
