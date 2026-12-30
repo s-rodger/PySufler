@@ -14,6 +14,7 @@ a = Analysis(
     pathex=[],
     binaries=collect_dynamic_libs('sherpa_onnx') if find_spec('sherpa_onnx') else [],
     datas=[('meeting_helper.ico', '.'), ('frontend/dist', 'frontend/dist'), ('assets/stt-probe.wav', 'assets'),
+           ('assets/stt-probe-ru.wav', 'assets'), ('assets/stt-probe-uk.wav', 'assets'),
            ('LICENSE', 'licenses'), ('docs/third-party-distribution.md', 'licenses'),
            ('dist/build-info.json', '.'), ('pysufler/pyannote_worker.py', 'pysufler')]
           + [(str(bundle), 'tinyasr'), ('docs/THIRD-PARTY-NOTICES.md', 'tinyasr')] + collect_data_files('tzdata'),

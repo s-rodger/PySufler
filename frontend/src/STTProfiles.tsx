@@ -88,10 +88,13 @@ export function STTProfiles({state, send}: {state: State; send: Send}) {
         const job=transfer?.id===m.id?transfer:null
         const working=transferring&&!!job
         return <div key={m.id} className="stt-model-row">
-          <div><strong>{m.id}</strong><p className="hint">{languages(m).map(x=>x.label).join(', ')} · {(m.size/1048576).toFixed(1)} МиБ ·
-            <a href={m.licenseUrl} target="_blank" rel="noreferrer"> {m.license}</a> · C API {m.abi} · {m.revision.slice(0,8)}</p>
+          <div><strong>{m.id}</strong>
             <p className="hint" role={job?.state==='error'?'alert':undefined}>{m.bundled&&m.installed?'Встроенная':m.installed?'Установлена':'Доступна для загрузки'}
               {job&&!(m.installed&&job.state==='installed')&&` · ${transferText[job.state]} ${job.message||''}`}</p>
+            <details><summary>Параметры модели</summary>
+              <p className="hint">{languages(m).map(x=>x.label).join(', ')} · {(m.size/1048576).toFixed(1)} МиБ ·
+                <a href={m.licenseUrl} target="_blank" rel="noreferrer"> {m.license}</a> · C API {m.abi} · {m.revision.slice(0,8)}</p>
+            </details>
             {job?.state==='downloading'&&<progress aria-label={`Загрузка ${m.id}`} max={m.size} value={job.received||0}/>}
           </div>
           {!m.bundled&&(working?<Button disabled={job?.state==='cancelling'} onClick={()=>void perform('stt:modelCancel',{})}>Отменить загрузку</Button>:

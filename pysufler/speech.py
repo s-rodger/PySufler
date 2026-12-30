@@ -26,9 +26,9 @@ from .streaming import CancellationToken, GenerationCancelled
 from .profiles import _atomic_json
 from .voice_samples import assess_voice
 from .xtts_tunnel import OWNER_URL, DEMO_URL
-from . import expressive, oral
+from . import expressive, oral, piper_local
 
-ENGINES = ("windows", "piper", "silero", "kokoro", "xtts", "http")
+ENGINES = ("windows", "piper_local", "piper", "silero", "kokoro", "xtts", "http")
 MAX_AUDIO = 24 * 1024 * 1024
 MAX_SAMPLE = 4 * 1024 * 1024
 TEST_TEXT = "Проверка голоса. Помощник готов озвучить ответ."
@@ -59,6 +59,8 @@ class SpeechProfile:
     pause_ms: int = 0
     pronounce: bool = False
     dictionary: str = ""
+    piper_exe: str = ""
+    piper_model: str = ""
 
     @property
     def home(self):
@@ -133,7 +135,7 @@ class SpeechProfiles:
     def validate(record):
         profile = SpeechProfile(**{k: v for k, v in record.items() if k in SpeechProfile.__dataclass_fields__})
         if any(not isinstance(getattr(profile, key), str)
-               for key in ("id", "name", "engine", "url", "model", "voice", "device")):
+               for key in ("id", "name", "engine", "url", "model", "voice", "device", "piper_exe", "piper_model")):
             raise ValueError("Недопустимый формат профиля TTS.")
         if type(profile.volume) is not int or type(profile.pcm_rate) is not int or type(profile.speed) not in (int, float):
             raise ValueError("Недопустимый числовой параметр TTS.")
@@ -174,7 +176,12 @@ class SpeechProfiles:
                 raise ValueError("Недопустимый образец.")
         if profile.samples and profile.engine != "xtts":
             raise ValueError("Удалите образцы перед сменой типа движка.")
-        if profile.engine != "windows":
+        if profile.engine == "piper_local":
+            if not (profile.piper_exe and profile.piper_model):
+                raise ValueError("Укажите движок Piper и модель голоса.")
+            if profile.voice and (not profile.voice.isascii() or not profile.voice.isdecimal() or len(profile.voice) > 5):
+                raise ValueError("Укажите числовой номер диктора Piper.")
+        elif profile.engine != "windows":
             voice_url(profile.url, samples=profile.engine == "xtts")
         return SpeechProfile(**{**asdict(profile), "samples": tuple(profile.samples)})
 
@@ -584,16 +591,19 @@ class SpeechService:
         with self._lock:
             return {"queued": len(self._jobs), "synthesisSeconds": self.synthesis_seconds}
 
-    def enqueue(self, text, profile, files=(), *, work=False, echo_text=None, prepare=None, speech_style=None):
+    def enqueue(self, text, profile, files=(), *, work=False, echo_text=None, prepare=None,
+                speech_style=None, playback=True):
         if work and profile.engine != "windows":
             raise ValueError("Для рабочего AI-профиля доступна озвучка Windows на этом ПК.")
+        if not playback and profile.engine != "piper_local":
+            raise ValueError("Тихая проверка PCM доступна для Piper Local.")
         text = oral.prepare(text, expand=True, custom=profile.dictionary) if profile.pronounce else text.strip()
         if not text or len(text) > 8000:
             raise ValueError("Введите текст длиной от 1 до 8000 символов.")
-        self._enqueue((text, profile, files, None, echo_text, prepare, speech_style))
+        self._enqueue((text, profile, files, None, echo_text, prepare, speech_style, playback))
 
     def preview(self, data, profile):
-        self._enqueue(("", profile, (), data, None, None, None))
+        self._enqueue(("", profile, (), data, None, None, None, True))
 
     def _enqueue(self, job):
         with self._lock:
@@ -649,7 +659,7 @@ class SpeechService:
                     self._running, self._token = False, None
                     self._worker = None
                     return
-                text, profile, files, preview, echo_text, prepare, speech_style = self._jobs.popleft()
+                text, profile, files, preview, echo_text, prepare, speech_style, playback = self._jobs.popleft()
                 token = self._token = CancellationToken()
                 self.synthesis_seconds = None
                 if preview is None:
@@ -661,6 +671,25 @@ class SpeechService:
                     token.check()
                     if not text or len(text) > 8000:
                         raise ValueError("Подготовленный текст превышает лимит озвучивания или пуст.")
+                if preview is None and profile.engine == "piper_local":
+                    voice_files = piper_local.voice_files(profile)
+                    rate = voice_files[-1]
+                    chunks = piper_local.pcm(voice_files, text, profile.speed, profile.pause_ms, profile.voice, token)
+                    with closing(chunks), closing(self._pcm_blocks(chunks)) as frames:
+                        if playback:
+                            self._play_frames(frames, rate, 1, profile, echo_text or text, token, started)
+                        else:
+                            for _ in frames:
+                                token.check()
+                                if self.synthesis_seconds is None:
+                                    with self._lock:
+                                        self.synthesis_seconds = round(time.monotonic() - started, 2)
+                    token.check()
+                    with self._lock:
+                        token.check()
+                        self.notify("idle", "Озвучивание завершено" if playback else
+                                    "Piper Local вернул PCM. Звук не воспроизводился.")
+                    continue
                 if preview is not None or profile.engine == "windows":
                     if preview is not None:
                         wav = preview
@@ -679,9 +708,8 @@ class SpeechService:
                 else:
                     rate, samples = wav_audio(b"".join(self.remote(profile, text, files, token)))
                     frames, channels = (samples,), samples.shape[1]
-                with closing(self._tracked(frames, echo_text or text, token, rate,
-                                           started if preview is None else None)) as tracked:
-                    self.play(tracked, rate, channels, profile, token)
+                self._play_frames(frames, rate, channels, profile, echo_text or text, token,
+                                  started if preview is None else None)
                 token.check()
                 with self._lock:
                     token.check()
@@ -697,6 +725,10 @@ class SpeechService:
             finally:
                 with self._lock:
                     self._playback_token = None
+
+    def _play_frames(self, frames, rate, channels, profile, text, token, started):
+        with closing(self._tracked(frames, text, token, rate, started)) as tracked:
+            self.play(tracked, rate, channels, profile, token)
 
     def _phrases(self, profile, text, files, token):
         parts = oral.sentences(text)

@@ -39,6 +39,7 @@ export interface VoiceProfile {
   volume: number; speed: number; auto: boolean; virtual: boolean; pcm_stream: boolean; pcm_rate: number; samples: number
   temperature?:number; top_p?:number; top_k?:number; repetition_penalty?:number; stream_chunk_size?:number
   seed?:number|null; pause_ms?:number; pronounce?:boolean; dictionary?:string
+  piper_exe?:string; piper_model?:string
 }
 export interface PronunciationRule {term:string; reading:string; context:string; stress:number; enabled:boolean}
 export interface PronunciationSettings {
@@ -50,6 +51,7 @@ export type VoiceMode = 'brief'|'natural'|'owner'|'custom'
 export interface SpeechState {
   active: string; profiles: VoiceProfile[]; state: string; message: string; devices: {id: string; name: string}[]
   queued?: number; synthesisSeconds?: number | null
+  piperPick?: {kind:'piper_exe'|'piper_model'; path:string; request:string}
   pronunciation?:PronunciationSettings; pronunciationProfile?:string
   modes?:{active:VoiceMode;voices:Partial<Record<VoiceMode,string>>}
   sampleIds?: string[]; recordingSample?: boolean; recordingSeconds?: number

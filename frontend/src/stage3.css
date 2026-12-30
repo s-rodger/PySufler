@@ -6,6 +6,8 @@
 .stt-models summary,.stt-advanced summary{cursor:pointer;padding:7px 0;font-weight:600}
 .stt-model-row{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px 16px;padding:10px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
 .stt-model-row .hint{margin:4px 0}
+.stt-model-row>div{min-width:0;max-width:100%}
+.local-model-name{overflow-wrap:anywhere}
 .stt-model-row progress{max-width:100%;accent-color:var(--accent)}
 .stage3-editor textarea{width:100%;min-height:84px;resize:vertical;font:inherit;color:var(--text);background:var(--input);border:1px solid var(--line);border-radius:8px;padding:10px}
 .stage3-tools{display:flex;flex-direction:column;gap:10px;margin-top:12px}

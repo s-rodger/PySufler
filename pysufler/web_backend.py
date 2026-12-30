@@ -1298,11 +1298,10 @@ class WebBackend(QObject):
         serial, settings = self._stt_serial, dict(self.settings)
         token = self._probe_token = CancellationToken()
         local = settings.get("stt_api_type") == LOCAL
-        probe_speech = not local or "en" in tinyasr_models.model_for(
-            settings.get("stt_local_model", tinyasr_models.MODEL_ID)).languages
+        language = settings.get("language", "ru") if local else "en"
+        probe_file = {"en": "stt-probe.wav", "ru": "stt-probe-ru.wav", "uk": "stt-probe-uk.wav"}.get(language)
         settings["stt_timeout"] = 45
-        if probe_speech:
-            settings["language"] = "en"
+        settings["language"] = language
         self.state["stt"]={"state":"checking","message":"Загружаю и проверяю встроенный TinyASR…" if local
                            else "Проверяю синтетическую речь…","seconds":None}
         emit = weak_emit(self.events,"stt_result")
@@ -1314,21 +1313,22 @@ class WebBackend(QObject):
             if not local and initial_health["reachable"] and initial_health["loaded"] is False:
                 emit(serial,{"state":"checking","message":"Сервер доступен, модель ещё не загружена. Проверяю речь…","seconds":None})
             try:
-                if not probe_speech:
+                if probe_file is None:
                     RECOGNIZER.prepare(settings, token)
-                    emit(serial, {"state": "ready", "message": "Модель загружена, сеанс выбранного языка открыт",
+                    emit(serial, {"state": "ready", "message": f"Модель загружена ({language}). Распознавание речи не проверено.",
                                   "seconds": round(time.monotonic() - started, 1)})
                     return
                 from scipy.io import wavfile
                 from meeting_helper import resample_audio
                 root=Path(getattr(sys,"_MEIPASS",Path(__file__).resolve().parents[1]))
-                rate,audio=wavfile.read(root / "assets" / "stt-probe.wav")
+                rate,audio=wavfile.read(root / "assets" / probe_file)
                 if audio.ndim==1:audio=audio[:,None]
                 text=self.session._stt_call(
                     self.session.transcription.transcribe, settings, resample_audio(audio,rate,16000), token,
                     lambda *args: emit(serial, {"state":"checking", "message":retry_status(*args),
                                                "seconds":round(time.monotonic()-started,1)}))
-                message = ("Встроенный TinyASR распознал тестовую речь" if local else "Синтетическая речь распознана") if text else "STT вернул пустой текст"
+                message = (f"TinyASR Local распознал контрольную фразу ({language})" if local
+                           else "Синтетическая речь распознана") if text else "STT вернул пустой текст"
                 result={"state":"ready" if text else "error","message":message}
             except GenerationCancelled:
                 return
@@ -2087,7 +2087,8 @@ class WebBackend(QObject):
             return pronunciation.cached_accentuator(endpoint, self.profiles.active_id, scope)
         return None
 
-    def _speak(self, text, *, answer=False, profile=None, comparison=None, pronunciation_options=None, model_style=None):
+    def _speak(self, text, *, answer=False, profile=None, comparison=None, pronunciation_options=None,
+               model_style=None, playback=True):
         if self.sample_recorder.active:
             raise ValueError("Сначала завершите запись голосового образца.")
         profile = profile or (self._answer_voice() if answer else
@@ -2124,12 +2125,12 @@ class WebBackend(QObject):
         if answer and options["expressive"] and options["expressive_strength"]:
             selected = expressive.for_sentence(model_style, original) if model_style is not None else expressive.infer_style(original)
             inferred = expressive.with_strength(selected, options["expressive_strength"] / 100)
-            if profile.engine in ("windows", "piper") or profile.home:
+            if profile.engine in ("windows", "piper", "piper_local") or profile.home:
                 # Apply to this playback job only. The profile keeps the user's defaults.
                 profile = replace(profile, speed=max(.6, min(1.8, profile.speed * inferred.pace)))
             if profile.engine == "windows":
                 speech_style = inferred
-            elif profile.home and inferred.pause_ms:
+            elif (profile.home or profile.engine == "piper_local") and inferred.pause_ms:
                 profile = replace(profile, pause_ms=max(profile.pause_ms, inferred.pause_ms))
         if profile.engine == "xtts" and not profile.samples:
             raise ValueError("Добавьте образец своего голоса перед синтезом XTTS.")
@@ -2140,7 +2141,7 @@ class WebBackend(QObject):
         self.speech.enqueue(text, profile, tuple(self.speech_profiles.sample_path(s) for s in profile.samples),
                             work=self.settings.get("connection_scope") == "work",
                             echo_text=original if prepare or text != original else None,
-                            prepare=prepare, speech_style=speech_style)
+                            prepare=prepare, speech_style=speech_style, playback=playback)
 
     def _dispatch_speech(self, action, data):
         store = self.speech_profiles
@@ -2267,8 +2268,17 @@ class WebBackend(QObject):
             store.delete_sample(data.get("id"))
         elif action == "speech:voices":
             self._voice_catalog(self._speech_draft(data))
-        elif action == "speech:test":
-            self._speak(str(data.get("text") or TEST_TEXT), profile=self._speech_draft(data))
+        elif action == "speech:piperPick":
+            kind = data.get("kind")
+            if store.windows_only or kind not in ("piper_exe", "piper_model"):
+                raise ValueError("Этот файл нельзя выбрать в текущем профиле.")
+            title, filters = (("Исполняемый файл Piper", "Piper (piper.exe)") if kind == "piper_exe"
+                              else ("Модель голоса Piper", "Модель ONNX (*.onnx)"))
+            path, _ = QFileDialog.getOpenFileName(self.parent(), title, "", filters)
+            self._speech_state["piperPick"] = {"kind": kind, "path": path, "request": data.get("request")}
+        elif action in ("speech:test", "speech:piperCheck"):
+            self._speak(str(data.get("text") or TEST_TEXT), profile=self._speech_draft(data),
+                        playback=action == "speech:test")
         elif action == "speech:answer":
             if not self.session.is_generating:
                 self._speak(self.state["answer"], answer=True)
