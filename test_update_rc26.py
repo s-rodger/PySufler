@@ -8,13 +8,14 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import httpx
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from PySide6.QtCore import QObject
 from PySide6.QtWidgets import QApplication
 
 from pysufler.app_info import appdata_base, appdata_namespace
-from pysufler.update_bridge import UpdateBridge
-from pysufler.updates import MANIFEST, SIGNATURE
+from pysufler.update_bridge import PUBLIC_REPOSITORY, RELEASE_VERIFY_KEY, UpdateBridge
+from pysufler.updates import MANIFEST, SIGNATURE, PackageSource
 
 
 class Host(QObject):
@@ -36,7 +37,7 @@ class Host(QObject):
 
 class UpdateCandidate(unittest.TestCase):
     def setUp(self):
-        baseline = patch("pysufler.update_bridge.build_info", return_value={"version": "2.6.1"})
+        baseline = patch("pysufler.update_bridge.build_info", return_value={"version": "3.0.0"})
         baseline.start()
         self.addCleanup(baseline.stop)
         self.app = QApplication.instance() or QApplication([])
@@ -48,10 +49,13 @@ class UpdateCandidate(unittest.TestCase):
         self.host = Host(self.base / "state")
         config = self.host.profiles.path.parent / "updates/feed.json"
         config.parent.mkdir(parents=True)
-        config.write_text(json.dumps({"localFolder": str(self.folder), "key": self.key.public_key().public_bytes_raw().hex(),
-                                      "channel": "preview"}))
-        self.release("2.6.2-rc.1")
-        self.bridge = UpdateBridge(self.host)
+        config.write_text(json.dumps({"repo": "fixture/old", "localFolder": str(self.folder),
+                                      "key": self.key.public_key().public_bytes_raw().hex(), "protected":"fixture",
+                                      "channel": "preview", "automatic":True, "interval":17, "autoDownload":True,
+                                      "dismissed":"3.0.1"}))
+        self.release("3.0.1")
+        self.source = PackageSource(folder=self.folder, key=self.key.public_key().public_bytes_raw().hex(), channel="stable")
+        self.bridge = UpdateBridge(self.host, package_source=self.source)
 
     def tearDown(self):
         self.bridge.close()
@@ -77,32 +81,60 @@ class UpdateCandidate(unittest.TestCase):
         self.bridge._automatic_check()
         self.await_check()
         self.assertTrue(self.bridge.public()["notify"])
-        self.assertGreater(self.bridge.timer.remainingTime(), 1_700_000)
+        self.assertGreater(self.bridge.timer.remainingTime(), 950_000)
         with self.assertRaises(RuntimeError):
             self.bridge.dispatch("update:stage", {})
-        self.bridge.dispatch("update:dismiss", {"version":"2.6.2-rc.1"})
+        self.bridge.dispatch("update:dismiss", {"version":"3.0.1"})
         self.assertFalse(self.bridge.public()["notify"])
-        self.assertEqual(self.bridge.public()["available"], "2.6.2-rc.1")
+        self.assertEqual(self.bridge.public()["available"], "3.0.1")
         self.bridge.close()
-        self.bridge = UpdateBridge(self.host)
+        self.bridge = UpdateBridge(self.host, package_source=self.source)
         self.bridge._automatic_check()
         self.await_check()
         self.assertFalse(self.bridge.public()["notify"])
-        self.release("2.6.3-rc.1")
+        self.release("3.0.2")
         self.bridge._automatic_check()
         self.await_check()
         self.assertTrue(self.bridge.public()["notify"])
 
-    def test_manual_check_after_disabling_timer_and_invalid_interval(self):
-        self.bridge.dispatch("update:save", {"key":self.bridge.feed["key"],"automatic":False,"interval":17})
+    def test_manual_check_after_disabling_timer(self):
+        self.bridge.dispatch("update:save", {"automatic":False})
         self.assertFalse(self.bridge.timer.isActive())
         with self.assertRaises(ValueError):
-            self.bridge.dispatch("update:save", {"automatic":True,"interval":False})
+            self.bridge.dispatch("update:save", {"automatic":True,"repo":"fixture/other"})
         self.bridge.dispatch("update:check", {})
         self.await_check()
-        self.assertEqual(self.bridge.public()["interval"], 17)
+        self.assertEqual(self.bridge.feed["interval"], 17)
         self.assertFalse(self.bridge.timer.isActive())
-        self.assertEqual(self.bridge.public()["available"], "2.6.2-rc.1")
+        self.assertEqual(self.bridge.public()["available"], "3.0.1")
+
+    def test_official_source_cannot_be_replaced_by_profile_or_commands(self):
+        self.bridge.close()
+        with patch("pysufler.update_bridge.PackageSource") as source:
+            self.bridge = UpdateBridge(self.host)
+            source.assert_called_once_with(repo=PUBLIC_REPOSITORY, key=RELEASE_VERIFY_KEY, channel="stable")
+        self.assertEqual(json.loads(self.bridge.settings.read_text(encoding="utf-8")),
+                         {"automatic":True,"interval":17,"dismissed":""})
+        self.assertTrue({"repo", "key", "hasToken", "local", "channel"}.isdisjoint(self.bridge.public()))
+        for action in ("update:token", "update:local", "update:github"):
+            with self.assertRaises(ValueError):
+                self.bridge.dispatch(action, {})
+
+    def test_current_network_and_signature_results_are_distinct(self):
+        self.release("3.0.0")
+        self.bridge.dispatch("update:check", {})
+        self.await_check()
+        self.assertEqual(self.bridge.public()["status"], "up-to-date")
+        with patch.object(self.source, "check", side_effect=httpx.ConnectError("fixture")):
+            self.bridge.dispatch("update:check", {})
+            self.await_check()
+        self.assertEqual(self.bridge.public()["status"], "connection-error")
+        self.release("3.0.1")
+        (self.folder / SIGNATURE).write_bytes(b"invalid")
+        self.bridge.dispatch("update:check", {})
+        self.await_check()
+        self.assertEqual(self.bridge.public()["status"], "authenticity-error")
+        self.assertEqual(self.bridge.public()["available"], "")
 
     def test_isolated_rc_data_and_rollback_appdata(self):
         self.assertEqual(appdata_namespace("2.6.0-preview.3"), "PySufler-2.6")

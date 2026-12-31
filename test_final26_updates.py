@@ -15,18 +15,28 @@ from test_update_rc26 import UpdateCandidate
 
 
 class FinalBackground(UpdateCandidate):
-    def test_auto_download_does_not_prepare_or_interrupt_recording(self):
-        release = "2.6.2-rc.1"
-        (self.folder / f"PySufler-{release}-portable.zip").write_bytes(b"test")
-        self.bridge.dispatch("update:save", {"key":self.bridge.feed["key"],"autoDownload":True})
-        self.host.library.writer = object()
+    def test_check_does_not_prepare_and_active_work_blocks_switching(self):
         self.bridge._automatic_check()
         self.await_check()
-        self.assertTrue(self.bridge.public()["downloaded"])
+        self.assertEqual(self.bridge.public()["status"], "available")
         self.assertEqual(self.bridge.store.installed(), [])
         self.assertFalse((self.bridge.store.root / "backups").exists())
-        with self.assertRaises(RuntimeError):
-            self.bridge.dispatch("update:stage", {})
+        for owner, field in ((self.host.library, "writer"), (self.host.library, "token"),
+                             (self.host.session, "is_generating"), (self.host.session.audio, "running")):
+            with patch.object(owner, field, True), self.assertRaisesRegex(RuntimeError, "Остановите"):
+                self.bridge.dispatch("update:stage", {})
+            with patch.object(owner, field, True), self.assertRaisesRegex(RuntimeError, "Остановите"):
+                self.bridge.dispatch("update:launch", {"version": "3.0.1"})
+
+    def test_legacy_cached_version_cannot_be_installed_as_verified_update(self):
+        exe = self.bridge.store.versions / "3.0.1" / "PySufler.exe"
+        exe.parent.mkdir(parents=True)
+        exe.touch()
+        self.bridge.dispatch("update:check", {})
+        self.await_check()
+        self.assertFalse(self.bridge.public()["prepared"])
+        with self.assertRaisesRegex(RuntimeError, "недоступна"):
+            self.bridge.dispatch("update:launch", {"version": "3.0.1"})
 
 
 class FinalPackage(unittest.TestCase):

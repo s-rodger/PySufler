@@ -36,6 +36,10 @@ class UpdateCancelled(Exception):
     pass
 
 
+class UpdateAuthenticityError(ValueError):
+    pass
+
+
 class GitHubRateLimit(ValueError):
     def __init__(self, retry_at):
         super().__init__("Лимит запросов GitHub исчерпан. Доступность обновлений пока не проверена.")
@@ -163,7 +167,7 @@ class PackageSource:
             return
         identifier = assets.get(name)
         if type(identifier) is not int or identifier <= 0:
-            raise ValueError("В выпуске GitHub отсутствует нужный файл.")
+            raise UpdateAuthenticityError("В выпуске отсутствует подписанный файл обновления.")
         url = self._api(f"/releases/assets/{identifier}")
         headers = self._headers("application/octet-stream")
         for _ in range(3):
@@ -182,7 +186,7 @@ class PackageSource:
                 for chunk in response.iter_bytes(1024**2):
                     size += len(chunk)
                     if size > limit:
-                        raise ValueError("Пакет превышает подписанный лимит.")
+                            raise UpdateAuthenticityError("Пакет превышает подписанный лимит.")
                     yield chunk
                 return
         raise ValueError("Слишком много перенаправлений пакета.")
@@ -218,19 +222,26 @@ class PackageSource:
                 for release in json.loads(payload):
                     names = {a["name"]: a["id"] for a in release.get("assets", [])}
                     tag_name = str(release.get("tag_name", "")).removeprefix("v")
-                    if release.get("draft") or not {MANIFEST,SIGNATURE} <= names.keys() or not _VERSION.fullmatch(tag_name):
+                    if release.get("draft") or not _VERSION.fullmatch(tag_name):
                         continue
                     try:
                         release_version = version(tag_name)
                     except ValueError:
                         continue
                     if self.channel is None or release_channel(tag_name) == self.channel:
+                        if self.channel == "stable" and release.get("prerelease"):
+                            continue
                         candidates.append((release_version,tag_name,names))
                 if not candidates:
-                    raise ValueError("В репозитории нет подписанных пакетов PySufler.")
+                    raise UpdateAuthenticityError("Не найден подписанный выпуск PySufler для этого канала.")
                 _,tag,assets = max(candidates, key=lambda row: row[0])
-            raw = b"".join(self._read_asset(client, assets, MANIFEST, MANIFEST_LIMIT))
-            signature = b"".join(self._read_asset(client, assets, SIGNATURE, 160))
+            try:
+                raw = b"".join(self._read_asset(client, assets, MANIFEST, MANIFEST_LIMIT))
+                signature = b"".join(self._read_asset(client, assets, SIGNATURE, 160))
+            except GitHubRateLimit:
+                raise
+            except ValueError as exc:
+                raise UpdateAuthenticityError(str(exc)) from exc
         data = self._verified_release(raw, signature, tag)
         if tag is not None and etag and len(etag) <= 256:
             names = (MANIFEST, SIGNATURE, data["package"])
@@ -242,11 +253,14 @@ class PackageSource:
         return data,assets
 
     def _verified_release(self, raw, signature, tag):
-        data = signed_manifest(raw, signature, self.key)
-        if tag is not None and tag != data["version"]:
-            raise ValueError("Версия тега не совпадает с подписанным манифестом.")
-        if self.channel is not None and release_channel(data["version"]) != self.channel:
-            raise ValueError("Подписанный пакет относится к другому каналу.")
+        try:
+            data = signed_manifest(raw, signature, self.key)
+            if tag is not None and tag != data["version"]:
+                raise ValueError("Версия тега не совпадает с подписанным манифестом.")
+            if self.channel is not None and release_channel(data["version"]) != self.channel:
+                raise ValueError("Подписанный пакет относится к другому каналу.")
+        except ValueError as exc:
+            raise UpdateAuthenticityError(str(exc)) from exc
         return data
 
     def download(self, checked, assets, file, *, cancel=None, progress=lambda *_: None):
@@ -263,13 +277,13 @@ class PackageSource:
                         _check_cancel(cancel)
                         total += len(chunk)
                         if total > (size or MAX_PACKAGE):
-                            raise ValueError("Размер пакета превышает лимит.")
+                            raise UpdateAuthenticityError("Размер пакета превышает лимит.")
                         digest.update(chunk)
                         stream.write(chunk)
                         progress(total,size,attempt)
                 _check_cancel(cancel)
                 if (size is not None and total != size) or digest.hexdigest() != checked["sha256"]:
-                    raise ValueError("SHA256 или размер пакета не совпадает с манифестом.")
+                    raise UpdateAuthenticityError("SHA256 или размер пакета не совпадает с манифестом.")
                 return
             except (httpx.TransportError, httpx.HTTPStatusError) as error:
                 file.unlink(missing_ok=True)
@@ -392,7 +406,7 @@ class UpdateStore:
                 or digest.hexdigest() != information["sha256"]):
             cached.unlink(missing_ok=True)
             target.unlink(missing_ok=True)
-            raise ValueError("Скачанный пакет повреждён. Скачайте его повторно.")
+            raise UpdateAuthenticityError("Скачанный пакет повреждён. Скачайте его повторно.")
         return True
 
     def history(self):
@@ -485,7 +499,7 @@ class UpdateStore:
             identity = candidate / "_internal" / "build-info.json"
             if (not identity.is_file() or identity.stat().st_size > 8192
                     or json.loads(identity.read_text(encoding="utf-8")).get("version") != name):
-                raise ValueError("Версия внутри пакета не совпадает с подписанным манифестом.")
+                raise UpdateAuthenticityError("Версия внутри пакета не совпадает с подписанным манифестом.")
             backup = self.root / "backups"
             backup.mkdir(exist_ok=True)
             _regular(backup)

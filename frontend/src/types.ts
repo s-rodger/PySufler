@@ -175,13 +175,11 @@ export interface Library {
   answer?:{text:string;partial:boolean;sources:{id:string;title:string;at:number;ref:string;time:string;text:string}[];titles:{title:string;number:number;date:string}[]}|null
 }
 export interface UpdateState {
-  repo:string; key:string; hasToken:boolean; local:boolean; busy:string; message:string; available:string
-  versions:string[]; history:{action:string;version:string;time:string}[]
-  current?:string; notes?:string; channel?:'stable'|'preview'
-  automatic?:boolean; interval?:number; notify?:boolean
-  autoDownload?:boolean; downloaded?:boolean; prepared?:boolean
+  busy:string; message:string; available:string; current:string; notes:string
+  status:'idle'|'checking'|'up-to-date'|'available'|'downloading'|'preparing'|'ready'|'connection-error'|'authenticity-error'|'error'
+  versions:string[]; automatic:boolean; notify:boolean; prepared:boolean
   transfer?:{received:number|null;total:number|null;attempt:number}|null
-  lastChecked?:number; retryAt?:number
+  retryAt?:number
 }
 export interface State {
   updates?:UpdateState
