@@ -87,7 +87,10 @@ def natural_filters(filters, question, today=None):
         return "", filters
     today = today or date.today()
     result = {**filters, "offset": 0}
-    rest = text[:match.start()] + " " + text[match.end():]
+    prefix = text[:match.start()]
+    if prefix.strip(" ,") in ("а", "и"):
+        prefix = ""
+    rest = prefix + " " + text[match.end():]
     rest = re.sub(_WEEK + r"|\bвчера\b", " ", rest)
     rest = re.sub(r"^\W*(?:(?:по|о|для)\s+)+", "", rest)
     if kind == "changes" and filters.get("project") and rest.strip(" ?.!,") in ("по", "в", "этому проекту", "в этом проекте"):

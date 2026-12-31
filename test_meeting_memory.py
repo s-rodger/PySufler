@@ -29,8 +29,10 @@ class MeetingMemoryTests(unittest.TestCase):
         intent, filters = natural_filters({}, "Что мы обсуждали вчера?", today=date(2027, 1, 10))
         self.assertEqual((intent, filters["since"], filters["until"], filters["query"]),
                          ("discussion", "2027-01-09", "2027-01-09", ""))
-        intent, filters = natural_filters({}, "Какие поручения остались открытыми?")
-        self.assertEqual((intent, filters["kind"], filters["unfinished"]), ("open_tasks", "task", True))
+        for question in ("Какие поручения остались открытыми?", "А какие поручения остались открытыми?"):
+            intent, filters = natural_filters({}, question)
+            self.assertEqual((intent, filters["kind"], filters["unfinished"], filters["query"]),
+                             ("open_tasks", "task", True, ""))
 
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
