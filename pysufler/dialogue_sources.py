@@ -32,6 +32,14 @@ _CHAT_ARCHIVE = re.compile(r"\b(?:истори\w*\s+(?:разговор|диал
 _LOOKUP = re.compile(r"\b(?:проверь|поищи|найди|сверь|посмотри)\b", re.I)
 _ASSIGNMENT = re.compile(r"\b(?:поручени\w*|ответствен\w*|срок)\b", re.I)
 _DOCUMENT_FOLLOW = re.compile(r"^(?:а\s+(?:как|когда|какой|какая|кто|где|что|почему)\b|уточни\b)", re.I)
+_PREPARATION = re.compile(r"\b(?:подготов\w*|материал\w*|повестк\w*)\b", re.I)
+_LOCAL_MEMORY = re.compile(r"\b(?:обсуждал\w*\s+вчера|вчера\s+обсуждал\w*|"
+                           r"поручени\w*\s+(?:всё\s+ещё\s+)?(?:остал\w*|открыт\w*)|"
+                           r"открыт\w*\s+поручени\w*|что\s+(?:изменилось|поменялось)\s+по)\b", re.I)
+
+
+def asks_documents(question):
+    return bool(_DOCUMENT.search(question))
 
 
 def automatic_source(question, *, memory_followup=False, document_followup=False):
@@ -40,15 +48,15 @@ def automatic_source(question, *, memory_followup=False, document_followup=False
         return "llm"
     if _ACTION.search(question):
         return "action"
-    if _DOCUMENT.search(question):
+    if _CALENDAR.search(question):
+        return "preparation" if _PREPARATION.search(question) or asks_documents(question) else "calendar"
+    if asks_documents(question):
         return "documents"
     if _CHAT_ARCHIVE.search(question):
         return "history"
-    if _CALENDAR.search(question):
-        return "calendar"
     if _CONNECTOR.search(question) and _LOOKUP.search(question):
         return "external"
-    if _HISTORY.search(question) or (project_scope(question)[0] and _ASSIGNMENT.search(question)):
+    if _HISTORY.search(question) or _LOCAL_MEMORY.search(question) or (project_scope(question)[0] and _ASSIGNMENT.search(question)):
         return "memory"
     if memory_followup and follow_up(question):
         return "memory"
@@ -127,7 +135,8 @@ def collect(question, token, report, *, context, turns, store, vocabulary, acces
             store.refresh(token, [row["term"] for row in vocabulary if row["kind"] == "system"])
             memory = [row for row in store.candidates({"project": project}, routed, vocabulary, confirmed=True)
                       if row["confirmed"]][:limit]
-            memory = visible_conflicts(memory) or memory
+            marked = {row["id"]: row for row in visible_conflicts(memory)}
+            memory = [marked.get(row["id"], row) for row in memory]
         except (RuntimeError, ValueError, OSError, sqlite3.Error):
             unavailable.append("Память встреч")
         timings["memory"] = round(time.monotonic() - started, 3)

@@ -211,7 +211,7 @@ export interface State {
   answerSource?:'llm'|'auto'|'memory'|'mixed'|'current'|'sources'|'copilot'|'calendar'
   memoryAuto?:boolean
   memoryAnswer?:{status:string;sources:MemoryFact[];degraded?:boolean;details?:boolean;copilot?:boolean;
-    unavailable?:string[];copilotSources?:{kind:'external'|'current'|'calendar'|'history';title:string;text:string;historyId?:string;
+    unavailable?:string[];copilotSources?:{kind:'external'|'current'|'calendar'|'history';title:string;text:string;historyId?:string;eventId?:string;
       received?:string;url?:string;source?:string;turn?:number;viaHub?:boolean;at?:number|null;ref?:string}[]}|null
   copilotAvailability?:{external:string[];turns:number;sources?:CopilotSource[]}
   preparation?:string[]|null

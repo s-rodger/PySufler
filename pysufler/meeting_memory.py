@@ -630,11 +630,25 @@ class MeetingMemory:
                         pairs[other["id"]] = dict(other, conflict_fields=conflict["fields"])
             rows = list(pairs.values())[:limit]
         if intent == "changes":
+            changes = {}
             for row in rows:
-                revisions = self.related(row["id"])["history"]
-                if len(revisions) > 1:
-                    old = revisions[1]["snapshot"]
-                    row["previous"] = {key: old[key] for key in ("text","owner","due","status")}
+                related = self.related(row["id"])
+                fields = ("text", "owner", "due", "status")
+                earlier = next((item for item in related["linked"] if item["confirmed"] and item["day"] < row["day"]
+                                and memory_query.fold(item["project"]) == memory_query.fold(row["project"])), None)
+                if earlier:
+                    old = self.search({"meeting": earlier["meeting"]}, limit=None, confirmed=True,
+                                      historical=True, include_meetings=False)["items"]
+                    previous = next((item for item in old if item["id"] == earlier["id"]), None)
+                    if previous:
+                        changes[previous["id"]] = previous
+                else:
+                    previous = next((entry["snapshot"] for entry in related["history"][1:]
+                                     if entry["snapshot"]["confirmed"]
+                                     and any(entry["snapshot"][key] != row[key] for key in fields)), None)
+                if previous:
+                    changes[row["id"]] = dict(row, previous={key: previous[key] for key in fields})
+            rows = list(changes.values())[:limit]
         return rows
 
     def update(self, identifier, data):

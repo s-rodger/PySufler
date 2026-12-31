@@ -137,7 +137,7 @@ function RecorderView({state,send,lib,visible,schedule,clearSchedule}:{state:Sta
   </section>
 }
 
-export function Meetings({state,send,visible}:{visible:boolean}&Props){
+export function Meetings({state,send,visible,calendarFocus}:{visible:boolean;calendarFocus?:{id:string}}&Props){
   const lib=state.library
   const [tab,setTab]=useState<Tab>('record'),[query,setQuery]=useState(''),[question,setQuestion]=useState('')
   const [schedule,setSchedule]=useState<CalendarEvent|null>(null)
@@ -166,6 +166,11 @@ export function Meetings({state,send,visible}:{visible:boolean}&Props){
   },[lib?.folder])
   useEffect(()=>{if(!visible&&state.capture?.playing)void send('library:stopPreview')},[visible,state.capture?.playing,send])
   useEffect(()=>{if(lib?.current)setTab('library')},[lib?.current?.id])
+  useEffect(()=>{
+    if(!calendarFocus)return
+    setTab('calendar')
+    setBrief(lib?.calendarEvents?.find(event=>event.id===calendarFocus.id)??null)
+  },[calendarFocus])
   const memorySeek=lib?.memorySeek
   useEffect(()=>{
     if(memorySeek){

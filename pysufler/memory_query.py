@@ -64,9 +64,10 @@ _INTENTS = (
     ("changes", r"\bчто\s+(?:изменилось|поменялось|обновилось)\b"),
     ("preparation", r"\b(?:что\s+нужно\s+подготовить|подготовка)\s+к\s+(?:следующ\w+\s+)?(?:совещан|встреч)\w*"),
     ("mine", r"\b(?:какие\s+)?(?:поручения|задачи)\s+(?:назначен\w+\s+мне|на\s+мне)\b|\bмои\s+поручения\b"),
+    ("open_tasks", r"\b(?:какие\s+)?(?:поручения\s+(?:остались|остаются)\s+открытыми|открытые\s+поручения)\b"),
     ("questions", r"\b(?:какие\s+)?(?:открытые\s+вопросы|вопросы\s+(?:остались|остаются)\s+открытыми)\b"),
     ("decision", r"\bкогда\s+(?:было\s+)?принят\w*\s+(?:конкретное\s+)?решение\b"),
-    ("discussion", r"\bчто\s+обсуждал\w*\b"),
+    ("discussion", r"\bчто\s+(?:мы\s+)?(?:вчера\s+)?обсуждал\w*\b"),
     ("conflicts", r"\b(?:какие\s+)?(?:противоречия|расхождения)(?:\s+есть)?\b"),
 )
 
@@ -80,15 +81,19 @@ def natural_filters(filters, question, today=None):
     week = bool(re.search(_WEEK, text))
     if not match or kind == "discussion" and not (yesterday or week):
         return "", filters
-    if kind == "changes" and not (yesterday or week) and text[match.end():].strip(" ?.!,"):
+    remainder = text[match.end():].strip(" ?.!,")
+    if (kind == "changes" and not (yesterday or week) and remainder
+            and not (filters.get("project") and remainder in ("по", "в", "по этому проекту", "в этом проекте"))):
         return "", filters
     today = today or date.today()
     result = {**filters, "offset": 0}
     rest = text[:match.start()] + " " + text[match.end():]
     rest = re.sub(_WEEK + r"|\bвчера\b", " ", rest)
     rest = re.sub(r"^\W*(?:(?:по|о|для)\s+)+", "", rest)
+    if kind == "changes" and filters.get("project") and rest.strip(" ?.!,") in ("по", "в", "этому проекту", "в этом проекте"):
+        rest = ""
     result["query"] = rest.strip(" \t?.!,:;«»")
-    if yesterday or week or kind == "changes":
+    if yesterday or week or kind == "changes" and not filters.get("project"):
         end = today - timedelta(days=1) if yesterday else today
         start = end if yesterday else end - timedelta(days=6)
         first = max(result.get("since") or start.isoformat(), start.isoformat())
@@ -99,6 +104,8 @@ def natural_filters(filters, question, today=None):
             result.update(since=first, until=last)
     if kind == "mine":
         result.update(mine=True, unfinished=True, current=True)
+    if kind == "open_tasks":
+        result.update(kind="task", unfinished=True, current=True)
     if kind == "questions":
         result.update(kind="question", status="open", current=True)
     if kind == "decision":

@@ -306,6 +306,10 @@ class SessionController:
                 span = self._audio_span(window.spans, source)
                 origin = round(span[0] * SAMPLE_RATE) if span else window.start
                 text = native.read(source, origin, samples, window.complete, overlap=overlap)
+                if (not text and window.pause and source == "mic" and settings.get("_dialogue")
+                        and not progress.sources.get("mic") and _has_speech_signal(samples)):
+                    raw, _ = self._stt_call(self.transcription.transcribe_with_raw, settings, samples, token, waiting)
+                    text = uncommitted_text(json.loads(raw).get("words", ()), overlap)
             elif local:
                 raw, _ = self._stt_call(self.transcription.transcribe_with_raw, settings, samples, token, waiting)
                 text = uncommitted_text(json.loads(raw).get("words", ()), overlap)

@@ -8,10 +8,10 @@
   #define ReleaseVersion "2.5.0-rc.1"
 #endif
 #ifdef Preview30
-  #define ProductName "PySufler 3.0 Preview 3"
-  #define ProductFolder "PySufler 3.0 Preview 3"
-  #define ProductId "96836EB0-D8F5-4A81-8984-DC81D3B4FFAA"
-  #define ProductNumeric "3.0.0.3"
+  #define ProductName "PySufler 3.0 RC1"
+  #define ProductFolder "PySufler 3.0 RC1"
+  #define ProductId "556A18CA-707D-4D9C-8BAE-256290893E82"
+  #define ProductNumeric "3.0.0.50"
   #define DataName "PySufler-3.0-Preview\PySufler"
 #elif defined(Final29)
   #define ProductName "PySufler 2.9.0"
@@ -165,7 +165,9 @@ Name: "{group}\{#ProductName}"; Filename: "{app}\PySufler.exe"; WorkingDir: "{ap
 Name: "{userdesktop}\{#ProductName}"; Filename: "{app}\PySufler.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
-#if defined(Final29) || defined(Preview29)
+#if defined(Preview30)
+Filename: "{app}\PySufler.exe"; Parameters: "--migrate-2.9.0"; Description: "{cm:LaunchProgram,{#ProductName}}"; Flags: nowait postinstall skipifsilent
+#elif defined(Final29) || defined(Preview29)
 Filename: "{app}\PySufler.exe"; Parameters: "--migrate-2.8.0"; Description: "{cm:LaunchProgram,{#ProductName}}"; Flags: nowait postinstall skipifsilent
 #elif defined(Final27)
 Filename: "{app}\PySufler.exe"; Parameters: "--migrate-2.6.1"; Description: "{cm:LaunchProgram,{#ProductName}}"; Flags: nowait postinstall skipifsilent

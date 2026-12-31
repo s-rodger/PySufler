@@ -55,7 +55,7 @@ class CalendarEvent:
                     "host": urlsplit(self.url).hostname or ""}
 
 
-def agenda(events, question, *, now=None):
+def agenda(events, question, *, now=None, project="", first_only=False):
     """Return bounded calendar evidence without attendees, links or credentials."""
     now = now or datetime.now().astimezone()
     query = question.casefold().replace("ё", "е")
@@ -64,7 +64,11 @@ def agenda(events, question, *, now=None):
     if day is None and not re.search(r"\b(ближайш\w+|следующ\w+|предстоящ\w+|дальше)\b", query):
         return "Уточните день или спросите о ближайших встречах.", []
     rows = []
-    for event in events:
+    event_limit = 1 if first_only or re.search(r"\b(?:следующ|ближайш)(?:ая|ую|ей)\s+встреч[ауеи]\b", query) else 5
+    for event in sorted(events, key=lambda item: datetime.fromisoformat(item.start.replace("Z", "+00:00"))):
+        if project and not re.search(r"(?<!\w)" + re.escape(project.casefold().replace("ё", "е")) + r"(?!\w)",
+                                     event.title.casefold().replace("ё", "е")):
+            continue
         start = datetime.fromisoformat(event.start.replace("Z", "+00:00"))
         start = start.astimezone(now.tzinfo) if not event.allDay else start
         if day is not None and start.date() != day:
@@ -79,8 +83,8 @@ def agenda(events, question, *, now=None):
         else:
             stamp += start.strftime(" %H:%M")
         rows.append({"kind": "calendar", "ref": f"K{len(rows)+1}", "title": "Календарь",
-                     "text": f"{stamp} · {event.title}"})
-        if len(rows) == 5:
+                     "text": f"{stamp} · {event.title}", "eventId": event.id})
+        if len(rows) == event_limit:
             break
     result = "\n".join(row["text"] for row in rows) or "В сохранённом календаре подходящих встреч нет."
     return result, rows

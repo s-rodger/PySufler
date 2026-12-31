@@ -100,9 +100,10 @@ describe('Desktop workspace',()=>{
     fireEvent.click(screen.getByRole('button',{name:'Свернуть вопрос'}));expect(send).toHaveBeenCalledWith('ui:update',{compactQuestionCollapsed:true});
   });
   it('shows STT failure independently from ongoing AI generation',()=>{
-    const state=fixture();state.stt={state:'error',message:'Модель не загружена',seconds:45};state.ai={state:'generating',message:'Генерация',seconds:null};
-    render(<Workspace state={state} send={vi.fn().mockResolvedValue(true)}/>);
-    expect(screen.getByText(/Модель не загружена/)).toBeTruthy();expect(screen.getByText(/Генерация/)).toBeTruthy();
+    const state=fixture();state.generating=true;state.stt={state:'error',message:'Модель не загружена',seconds:45};state.ai={state:'generating',message:'Генерация',seconds:null};
+    const view=render(<Workspace state={state} send={vi.fn().mockResolvedValue(true)}/>);
+    const visible=within(view.container.querySelector('.assistant-tools-bar')!)
+    expect(visible.getByText('Модель не загружена')).toBeTruthy();expect(visible.getByText('Генерация')).toBeTruthy();
   });
   it('navigates through all six real screens',()=>{
     render(<Workspace state={fixture()} send={vi.fn().mockResolvedValue(true)}/>);
@@ -126,6 +127,7 @@ describe('Desktop workspace',()=>{
   });
   it('toggles independent audio sources',()=>{
     const send=vi.fn().mockResolvedValue(true);render(<Workspace state={fixture()} send={send}/>);
+    fireEvent.click(screen.getByRole('button',{name:'Панели и устройства'}));
     fireEvent.click(screen.getByRole('switch',{name:'Включить SYS'}));
     expect(send).toHaveBeenCalledWith('settings:save',{system_audio_enabled:true});
   });
@@ -153,6 +155,7 @@ describe('Desktop workspace',()=>{
     state.config.input_device=42
     state.devices.inputs=[{id:42,name:device}]
     render(<Workspace state={state} send={send}/>)
+    fireEvent.click(screen.getByRole('button',{name:'Панели и устройства'}))
     for(const [label,name] of [['Активный AI-профиль',profile],['Активная модель',model],['Устройство микрофона',device]]){
       expect(screen.getByRole('button',{name:label}).getAttribute('aria-description')).toBe(name)
     }
@@ -216,6 +219,8 @@ describe('Stage4 meeting controls', () => {
     ...fixture(), meeting: {mode, status: 'idle', questions: [], summary: ''},
   })
   const chooseMode = (name: RegExp) => {
+    const panel=screen.getByRole('button',{name:'Панели и устройства'})
+    if(panel.getAttribute('aria-expanded')==='false')fireEvent.click(panel)
     fireEvent.click(screen.getByRole('button', {name: 'Режим встречи'}))
     fireEvent.click(screen.getByRole('option', {name}))
   }

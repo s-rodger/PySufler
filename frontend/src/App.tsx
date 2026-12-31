@@ -58,8 +58,8 @@ function Connection({state}: {state: State}) {
 }
 function Meter({value}: {value: number}) { return <span className="meter" aria-label={`Уровень ${Math.round(value * 100)}%`}>{Array.from({length:12},(_,i) => <i key={i} className={value * 12 > i ? 'lit' : ''}/>)}</span> }
 
-function Assistant({state,send,question,setQuestion,request,openMemory}: {state:State;send:Send;question:string;
-  setQuestion:(v:string)=>void;request:(details?:boolean)=>void;openMemory:()=>void}) {
+function Assistant({state,send,question,setQuestion,request,openMemory,openCalendar}: {state:State;send:Send;question:string;
+  setQuestion:(v:string)=>void;request:(details?:boolean)=>void;openMemory:()=>void;openCalendar:(id:string)=>void}) {
   const panel = useRef<HTMLDivElement>(null), answer = useRef<HTMLDivElement>(null), questionArea = useRef<HTMLTextAreaElement>(null)
   const [dialogConfirm,setDialogConfirm]=useState(false)
   const [dialogSources,setDialogSources]=useState(false)
@@ -114,8 +114,9 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
       <Button variant="ghost" aria-expanded={toolsOpen} aria-controls="assistant-tools"
         onClick={()=>setToolsOpen(!toolsOpen)}><ChevronRight size={15}/>Панели и устройства</Button>
       {tight&&!compact&&<Button variant="ghost" onClick={()=>void send('window:mode')}><Expand size={15}/>Компактный режим</Button>}
-      {!toolsOpen&&(state.stt?.state==='error'||state.ai?.state==='error')&&
-        <span className="failed" role="status">{state.stt?.state==='error'?state.stt.message:state.ai?.message}</span>}
+      {!toolsOpen&&state.stt?.state==='error'&&<span className="failed" role="status">{state.stt.message}</span>}
+      {!toolsOpen&&state.ai?.state==='error'&&<span className="failed" role="status">{state.ai.message}</span>}
+      {!toolsOpen&&state.generating&&<span role="status">{state.ai?.state==='generating'?state.ai.message:'Генерация'}</span>}
     </div>
     <div className="assistant-voice-shortcuts" role="group" aria-label="Голосовые действия">
       {!state.dialogue&&<Button disabled={state.generating||(state.audio.recording&&!state.voiceQuestion&&(!state.audio.micOpen||source==='llm'))}
@@ -255,7 +256,7 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
             {state.memoryAnswer.sources.map((row,index)=><div key={row.id}>{(row.origins||[row]).map(origin=>
               origin.refs.map(ref=><button type="button" className="time-link" key={origin.id+':'+ref.ref}
                 title={ref.quote} disabled={state.generating} onClick={async()=>{if(await send('library:memorySource',{id:origin.id,ref:ref.ref}))openMemory()}}>
-                {state.workspacePlan?'[M'+(index+1)+'] ':''}{origin.day.slice(0,10)} · {origin.title} · {ref.at===null?'реплика '+ref.ref:clock(Math.floor(ref.at))}
+                {state.workspacePlan||state.answerSource==='auto'?'[M'+(index+1)+'] ':''}{origin.day.slice(0,10)} · {origin.title} · {ref.at===null?'реплика '+ref.ref:clock(Math.floor(ref.at))}
               </button>))}</div>)}
           </details>}
           {!!state.memoryAnswer?.copilotSources?.length&&<details className="assistant-citations copilot-evidence">
@@ -267,6 +268,8 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
               <p>{row.text}</p>
               {row.historyId&&<button type="button" className="time-link"
                 onClick={()=>void send('history:open',{id:row.historyId})}>Открыть разговор</button>}
+              {row.eventId&&<button type="button" className="time-link" disabled={!!state.capture?.active}
+                onClick={()=>openCalendar(row.eventId!)}>Открыть событие в календаре</button>}
               {row.url&&<button type="button" className="time-link" title={row.url}
                 onClick={()=>void send('copilot:open',{index})}>Открыть источник <ArrowUpRight size={14}/></button>}
             </article>)}
@@ -489,6 +492,7 @@ function Diagnostics({state,send}: {state:State;send:Send}) {
 }
 
 export function Workspace({state,send}: {state:State;send:Send}) {
+  const [calendarFocus,setCalendarFocus]=useState<{id:string}>()
   const [aboutOpen,setAboutOpen]=useState(false)
   const [firstRunOpen,setFirstRunOpen]=useState(!!state.firstRun&&!state.ui.onboardingDone)
   const [memoryConsent,setMemoryConsent]=useState<{question:string;details:boolean}|null>(null)
@@ -547,8 +551,8 @@ export function Workspace({state,send}: {state:State;send:Send}) {
       {(page==='assistant'||compact)&&<div className="connection-bar"><Combo label="Активный AI-профиль" value={state.activeProfile} disabled={state.audio.recording||state.capture?.active} options={state.profiles.filter(p=>p.id===state.activeProfile||(p.settings.llm_model.trim()&&!blockedModel(p,p.settings.llm_model))).map(p=>({id:p.id,label:p.name,description:`${throughHub(p)?'AI Agent Hub':providerName(p.provider)} · ${p.scope==='work'?'рабочий':'личный'} · ${availabilityLabels[p.availability||'unknown']}`}))} onChange={id=>void send('profile:activate',{id})}/><Combo label="Активная модель" searchable value={active.settings.llm_model} disabled={state.audio.recording||state.capture?.active} options={chatOptions(active)} onChange={model=>void send('model:select',{model})}/><Connection state={state}/><IconButton label="Проверить подключение" onClick={()=>void send('connection:probe')} disabled={state.connection.state==='busy'}><RefreshCw size={16} className={state.connection.state==='busy'?'spin':''}/></IconButton></div>}
       {state.error&&<div className="error-banner" role="alert"><XCircle size={18}/><span>{state.error.message}</span>{state.error.retry&&<Button onClick={()=>void send('error:retry')}>Повторить</Button>}<IconButton label="Скрыть ошибку" onClick={()=>void send('error:dismiss')}><X size={16}/></IconButton></div>}
       <div className={`page-content ${page==='assistant'||compact?'is-assistant':''}`} onFocusCapture={e=>{if((e.target as HTMLElement).tagName==='TEXTAREA')editing.current=true}} onBlurCapture={e=>{if((e.target as HTMLElement).tagName==='TEXTAREA')editing.current=false}}>
-        {state.library&&<Meetings key={active.scope+':'+active.id} visible={page==='meetings'&&!compact} state={state} send={send}/>}
-        {(page==='assistant'||compact)?<Assistant state={state} send={send} question={question} setQuestion={setQuestion} request={request} openMemory={()=>{setPage('meetings');if(compact)void send('window:mode')}}/>:page==='meetings'?null:page==='memory'?<MeetingMemory key={state.activeProfile} state={state} send={send} visit={()=>setPage('meetings')}/>:page==='profiles'?<Profiles state={state} send={send}/>:page==='audio'?<Audio state={state} draft={draft} setDraft={setDraft} dirty={dirty} save={()=>void save()} send={send}/>:page==='settings'?<Settings key={updatesNavigation} state={state} draft={draft} setDraft={setDraft} dirty={dirty} save={()=>void save()} send={send}/>:page==='voice'&&state.speech?<Voice key={state.activeProfile} speech={state.speech} send={send} inputs={state.devices.inputs} mic={state.config.input_device} meeting={state.audio.recording||!!state.capture?.active}/>:page==='mcp'?<Integrations key={state.activeProfile} state={state} send={send}/>:page==='history'?<HistoryPanel state={state} send={send} onOpen={()=>setPage('assistant')}/>:<Diagnostics state={state} send={send}/>}
+        {state.library&&<Meetings key={active.scope+':'+active.id} visible={page==='meetings'&&!compact} calendarFocus={calendarFocus} state={state} send={send}/>}
+        {(page==='assistant'||compact)?<Assistant state={state} send={send} question={question} setQuestion={setQuestion} request={request} openMemory={()=>{setPage('meetings');if(compact)void send('window:mode')}} openCalendar={id=>{setCalendarFocus({id});setPage('meetings');if(compact)void send('window:mode');void send('library:calendarPrepare',{id})}}/>:page==='meetings'?null:page==='memory'?<MeetingMemory key={state.activeProfile} state={state} send={send} visit={()=>setPage('meetings')}/>:page==='profiles'?<Profiles state={state} send={send}/>:page==='audio'?<Audio state={state} draft={draft} setDraft={setDraft} dirty={dirty} save={()=>void save()} send={send}/>:page==='settings'?<Settings key={updatesNavigation} state={state} draft={draft} setDraft={setDraft} dirty={dirty} save={()=>void save()} send={send}/>:page==='voice'&&state.speech?<Voice key={state.activeProfile} speech={state.speech} send={send} inputs={state.devices.inputs} mic={state.config.input_device} meeting={state.audio.recording||!!state.capture?.active}/>:page==='mcp'?<Integrations key={state.activeProfile} state={state} send={send}/>:page==='history'?<HistoryPanel state={state} send={send} onOpen={()=>setPage('assistant')}/>:<Diagnostics state={state} send={send}/>}
       </div><footer className="status-bar"><span className={`dot ${state.audio.recording||archive?'recording':''}`}/><span title={captureStatus}>{captureStatus}</span><div className="spacer"/><span className={state.audio.micOpen||archive?.sources.includes('mic')?'source-active':''}>MIC</span><span className={state.audio.sysOpen||archive?.sources.includes('sys')?'source-active':''}>SYS</span></footer></main>
   </div>{firstRunOpen&&<FirstRun state={state} send={send} visit={setPage} close={done=>{setFirstRunOpen(false);if(done)void send('ui:update',{onboardingDone:true})}}/>}
   {memoryConsent&&<Confirm title={state.answerSource==='sources'||state.answerSource==='copilot'?

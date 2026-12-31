@@ -8,6 +8,7 @@ from pysufler.meeting_memory import MeetingMemory, answer, prepare, overview_cou
 from pysufler.memory_reports import export_report
 from pysufler.memory_embeddings import VectorCache, allow_route, hybrid_rank, probe
 from pysufler.memory_assistant import respond
+from pysufler.memory_query import natural_filters
 from pysufler.meeting_store import Library
 from pysufler.streaming import CancellationToken
 
@@ -24,6 +25,13 @@ def fixture(library, i, phrase=None):
 
 
 class MeetingMemoryTests(unittest.TestCase):
+    def test_conversational_yesterday_and_open_tasks(self):
+        intent, filters = natural_filters({}, "Что мы обсуждали вчера?", today=date(2027, 1, 10))
+        self.assertEqual((intent, filters["since"], filters["until"], filters["query"]),
+                         ("discussion", "2027-01-09", "2027-01-09", ""))
+        intent, filters = natural_filters({}, "Какие поручения остались открытыми?")
+        self.assertEqual((intent, filters["kind"], filters["unfinished"]), ("open_tasks", "task", True))
+
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)

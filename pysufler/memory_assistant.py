@@ -48,7 +48,10 @@ def respond(store, settings, scope, mode, question, dictionary, token, progress,
         verified = [row for row in sources if row["task"] == literal[0]]
     if not llm_allowed:
         verified = sources
-    rows = (conflicts or ((verified or []) if mode == "mixed" else (verified or sources)))[:8 if details or conflicts else 2]
+    marked = {row["id"]: row for row in conflicts}
+    selection_rows = ([marked.get(row["id"], row) for row in sources] if conflicts else
+                      verified if mode == "mixed" else verified or sources)
+    rows = selection_rows[:8 if details or conflicts else 2]
     parts = []
     if rows:
         label = "В источниках есть различия" if conflicts else "По памяти совещаний" if verified else "Найденные записи для проверки"
@@ -63,7 +66,17 @@ def respond(store, settings, scope, mode, question, dictionary, token, progress,
             if row.get("conflict_fields"):
                 marked = "Расхождение · "
             attributes = [row[key] for key in ("owner", "due") if row[key] and row[key].casefold() not in fact.casefold()]
-            return "- " + marked + fact + "".join(" · " + value for value in attributes)
+            before = row.get("previous")
+            changes = [f"{label}: {before[key] or 'не указан'} → {row[key] or 'не указан'}"
+                       for key, label in (("owner", "ответственный"), ("due", "срок"))
+                       if before and before[key] != row[key]]
+            if before and before["status"] != row["status"]:
+                statuses = {"open": "открыто", "progress": "в работе", "done": "выполнено", "cancelled": "отменено"}
+                changes.append(f"статус: {statuses.get(before['status'], 'не указан')} → "
+                               f"{statuses.get(row['status'], 'не указан')}")
+            if before and before["text"] != row["text"] and row["kind"] == "decision":
+                changes.append("ранее: " + before["text"])
+            return "- " + marked + fact + "".join(" · " + value for value in (*attributes, *changes))
         parts.append(f"**{label}**\n\n" + "\n".join(map(display,rows)))
     if not rows and mode == "mixed" and llm_allowed and not project and not project_scope(question)[0]:
         token.check()

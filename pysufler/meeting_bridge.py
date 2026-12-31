@@ -32,7 +32,7 @@ from .memory_reports import export_report, report_period
 from .memory_embeddings import VectorCache, allow_route, embedding_settings, hybrid_rank, index as embedding_index, probe as embedding_probe
 from .memory_assistant import respond as memory_respond
 from .optional_models import download_segmentation
-from .memory_query import issue_id
+from .memory_query import fold, issue_id
 from .meeting_processing import MeetingProcessing, entries, export_dictionary, hints, load_dictionary, suggest
 from .meeting_store import Library, Recorder, clock_text, lock_record, partition
 from .meeting_calendar import CalendarStore, agenda, conference_url
@@ -969,7 +969,51 @@ class MeetingBridge(QObject):
 
         return find
 
-    def assistant_calendar(self, question):
+    def assistant_calendar(self, question, *, preparation=False, project="", documents=(), documents_requested=False):
+        if preparation:
+            lib = self.lib
+            if lib is None or lib.key != partition(self.backend.settings):
+                raise RuntimeError("Локальный календарь этого профиля недоступен.")
+            calendar = CalendarStore(lib)
+            cached = self.calendar_sync.events()
+            vocabulary = self._dictionary()
+
+            def prepare(token, _):
+                token.check()
+                schedule, entries = agenda(calendar.events(cached), question, project=project, first_only=True)
+                parts = [schedule]
+                facts = []
+                if entries:
+                    event = calendar.find(entries[0]["eventId"], cached)
+                    store = memory.MeetingMemory(lib)
+                    store.refresh(token, [row["term"] for row in vocabulary if row["kind"] == "system"])
+                    groups = memory.prepare_event(store, event, token)["groups"]
+                    facts = groups["open"] or groups["decisions"]
+                    if project:
+                        facts = [row for row in facts if not row["project"] or
+                                 fold(row["project"]) == fold(project)]
+                        if not facts:
+                            facts = store.search({"project": project, "unfinished": True}, confirmed=True, limit=8)["items"]
+                    facts = memory.merge_evidence(facts)[:4]
+                    if facts:
+                        parts.append("**Подготовка по памяти**\n\n" + "\n".join(
+                            f"- [M{index}] {row['text']}" + (" · Срок: " + row["due"] if row["due"] and row["due"] not in row["text"] else "")
+                            + (" · Ответственный: " + row["owner"] if row["owner"] and row["owner"] not in row["text"] else "")
+                            + (" · Есть расхождение в источниках" if row.get("conflict_fields") else "")
+                            for index, row in enumerate(facts, 1)))
+                    else:
+                        parts.append("В памяти нет подтверждённых материалов для подготовки к этой встрече.")
+                if documents:
+                    parts.append("**Выбранные документы**\n\n" + "\n".join(
+                        f"- [{row['ref']}] {row['name']} · {row['location']}\n  {row['text'][:320]}"
+                        for row in documents[:3]))
+                elif documents_requested:
+                    parts.append("Нет доступных фрагментов выбранного документа для этого проекта.")
+                return {"assistant": {"text": "\n\n".join(parts), "status": "ready" if entries or facts or documents else "unavailable",
+                                      "sources": facts, "copilot": True, "copilotSources": entries, "details": True}}
+
+            self._run("assistantMemory", "Проверяю календарь и материалы к встрече", prepare)
+            return
         lookup = self.calendar_lookup()
         if not lookup:
             raise RuntimeError("Локальный календарь этого профиля недоступен.")

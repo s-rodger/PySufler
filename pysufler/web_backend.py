@@ -729,7 +729,7 @@ class WebBackend(QObject):
                         self._local_answer(question, "Для выполнения действия выберите многоэтапный режим и подтвердите параметры.")
                         self._emit()
                         return
-                    if source == "history":
+                    if source in ("history", "preparation"):
                         self._auto_request(question, details=decision == "detail")
                         self._emit()
                         return
@@ -938,7 +938,7 @@ class WebBackend(QObject):
         self._retry = None
         explicit, _ = project_scope(question)
         remembered, earlier = self._memory_focus
-        project = explicit or (remembered if earlier and follow_up(question) else self._dialogue_context.topic())
+        project = explicit or (remembered if earlier and follow_up(question) else self._dialogue_context.topic()) or remembered
         lookup = (earlier + "\n" + question)[:1600] if earlier and fold(project) == fold(remembered) and follow_up(question) else ""
         self._memory_focus = project, ""
         self._begin_memory_turn(question)
@@ -980,6 +980,7 @@ class WebBackend(QObject):
 
     def _begin_memory_turn(self, question):
         self._clear_generation_budget()
+        self.documents.sources = []
         self.settings.setdefault("_history_session", uuid.uuid4().hex)
         channel = "voice" if self._voice_draft else "text"
         self._memory_turn = question,channel,self._voice_draft
@@ -988,6 +989,7 @@ class WebBackend(QObject):
 
     def _local_answer(self, question, text, sources=()):
         self._clear_generation_budget()
+        self.documents.sources = []
         self._retry = None
         self.state.update(question=question, answer=text, error=None, status="Готов к работе",
                           memoryAnswer={"status": "ready" if sources else "unavailable", "sources": [],
@@ -1004,15 +1006,33 @@ class WebBackend(QObject):
         if source != "documents":
             self._document_followup = False
         if source == "memory":
+            if (re.search(r"\b(?:по этому проекту|в этом проекте)\b", question, re.I)
+                    and not (self._dialogue_context.topic() or self._memory_focus[0])):
+                self._local_answer(question, "Укажите проект, по которому нужно проверить изменения.")
+                return
             self._memory_request(question, "memory", details=details, local_only=True)
-        elif source == "calendar":
-            self.library.assistant_calendar(question)
+        elif source in ("calendar", "preparation"):
             self._begin_memory_turn(question)
+            if source == "preparation":
+                if len(project_names(question)) > 1:
+                    self._local_answer(question, "Укажите один проект для подготовки к встрече.")
+                    self._memory_turn = None
+                    return
+                project = explicit or self._dialogue_context.topic(access=self._workspace_access())
+                include_documents = dialogue_sources.asks_documents(question)
+                if include_documents and self.documents.authorized():
+                    project = self.documents.project(project)
+                    self.documents.context(question, project=project)
+                self.library.assistant_calendar(question, preparation=True, project=project,
+                                                documents=tuple(self.documents.sources), documents_requested=include_documents)
+            else:
+                self.library.assistant_calendar(question)
             self.state.update(question=question, answer="", memoryAnswer=None, error=None)
         elif source == "history":
             project = explicit or self._dialogue_context.topic()
             sources = self.history.excerpts(self.profiles.active_id, question, project, limit=8 if details else 4)
-            self._local_answer(question, "Найдены фрагменты сохранённых разговоров." if sources else
+            recap = "**Из сохранённых разговоров**\n\n" + "\n".join(f"- {row['text']}" for row in sources[:3])
+            self._local_answer(question, recap if sources else
                                "В сохранённых разговорах этого профиля нет совпадений.", sources)
         elif source == "action":
             self._local_answer(question, "Для выполнения действия выберите многоэтапный режим и подтвердите параметры.")

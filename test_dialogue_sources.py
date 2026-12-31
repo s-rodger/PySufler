@@ -81,6 +81,10 @@ class DialogueSourcesTests(unittest.TestCase):
         classify = sources.automatic_source
         self.assertEqual(classify("Что такое Jira?"), "llm")
         self.assertEqual(classify("Что согласовали в предыдущих встречах?"), "memory")
+        self.assertEqual(classify("Что мы обсуждали вчера?"), "memory")
+        self.assertEqual(classify("Какие поручения остались открытыми?"), "memory")
+        self.assertEqual(classify("Что изменилось по этому проекту?"), "memory")
+        self.assertEqual(classify("Когда следующая встреча и что нужно к ней подготовить?"), "preparation")
         self.assertEqual(classify("А какой срок?", memory_followup=True), "memory")
         self.assertEqual(classify("Что указано во вложении?"), "documents")
         self.assertEqual(classify("А кто отвечает?", document_followup=True), "documents")
