@@ -8,6 +8,7 @@ import os
 from datetime import datetime, timezone
 
 import config_manager as config
+from .memory_query import fold, groups, project_scope
 
 
 class HistoryStore:
@@ -32,6 +33,7 @@ class HistoryStore:
                  "kind": "question" if filename == "transcript.txt" else "answer", "text": text,
                  "question": settings.get("_history_question", "") if filename != "transcript.txt" else text,
                  "model": settings.get("llm_model", ""), "seconds": settings.get("_generation_seconds"),
+                 "project": settings.get("_history_project", ""),
                  "channel": settings.get("_history_channel", "text"),
                  "document": bool(settings.get("_dialogue_documents")),
                  "private": bool(settings.get("_history_private") or settings.get("_dialogue_documents")),
@@ -64,10 +66,37 @@ class HistoryStore:
                     if item.get("id"):
                         seen.add(item["id"])
                     entries.append({key: item.get(key, "") for key in ("id", "session", "time", "kind", "text", "question",
-                                    "rawQuestion", "model", "seconds", "channel", "document", "private", "sources")})
+                                    "rawQuestion", "model", "seconds", "channel", "document", "private", "sources", "project")})
             except (ValueError, TypeError):
                 continue
         return entries
+
+    def excerpts(self, identifier, question, project, limit=4):
+        _, terms = project_scope(question)
+        stop = {"что", "кто", "где", "как", "когда", "найди", "напомни", "покажи", "пожалуйста", "про",
+                "сказал", "сказали", "обсуждали", "говорили", "упоминали", "истории", "разговоров",
+                "разговоре", "диалога", "диалоге", "прошлом", "прошлых", "предыдущем", "предыдущих", "раньше"}
+        query = " ".join(word for word in re.findall(r"\w+", fold(terms))
+                         if len(word) >= 3 and word not in stop)
+        required = groups(query, related=True)
+        if not required and not project:
+            return []
+        found = []
+        for entry in self.list(identifier):
+            if entry["private"] or entry["document"] or entry["sources"]:
+                continue
+            topic = entry["project"] or project_scope(entry["question"])[0]
+            if project and fold(topic) != fold(project):
+                continue
+            words = re.findall(r"\w+", fold(entry["question"] + " " + entry["text"]))
+            if not all(any(all(any(word.startswith(stem) for word in words) for stem in alternative)
+                           for alternative in alternatives) for alternatives in required):
+                continue
+            found.append({"kind": "history", "title": "Сохранённый разговор", "text": entry["text"][:600],
+                          "historyId": entry["id"], "received": entry["time"]})
+            if len(found) == limit:
+                break
+        return found
 
     def clear(self, identifier):
         with self._lock:

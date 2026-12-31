@@ -467,7 +467,8 @@ class MeetingMemory:
                 where.append("f.kind<>'fragment'")
             if (confirmed and not historical) or filters.get("current"):
                 where.append("""NOT EXISTS (SELECT 1 FROM supersedes s JOIN facts next ON next.id=s.later
-                                WHERE s.earlier=f.id AND next.confirmed=1 AND next.active=1)""")
+                                WHERE s.earlier=f.id AND next.confirmed=1 AND next.active=1
+                                AND (f.project='' OR next.project='' OR fold(f.project)=fold(next.project)))""")
             term_groups = memory_query.groups(query, vocabulary, related=related)
             if term_groups and self._fts(db):
                 join, order = "JOIN search s ON s.rowid=f.rowid", "bm25(search), " + order
@@ -492,7 +493,8 @@ class MeetingMemory:
                 order = "CASE WHEN fold(f.task)=? THEN 0 ELSE 1 END, " + order
                 values.append(memory_query.fold(issue[0]))
             sql = f"""SELECT f.*, (SELECT s.later FROM supersedes s JOIN facts next ON next.id=s.later
-                      WHERE s.earlier=f.id AND next.confirmed=1 AND next.active=1) AS superseded_by,
+                      WHERE s.earlier=f.id AND next.confirmed=1 AND next.active=1
+                      AND (f.project='' OR next.project='' OR fold(f.project)=fold(next.project))) AS superseded_by,
                       (SELECT json_group_array(json(d.snapshot)) FROM fact_documents d WHERE d.fact=f.id) AS documents
                       FROM facts f {join} WHERE {" AND ".join(where)} ORDER BY {order} LIMIT ? OFFSET ?"""
             offset = max(0, min(100000, int(filters.get("offset") or 0)))
@@ -544,10 +546,18 @@ class MeetingMemory:
         if intent:
             return self.knowledge_rows(intent, interpreted, vocabulary, limit=8, confirmed=confirmed)
         query = question.casefold()
-        assignment = re.search(r"\bкто\s+(?:будет\s+)?(?:готовит|подготовит|готовить|сделает|делает|отвечает)\b", query)
-        search_text = re.sub(r"\b(?:по итогам|по результатам|напомни(?:те)?|пожалуйста|подскажи(?:те)?|хотелось бы узнать)\b", " ", query)
+        assignment = re.search(r"\bкто\s+(?:будет\s+|сейчас\s+|теперь\s+)?"
+                               r"(?:готовит|подготовит|готовить|сделает|делает|отвечает|ответственный)\b", query)
+        deadline = re.search(r"\b(?:(?:какой|каков)\s+(?:сейчас\s+|теперь\s+)?срок|к\s+какому\s+сроку)\b", query)
+        search_text = re.sub(r"\b(?:по итогам|по результатам|напомни(?:те)?|пожалуйста|подскажи(?:те)?|"
+                             r"хотелось бы узнать|последн\w*|нескольк\w*|сейчас|теперь|актуальн\w*|"
+                             r"переносил\w*|сравни\w*|поменял\w*|изменил\w*|уточни\w*|"
+                             r"стар(?:ый|ая|ое|ые|ого|ой)|нов(?:ый|ая|ое|ые|ого|ой)|этому|ним|нему)\b", " ", query)
         if assignment:
-            search_text = search_text.replace(assignment[0], "", 1)
+            search_text = re.sub(r"\b" + re.escape(assignment[0].replace("сейчас ", "").replace("теперь ", "")) +
+                                 r"\b", "", " ".join(search_text.split()), count=1)
+        if deadline:
+            search_text = re.sub(r"\b(?:срок|сроку)\b", "", search_text)
         speaking = re.search(r"\b(?:предложил|сообщил|сказал|упомянул|рассказал)\w*\b", query)
         comparing = bool(re.search(r"изменил\w*|изменени\w*|сравнени\w*|уточнил\w*", query))
         conflicting = bool(re.search(r"противореч\w*|расхожд\w*|разн(?:ые|ых) решени", query))
@@ -562,7 +572,7 @@ class MeetingMemory:
                  and not t.startswith(scopes) and (not speaking or t != speaking[0])]
         local = {**filters, "query": " ".join(terms), "offset": 0}
         if not local.get("kind"):
-            if assignment or re.search(r"поруч|ответствен|отвеча", query):
+            if assignment or deadline or re.search(r"поруч|ответствен|отвеча", query):
                 local["kind"] = "task"
             elif re.search(r"решил|решени", query) or comparing or conflicting:
                 local["kind"] = "decision"
@@ -578,7 +588,7 @@ class MeetingMemory:
             before = re.search(r"\b([А-ЯЁ][а-яё]{2,})\s*$", question[:speaking.start()])
             if before and before[1].casefold() not in stop:
                 local.update(speaker=before[1], query=" ".join(t for t in terms if t != before[1].casefold()))
-        if local.get("kind") == "task" and re.search(r"открыт|незаверш|остал", query):
+        if local.get("kind") == "task" and re.search(r"открыт|незаверш|остал|актуальн|сейчас|теперь", query) and not comparing:
             if not local.get("status"):
                 local["unfinished"] = True
         if re.search(r"просроч", query):
@@ -597,7 +607,8 @@ class MeetingMemory:
             ids = {r["id"] for r in rows}
             parents = {r["superseded_by"] for r in rows if r["superseded_by"] in ids}
             rows = [r for r in rows if r["id"] in parents or r["superseded_by"] in parents]
-        elif not local.get("meeting") and re.search(r"предыдущ\w*|прошл\w*", query) and rows:
+        elif not local.get("meeting") and re.search(
+                r"\b(?:предыдущей|прошлой|последней)\s+(?:встреч[еи]|совещании)\b", query) and rows:
             rows = [r for r in rows if r["meeting"] == rows[0]["meeting"]]
         return merge_evidence(rows)[:8]
 
@@ -746,6 +757,9 @@ class MeetingMemory:
                 raise RuntimeError("Подтвердите две записи одного типа. Новая запись должна быть из более поздней встречи.")
             if pair[earlier]["task"] and pair[later]["task"] and pair[earlier]["task"].casefold() != pair[later]["task"].casefold():
                 raise RuntimeError("Номера задач различаются.")
+            if (pair[earlier]["project"] and pair[later]["project"]
+                    and memory_query.fold(pair[earlier]["project"]) != memory_query.fold(pair[later]["project"])):
+                raise RuntimeError("Записи относятся к разным проектам.")
             if db.execute("SELECT 1 FROM supersedes WHERE earlier=?", (earlier,)).fetchone():
                 raise RuntimeError("Для решения уже зарегистрировано обновление.")
             db.execute("INSERT INTO supersedes VALUES (?,?)", (earlier, later))

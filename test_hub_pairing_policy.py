@@ -15,7 +15,10 @@ class HubPairingPolicy(unittest.TestCase):
             session=SimpleNamespace(is_generating=False), library=SimpleNamespace(job=""),
             state={"voiceQuestion": False}, _meeting_running=None, _meeting_user_edit=False,
             _meeting_next_at=0, settings={"llm_api_type": "hub"}, _emit=Mock(), _request_answer=request,
+            _review_stt=lambda text, **_: (text, []),
         )
+        context._show_stt_review = lambda *args: WebBackend._show_stt_review(context, *args)
+        context._set_stt_question = lambda text: WebBackend._set_stt_question(context, text)
         WebBackend._advance_meeting(context)
         request.assert_not_called()
         self.assertTrue(context._meeting_user_edit)

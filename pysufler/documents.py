@@ -35,10 +35,13 @@ class Document:
     limited: bool = False
     size: int = 0
     image: str = ""
+    project: str = ""
+    selected: bool = True
 
     def summary(self):
         return {"id": self.id, "name": self.name, "count": len(self.passages), "limited": self.limited,
-                "format": Path(self.name).suffix[1:].upper(), "size": self.size, "image": bool(self.image)}
+                "format": Path(self.name).suffix[1:].upper(), "size": self.size, "image": bool(self.image),
+                "project": self.project, "selected": self.selected}
 
 
 def _local(path):
@@ -216,8 +219,10 @@ def evidence(documents, question, *, project=""):
     project_match = re.compile(r"(?<!\w)" + re.escape(fold(project)) + r"(?!\w)") if project else None
     result = []
     for doc in documents:
+        if not doc.selected or doc.project and fold(doc.project) != fold(project):
+            continue
         passages = enumerate(doc.passages)
-        if project_match and not project_match.search(fold(doc.name)):
+        if project_match and not doc.project and not project_match.search(fold(doc.name)):
             passages = ((offset, passage) for offset, passage in passages
                         if project_match.search(fold(passage.location + "\n" + passage.text)))
         ranked = sorted(passages, key=lambda row: (

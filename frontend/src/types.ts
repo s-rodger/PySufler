@@ -189,7 +189,7 @@ export interface State {
   workspacePlan?:boolean
   generationUsage?:{limit?:number|null;completion?:number;estimatedVisible?:number;reasoning?:number;visible?:number;reasoningSeen?:boolean;limitReached?:boolean}|null
   answerCanContinue?:boolean
-  documents?:{items:{id:string;name:string;count:number;limited:boolean;format?:string;size?:number;image?:boolean}[];approved:boolean;busy:boolean;message:string;
+  documents?:{items:{id:string;name:string;count:number;limited:boolean;format?:string;size?:number;image?:boolean;project?:string;selected?:boolean}[];approved:boolean;busy:boolean;message:string;
     preview?:{id:string;index:number;count:number;name:string;location:string;text:string;image?:string}|null
     matches?:{docId:string;index:number;name:string;location:string}[];vision?:boolean;visionAvailable?:boolean
     sources:{docId:string;index:number;ref:string;name:string;location:string;text:string}[]}
@@ -208,10 +208,10 @@ export interface State {
     resources:{cpuThreads:number|null;audioBufferBytes:number|null;localGpu?:{freeMiB?:number;totalMiB?:number;loadPercent?:number}|null}
     latencySeconds:Record<string,number>;recentErrors:{code:string;at:number}[]
   }
-  answerSource?:'llm'|'memory'|'mixed'|'current'|'sources'|'copilot'|'calendar'
+  answerSource?:'llm'|'auto'|'memory'|'mixed'|'current'|'sources'|'copilot'|'calendar'
   memoryAuto?:boolean
   memoryAnswer?:{status:string;sources:MemoryFact[];degraded?:boolean;details?:boolean;copilot?:boolean;
-    unavailable?:string[];copilotSources?:{kind:'external'|'current'|'calendar';title:string;text:string;
+    unavailable?:string[];copilotSources?:{kind:'external'|'current'|'calendar'|'history';title:string;text:string;historyId?:string;
       received?:string;url?:string;source?:string;turn?:number;viaHub?:boolean;at?:number|null;ref?:string}[]}|null
   copilotAvailability?:{external:string[];turns:number;sources?:CopilotSource[]}
   preparation?:string[]|null

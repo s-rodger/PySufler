@@ -1,10 +1,12 @@
 """Qt boundary for temporary document attachments and scoped transfer consent."""
 import json
+import re
 import subprocess
 import sys
 import tempfile
 import threading
 import uuid
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -12,6 +14,7 @@ from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
 from .documents import Document, FORMATS, IMAGES, MAX_FILES, Passage, evidence
+from .memory_query import fold
 
 
 class DocumentBridge(QObject):
@@ -36,7 +39,7 @@ class DocumentBridge(QObject):
         settings = self.host.settings
         return (self.host.profiles.active_id, settings.get("connection_scope"), settings.get("_history_session"),
                 settings.get("llm_api_type"), settings.get("llm_url"), settings.get("llm_model"),
-                tuple(doc.id for doc in self.documents))
+                tuple((doc.id, doc.project) for doc in self.documents if doc.selected))
 
     def reset(self):
         self.epoch += 1
@@ -55,22 +58,34 @@ class DocumentBridge(QObject):
                 "visionAvailable": self.host.settings.get("llm_api_type") in ("ollama", "openai")}
 
     def authorized(self):
-        return bool(self.documents and self.approved == self.identity())
+        return bool(any(doc.selected for doc in self.documents) and self.approved == self.identity())
+
+    def projects(self):
+        return {fold(doc.project): doc.project for doc in self.documents if doc.selected and doc.project}
+
+    def project(self, current):
+        projects = self.projects()
+        return current or (next(iter(projects.values())) if len(projects) == 1 else "")
+
+    def revoke(self):
+        self.approved = None
+        self.vision = False
+        self.sources.clear()
+        self.grant_revision += 1
 
     def context(self, question, *, project=""):
-        self.sources = evidence(self.documents, question, project=project) if self.authorized() else []
+        self.sources = evidence(self.documents, question, project=project) if (
+            self.authorized() and (project or not self.projects())) else []
         if not self.sources:
             return ""
         return json.dumps([{k: row[k] for k in ("ref","name","location","text")} for row in self.sources],
                           ensure_ascii=False)
 
     def images(self, *, project=""):
-        if self.vision and self.authorized():
-            from .memory_query import fold
-            import re
-
+        if self.vision and self.authorized() and (project or not self.projects()):
             match = re.compile(r"(?<!\w)" + re.escape(fold(project)) + r"(?!\w)") if project else None
-            images = [doc for doc in self.documents if doc.image and (not match or match.search(fold(doc.name)))][:2]
+            images = [doc for doc in self.documents if doc.selected and doc.image and
+                      (fold(doc.project) == fold(project) if doc.project else not match or match.search(fold(doc.name)))][:2]
             for index, doc in enumerate(images, 1):
                 self.sources.append({"ref":f"I{index}","docId":doc.id,"index":0,"name":doc.name,
                                      "location":"Изображение","text":""})
@@ -84,7 +99,7 @@ class DocumentBridge(QObject):
             if not files or len(files) + len(self.documents) > MAX_FILES:
                 raise RuntimeError(f"В одном разговоре можно открыть до {MAX_FILES} документов.")
             self.busy = True
-            self.approved = None
+            self.revoke()
             self.message = "Читаю документы локально…"
             threading.Thread(target=self._read,args=(self.epoch,files,temporary),daemon=True,name="document-reader").start()
         except Exception:
@@ -118,7 +133,8 @@ class DocumentBridge(QObject):
     def dispatch(self, action, data):
         if not action.startswith("document:"):
             return False
-        if action in ("document:add", "document:paste", "document:remove", "document:allow", "document:revoke") and (
+        if action in ("document:add", "document:paste", "document:remove", "document:allow",
+                      "document:revoke", "document:configure") and (
                 self.host.session.is_generating or self.host.state.get("dialogue") or self.busy):
             raise RuntimeError("Остановите диалог и дождитесь обработки файла перед изменением вложений.")
         if action == "document:add":
@@ -130,14 +146,26 @@ class DocumentBridge(QObject):
             self.paste()
         elif action == "document:remove":
             self.documents[:] = [d for d in self.documents if d.id != data.get("id")]
-            self.sources.clear()
+            self.revoke()
             self.matches = []
-            self.preview = self.approved = None
+            self.preview = None
+        elif action == "document:configure":
+            doc = next((doc for doc in self.documents if doc.id == data.get("id")), None)
+            project, selected = data.get("project"), data.get("selected")
+            if (doc is None or type(selected) is not bool or not isinstance(project, str) or len(project) > 120
+                    or any(ord(char) < 32 or char in '«»"' for char in project)):
+                raise ValueError("Проверьте название проекта или темы.")
+            updated = replace(doc, project=" ".join(project.split()), selected=selected)
+            if updated != doc:
+                self.documents[self.documents.index(doc)] = updated
+                self.revoke()
         elif action == "document:search":
             query = str(data.get("query", ""))[:180].strip().casefold().replace("ё", "е")
             self.matches = []
             if query:
                 for doc in self.documents:
+                    if not doc.selected:
+                        continue
                     for index, row in enumerate(doc.passages):
                         if query in (row.location + "\n" + row.text).casefold().replace("ё", "е"):
                             self.matches.append(dict(docId=doc.id,index=index,name=doc.name,location=row.location))
@@ -158,20 +186,19 @@ class DocumentBridge(QObject):
         elif action == "document:previewClose":
             self.preview = None
         elif action == "document:revoke":
-            self.approved = None
-            self.vision = False
-            self.sources.clear()
+            self.revoke()
         elif action == "document:allow":
             from .providers import uses_hub
-            if (not self.documents or uses_hub(self.host.settings)
+            selected = [doc for doc in self.documents if doc.selected]
+            if (not selected or uses_hub(self.host.settings)
                     or self.host.settings.get("connection_scope") != "personal"
-                    or self.host.state.get("answerSource") != "llm"):
-                raise RuntimeError("Передача вложений доступна через личный прямой AI-профиль с источником «Обычный ответ».")
+                    or self.host.state.get("answerSource") not in ("llm", "auto")):
+                raise RuntimeError("Для передачи вложений нужен личный прямой AI-профиль.")
             self.host.settings.setdefault("_history_session", uuid.uuid4().hex)
             identity = self.identity()
             address = urlsplit(identity[4] or "")
             target = address.hostname or "Локальный AI"
-            labels = "\n".join(d.name for d in self.documents)
+            labels = "\n".join(f"{d.name} · {d.project}" if d.project else d.name for d in selected)
             vision = data.get("vision") is True
             if vision and (not self.public()["visionAvailable"] or not any(d.image for d in self.documents)):
                 raise RuntimeError("Выберите прямой Ollama или OpenAI-совместимый профиль с vision-моделью.")

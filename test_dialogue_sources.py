@@ -18,8 +18,10 @@ class DialogueSourcesTests(unittest.TestCase):
         self.access.allows.return_value = True
         self.route.call.return_value = {"structuredContent": {"key": "QA-42", "status": "Открыта"}}
         self.store.candidates.return_value = [
-            {"text":"В плане на четверг", "day":"2026-03-05", "confirmed":True, "superseded_by":"new"},
-            {"text":"Перенесено на пятницу", "day":"2026-03-06", "confirmed":True},
+            {"id":"old", "meeting":"one", "kind":"task", "task":"QA-42", "text":"В плане на четверг",
+             "day":"2026-03-05", "confirmed":True, "superseded_by":"new"},
+            {"id":"new", "meeting":"two", "kind":"task", "task":"QA-42", "text":"Перенесено на пятницу",
+             "day":"2026-03-06", "confirmed":True},
             {"text":"Не принято", "day":"2026-03-07", "confirmed":False},
         ]
 
@@ -74,6 +76,18 @@ class DialogueSourcesTests(unittest.TestCase):
         self.assertEqual(sources.answer_length("Объясни подробно", "brief"), "detailed")
         self.assertEqual(sources.answer_length("Коротко напомни", "natural"), "brief")
         self.assertEqual(sources.answer_length("Как это устроено?", "natural"), "normal")
+
+    def test_auto_routes_explicit_sources_and_keeps_actions_separate(self):
+        classify = sources.automatic_source
+        self.assertEqual(classify("Что такое Jira?"), "llm")
+        self.assertEqual(classify("Что согласовали в предыдущих встречах?"), "memory")
+        self.assertEqual(classify("А какой срок?", memory_followup=True), "memory")
+        self.assertEqual(classify("Что указано во вложении?"), "documents")
+        self.assertEqual(classify("А кто отвечает?", document_followup=True), "documents")
+        self.assertEqual(classify("Найди договор в истории разговоров"), "history")
+        self.assertEqual(classify("Проверь статус Jira QA-42"), "external")
+        self.assertEqual(classify("Поменяй Jira QA-42"), "action")
+        self.assertEqual(classify("Измени Jira QA-42"), "action")
 
     def test_calendar_keeps_local_reply_separate_from_opted_in_workspace(self):
         lookup = Mock(return_value=("Встреча в 10:30", [{"kind": "calendar", "ref": "K1", "text": "10:30"}]))

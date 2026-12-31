@@ -30,9 +30,11 @@ def retrieve(store, question, filters, dictionary, llm, scope, token, *, semanti
         return lexical, True, False
 
 
-def respond(store, settings, scope, mode, question, dictionary, token, progress, *, llm_allowed=True, details=False):
+def respond(store, settings, scope, mode, question, dictionary, token, progress, *, llm_allowed=True, details=False,
+            lookup="", project=""):
     progress("Ищу сведения в памяти")
-    sources, degraded, incomplete = retrieve(store, question, {}, dictionary, settings, scope, token, semantic=llm_allowed)
+    sources, degraded, incomplete = retrieve(store, lookup or question, {"project": project}, dictionary,
+                                             settings, scope, token, semantic=llm_allowed and not lookup)
     token.check()
     if sources:
         progress(f"Найдено источников: {len(sources)}")
@@ -57,9 +59,13 @@ def respond(store, settings, scope, mode, question, dictionary, token, progress,
                 if ref:
                     name = re.sub(r"[<>*_~`\[\]\\]", "", ref["speaker"])
                     fact = f"{name}: {fact}"
-            return "- " + fact + (" · " + row["due"] if row["due"] and row["due"] not in fact else "")
+            marked = "Устаревшая запись · " if row.get("superseded_by") else ""
+            if row.get("conflict_fields"):
+                marked = "Расхождение · "
+            attributes = [row[key] for key in ("owner", "due") if row[key] and row[key].casefold() not in fact.casefold()]
+            return "- " + marked + fact + "".join(" · " + value for value in attributes)
         parts.append(f"**{label}**\n\n" + "\n".join(map(display,rows)))
-    if not rows and mode == "mixed" and llm_allowed and not project_scope(question)[0]:
+    if not rows and mode == "mixed" and llm_allowed and not project and not project_scope(question)[0]:
         token.check()
         try:
             length = "До шести предложений." if details else "От одного до трёх коротких предложений."
@@ -83,4 +89,4 @@ def respond(store, settings, scope, mode, question, dictionary, token, progress,
     token.check()
     return {"text":"\n\n".join(parts), "sources":rows,
             "status":"ready" if rows or parts[0].startswith("**") else "unavailable", "degraded":degraded,
-            "details":details}
+            "details":details, "memoryQuery": lookup or question if rows else ""}

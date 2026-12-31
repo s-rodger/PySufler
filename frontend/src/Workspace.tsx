@@ -53,7 +53,8 @@ export function Workspace({state,send}: {state:State;send:Send}) {
         <div className="voice-actions">
           <Button disabled={locked||docs.busy||docs.items.length>=5} onClick={()=>void send('document:add')}><Paperclip size={15}/>Добавить документы</Button>
           <Button disabled={locked||docs.busy||docs.items.length>=5} onClick={()=>void send('document:paste')}><ClipboardPaste size={15}/>Вставить файл или снимок</Button>
-          {!!docs.items.length&&<Button disabled={locked||docs.busy||(!docs.approved&&state.answerSource!=='llm')}
+          {!!docs.items.length&&<Button disabled={locked||docs.busy||(!docs.approved&&
+            (!['llm','auto'].includes(state.answerSource??'llm')||!docs.items.some(item=>item.selected!==false)))}
             onClick={()=>void send(docs.approved?'document:revoke':'document:allow',docs.approved||!vision?undefined:{vision:true})}>
             {docs.approved?'Отозвать передачу':'Разрешить фрагменты для AI'}
           </Button>}
@@ -70,13 +71,16 @@ export function Workspace({state,send}: {state:State;send:Send}) {
           <button key={row.docId+'-'+row.index} type="button" className="time-link" onClick={()=>open(row.docId,row.index)}>{row.name} · {row.location}</button>
         )}</div>}
         <div className="workspace-list">
-          {docs.items.map(item=><article key={item.id} className="setting-row"><div><strong>{item.name}</strong>
+          {docs.items.map(item=><article key={item.id} className="document-card"><div className="setting-row"><div><strong>{item.name}</strong>
             <p>{[item.format,item.size!=null?(item.size/1024).toFixed(1)+' КБ':'',item.image?'Изображение':item.count+' фрагм.'].filter(Boolean).join(' · ')}
               {item.limited?' · достигнут предел извлечения':''}</p></div>
             <div className="voice-actions">
               <IconButton label={'Просмотреть '+item.name} onClick={()=>open(item.id)}><FileText size={16}/></IconButton>
               <IconButton label={'Убрать '+item.name} disabled={locked||docs.busy} onClick={()=>void send('document:remove',{id:item.id})}><Trash2 size={16}/></IconButton>
-            </div></article>)}
+            </div></div>
+            <DocumentScope key={item.id+':'+item.project+':'+item.selected} item={item} disabled={!!(locked||docs.busy)}
+              approved={docs.approved} send={send}/>
+          </article>)}
         </div>
         {preview&&<Preview preview={preview} browse={browse}/>}
       </div>
@@ -85,6 +89,23 @@ export function Workspace({state,send}: {state:State;send:Send}) {
       <div className="modal-content"><Preview preview={preview} browse={browse}/></div>
     </Dialog>}
   </>
+}
+
+function DocumentScope({item,disabled,approved,send}: {
+  item:NonNullable<State['documents']>['items'][number];disabled:boolean;approved:boolean;send:Send
+}) {
+  const [project,setProject]=useState(item.project??'')
+  const [selected,setSelected]=useState(item.selected!==false)
+  const dirty=project.trim()!==(item.project??'')||selected!==(item.selected!==false)
+  return <form className="workspace-search document-scope" onSubmit={e=>{
+    e.preventDefault();if(!disabled&&dirty)void send('document:configure',{id:item.id,project:project.trim(),selected})
+  }}>
+    <input aria-label={'Проект или тема: '+item.name} placeholder="Проект или тема" maxLength={120}
+      value={project} disabled={disabled} onChange={e=>setProject(e.target.value)}/>
+    <label className="workspace-check"><input type="checkbox" checked={selected} disabled={disabled}
+      onChange={e=>setSelected(e.target.checked)}/>Учитывать</label>
+    <Button type="submit" disabled={disabled||!dirty} title={approved?'Изменение потребует подтверждения передачи':''}>Применить</Button>
+  </form>
 }
 
 function Preview({preview,browse}: {preview:NonNullable<NonNullable<State['documents']>['preview']>;browse:(index:number)=>void}) {

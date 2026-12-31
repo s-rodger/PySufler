@@ -31,6 +31,8 @@
 .workspace-list p{margin:.25rem 0;white-space:pre-wrap}
 .workspace-search{display:flex;flex-wrap:wrap;gap:.45rem}
 .workspace-search input{flex:1 1 11rem;min-width:0}
+.document-scope{align-items:center;margin-top:.4rem}
+.document-card .setting-row{padding-bottom:.25rem}
 .workspace-matches{max-height:24vh}
 .workspace-matches button,.workspace-title{overflow-wrap:anywhere;white-space:normal;text-align:left}
 .workspace-check{display:flex;gap:.5rem;align-items:center;margin:.45rem 0}

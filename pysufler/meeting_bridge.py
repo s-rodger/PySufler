@@ -920,7 +920,7 @@ class MeetingBridge(QObject):
         else:
             self._emit()
 
-    def assistant_memory(self, mode, question, *, local_only=False, details=False):
+    def assistant_memory(self, mode, question, *, local_only=False, details=False, lookup="", project=""):
         if not self.lib or self.lib.key != partition(self.backend.settings):
             raise RuntimeError("Выберите библиотеку профиля.")
         store, settings = memory.MeetingMemory(self.lib), self._llm_config(dict(self.backend.settings))
@@ -933,7 +933,7 @@ class MeetingBridge(QObject):
         def work(token, progress):
             store.refresh(token, [row["term"] for row in vocabulary if row["kind"] == "system"])
             return {"assistant": memory_respond(store, settings, scope, mode, question, vocabulary, token, progress,
-                                                 llm_allowed=authorized, details=details)}
+                                                 llm_allowed=authorized, details=details, lookup=lookup, project=project)}
         self._run("assistantMemory", "Ищу сведения в памяти", work)
 
     def copilot_tools(self, *, selected=True):
@@ -941,7 +941,7 @@ class MeetingBridge(QObject):
         snapshot = self.backend.agent.service.store.snapshot(profile, scope)
         return self.live_sources.tools(snapshot, self.backend.settings, selected=selected)
 
-    def dialogue_lookup(self, context, *, enabled, length, focus, workspace=False, project=""):
+    def dialogue_lookup(self, context, *, enabled, length, focus, workspace=False, project="", intent_override=""):
         settings = dict(self.backend.settings)
         enabled = enabled and copilot.direct_allowed(settings, settings.get("connection_scope"))
         memory_available = enabled and self.lib is not None and self.lib.key == partition(settings)
@@ -955,7 +955,7 @@ class MeetingBridge(QObject):
                        vocabulary=self._dictionary() if memory_available else [],
                        access=access, tools=self.copilot_tools() if enabled and not workspace else [], route=route,
                        focus=focus, length=length, enabled=enabled, workspace=workspace,
-                       calendar=self.calendar_lookup(), project=project)
+                       calendar=self.calendar_lookup(), project=project, intent_override=intent_override)
 
     def calendar_lookup(self):
         lib = self.lib

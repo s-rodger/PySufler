@@ -27,6 +27,7 @@ from .profiles import PROFILE_KEYS, ProfileStore, save_global_settings
 from . import gateway
 from .gateway_dialog import GatewayDialog
 from .providers import ProviderRegistry, uses_hub
+from .memory_query import fold, follow_up, project_names, project_scope
 from .provider_errors import ProviderError
 from .model_catalog import CHAT_KINDS, NON_CHAT, catalog, chat_ids, profile_catalog, selected_kind
 from .session import SessionController
@@ -211,6 +212,8 @@ class WebBackend(QObject):
         self._pending_answer = None
         self._budget_scope = None
         self._budget_question = ""
+        self._memory_focus = ("", "")
+        self._document_followup = False
         self._continuation_prefix = ""
         self.meeting = self._meeting_context()
         self._intelligence_followup = ""
@@ -719,9 +722,20 @@ class WebBackend(QObject):
                     if self.session.is_generating and self.ui.get("dialogueBarge"):
                         self._dialogue_speech.cancel()
                         self.session.cancel_answer()
-                    self._request_answer(prompt.get(decision, phrase), automatic=True,
+                    question = prompt.get(decision, phrase)
+                    source = (dialogue_sources.automatic_source(question, document_followup=self._document_followup)
+                              if self.state["answerSource"] == "auto" else "")
+                    if source == "action":
+                        self._local_answer(question, "Для выполнения действия выберите многоэтапный режим и подтвердите параметры.")
+                        self._emit()
+                        return
+                    if source == "history":
+                        self._auto_request(question, details=decision == "detail")
+                        self._emit()
+                        return
+                    self._request_answer(question, automatic=True,
                                          details=decision == "detail", dialogue_turn=True,
-                                         raw_question=raw if decision == "question" else "")
+                                         raw_question=raw if decision == "question" else "", source=source)
             except (RuntimeError, ValueError) as exc:
                 self._error(str(exc), "dialogue")
 
@@ -772,7 +786,7 @@ class WebBackend(QObject):
             self._meeting_user_edit = True
             self._emit()
             return
-        if uses_hub(self.settings):
+        if uses_hub(self.settings) or self.state.get("answerSource") == "auto":
             self._meeting_user_edit = True
             self._emit()
             return
@@ -793,7 +807,8 @@ class WebBackend(QObject):
             self._request_answer(question, automatic=True)
         self._emit()
 
-    def _request_answer(self, question, *, automatic=False, details=False, dialogue_turn=False, raw_question=""):
+    def _request_answer(self, question, *, automatic=False, details=False, dialogue_turn=False, raw_question="",
+                        source=""):
         if self.session.is_generating or self.library.job == "assistantMemory":
             return
         self.state["memoryAnswer"] = None
@@ -839,17 +854,29 @@ class WebBackend(QObject):
             runtime["_agent_enabled"] = not dialogue_turn and self.meeting.mode == "automatic"
             runtime["_agent_context"] = []
         voice_action = dialogue_turn and dialogue_sources.request_kind(question) == "action"
+        if source:
+            runtime.update(_agent_enabled=False, _agent_context=[], _meeting_context="")
         workspace = bool(self.state.get("workspacePlan") and not uses_hub(self.settings))
         if workspace and dialogue_turn:
             runtime["_agent_enabled"] = self.agent.preferences.get(self.profiles.active_id, False)
         runtime["_workspace_plan"] = workspace
         runtime["_workspace_write"] = workspace and dialogue_sources.request_kind(question) == "action"
-        project = self._dialogue_context.topic(question, access=self._workspace_access())
-        document_context = self.documents.context(question, project=project) if (dialogue_turn or not automatic) and not voice_action else ""
+        current_project = self._dialogue_context.topic(question, access=self._workspace_access())
+        use_documents = (not source or source == "documents") and (dialogue_turn or not automatic) and not voice_action
+        if use_documents and len(project_names(question)) > 1:
+            self._local_answer(question, "Укажите один проект для поиска по документам.")
+            return
+        project = self.documents.project(current_project) if use_documents and self.documents.authorized() else current_project
+        document_context = self.documents.context(question, project=project) if use_documents else ""
         if not document_context:
             self.documents.sources = []
         runtime["_dialogue_documents"] = document_context
-        runtime["_workspace_images"] = self.documents.images(project=project) if (dialogue_turn or not automatic) and not voice_action else []
+        runtime["_workspace_images"] = self.documents.images(project=project) if use_documents else []
+        if source == "documents" and not (document_context or runtime["_workspace_images"]):
+            self._local_answer(question, "Выберите документы и разрешите передачу фрагментов нужного проекта. "
+                                "Если выбрано несколько проектов, назовите один в вопросе.")
+            return
+        self._document_followup = bool(document_context or runtime["_workspace_images"])
         private_context = bool(document_context or runtime["_workspace_images"] or workspace)
         runtime["_history_private"] = private_context
         access = (self._workspace_access()
@@ -857,12 +884,13 @@ class WebBackend(QObject):
         runtime["_history_sources"] = [{k: row[k] for k in ("ref","name","location")} for row in self.documents.sources]
         if project.casefold() != self._dialogue_context.topic(access=access).casefold():
             self._dialogue_focus = ""
-        context = self._dialogue_context.prompt(access=access, question=question) if not uses_hub(self.settings) else ""
+        context = self._dialogue_context.prompt(access=access, project=project) if not uses_hub(self.settings) else ""
         previous = [{"text": text} for text in self._dialogue_context.source_turns(question)[-8:]]
-        self._dialogue_context.add("user", question, channel=channel, private=private_context, access=access)
+        self._dialogue_context.add("user", question, channel=channel, private=private_context, access=access, project=project)
         self._budget_scope = self._workspace_access()
         self._budget_question = question
         runtime["_dialogue_context"] = context
+        runtime["_history_project"] = project
         if document_context:
             runtime.update(_agent_context=[],_meeting_context="")
         if private_context and not workspace:
@@ -876,11 +904,16 @@ class WebBackend(QObject):
         self.state["question"] = question
         runtime["_history_session"] = self.settings["_history_session"]
         self._retry = None if automatic else ("answer:request", {"question": question})
-        if workspace and not voice_action:
+        if source in ("external", "memory", "calendar"):
+            lookup = self.library.dialogue_lookup(previous, enabled=not dialogue_turn or self._dialogue_sources_enabled,
+                                                   length=length, focus=self._dialogue_focus,
+                                                   project=project, intent_override=source)
+            self.session.request_answer(question, prepare=lookup)
+        elif workspace and not voice_action:
             lookup = self.library.dialogue_lookup(previous, enabled=True, length=length, focus=self._dialogue_focus,
                                                    workspace=True, project=project)
             self.session.request_answer(question, prepare=lookup)
-        elif dialogue_turn and not private_context or voice_action:
+        elif not source and (dialogue_turn and not private_context or voice_action):
             lookup = self.library.dialogue_lookup(previous, enabled=self._dialogue_sources_enabled,
                                                    length=length, focus=self._dialogue_focus, project=project)
             if voice_action:
@@ -892,19 +925,24 @@ class WebBackend(QObject):
         else:
             self.session.request_answer(question)
 
-    def _memory_request(self, question, mode, *, details=False, automatic=False):
+    def _memory_request(self, question, mode, *, details=False, automatic=False, local_only=False):
         if automatic and uses_hub(self.library._llm_config(dict(self.settings))):
             raise RuntimeError("Для отправки контекста через Hub подтвердите конкретный запрос.")
         if self.session.is_generating or self.library.token:
             raise RuntimeError("Дождитесь завершения или отмените текущее действие.")
         if len(question) > 1600:
             raise RuntimeError("Для поиска по памяти сократите вопрос до 1600 символов.")
+        if len(project_names(question)) > 1:
+            self._local_answer(question, "Укажите один проект для поиска по памяти.")
+            return
         self._retry = None
+        explicit, _ = project_scope(question)
+        remembered, earlier = self._memory_focus
+        project = explicit or (remembered if earlier and follow_up(question) else self._dialogue_context.topic())
+        lookup = (earlier + "\n" + question)[:1600] if earlier and fold(project) == fold(remembered) and follow_up(question) else ""
+        self._memory_focus = project, ""
         self._begin_memory_turn(question)
-        if details:
-            self.library.assistant_memory(mode, question, details=True)
-        else:
-            self.library.assistant_memory(mode, question)
+        self.library.assistant_memory(mode, question, details=details, local_only=local_only, lookup=lookup, project=project)
         self.state.update(question=question, answer="", memoryAnswer=None, error=None)
 
     def _memory_response(self, result):
@@ -923,7 +961,11 @@ class WebBackend(QObject):
             return
         if response.get("focus"):
             self.library.live_sources.focus = response["focus"]
-        self.state.update(answer=response["text"], memoryAnswer={k:v for k,v in response.items() if k not in ("text", "focus")})
+        if response.get("memoryQuery"):
+            project, _ = self._memory_focus
+            self._memory_focus = project, response["memoryQuery"]
+        self.state.update(answer=response["text"], memoryAnswer={k:v for k,v in response.items()
+                                                                if k not in ("text", "focus", "memoryQuery")})
         if turn:
             question, channel, raw = turn
             self._dialogue_context.add("assistant", response["text"], channel=channel, private=True)
@@ -943,6 +985,39 @@ class WebBackend(QObject):
         self._memory_turn = question,channel,self._voice_draft
         self._dialogue_context.add("user", question, channel=channel, private=True)
         self._voice_draft = ""
+
+    def _local_answer(self, question, text, sources=()):
+        self._clear_generation_budget()
+        self._retry = None
+        self.state.update(question=question, answer=text, error=None, status="Готов к работе",
+                          memoryAnswer={"status": "ready" if sources else "unavailable", "sources": [],
+                                        "copilot": bool(sources), "copilotSources": list(sources)})
+
+    def _auto_request(self, question, *, details=False):
+        explicit, _ = project_scope(question)
+        if explicit and fold(explicit) != fold(self._memory_focus[0]):
+            self._memory_focus = ("", "")
+        source = dialogue_sources.automatic_source(question, memory_followup=bool(self._memory_focus[1]),
+                                                    document_followup=self._document_followup)
+        if source != "memory":
+            self._memory_focus = ("", "")
+        if source != "documents":
+            self._document_followup = False
+        if source == "memory":
+            self._memory_request(question, "memory", details=details, local_only=True)
+        elif source == "calendar":
+            self.library.assistant_calendar(question)
+            self._begin_memory_turn(question)
+            self.state.update(question=question, answer="", memoryAnswer=None, error=None)
+        elif source == "history":
+            project = explicit or self._dialogue_context.topic()
+            sources = self.history.excerpts(self.profiles.active_id, question, project, limit=8 if details else 4)
+            self._local_answer(question, "Найдены фрагменты сохранённых разговоров." if sources else
+                               "В сохранённых разговорах этого профиля нет совпадений.", sources)
+        elif source == "action":
+            self._local_answer(question, "Для выполнения действия выберите многоэтапный режим и подтвердите параметры.")
+        else:
+            self._request_answer(question, details=details, source=source)
 
     def _end_meeting_answer(self, status, answer=""):
         if self._meeting_running:
@@ -1119,7 +1194,7 @@ class WebBackend(QObject):
             self._end_meeting_answer("answered", text)
             limited = (self.state.get("generationUsage") or {}).get("limitReached")
             self.state.update(answer=text, status="Достигнут лимит генерации" if limited else "Ответ готов",
-                              answerCanContinue=self.state["answerSource"] == "llm" and self.session.answer_can_continue
+                              answerCanContinue=self.state["answerSource"] in ("llm", "auto") and self.session.answer_can_continue
                               and self._budget_scope == self._workspace_access())
             self._dialogue_last_answer = text
             grounded = self.state.get("memoryAnswer") or {}
@@ -1566,7 +1641,8 @@ class WebBackend(QObject):
         except ValueError as exc:
             raise RuntimeError(str(exc)) from exc
         if self.documents.dispatch(action, data):
-            if action in ("document:add", "document:paste", "document:remove", "document:allow", "document:revoke"):
+            if action in ("document:add", "document:paste", "document:remove", "document:allow",
+                          "document:revoke", "document:configure"):
                 self.state["answerCanContinue"] = False
             return
         if action.startswith("library:"):
@@ -1716,10 +1792,11 @@ class WebBackend(QObject):
                 raise RuntimeError("Не удалось открыть ссылку в браузере.")
         elif action == "answer:source":
             mode = data.get("mode")
-            if mode not in ("llm", "memory", "mixed", "calendar", *copilot.MODES) or self.library.job == "assistantMemory" or self.session.is_generating:
+            if mode not in ("llm", "auto", "memory", "mixed", "calendar", *copilot.MODES) or self.library.job == "assistantMemory" or self.session.is_generating:
                 raise RuntimeError("Остановите ответ перед изменением источника.")
             if mode != self.state["answerSource"]:
                 self.state.update(answerSource=mode,memoryAuto=False,answerCanContinue=False)
+                self.state["workspacePlan"] = False
         elif action == "answer:memoryAuto":
             if data.get("enabled") is True and (data.get("confirmed") is not True or self.state["answerSource"] not in ("memory", "mixed")):
                 raise RuntimeError("Выберите память и подтвердите автоматическую передачу.")
@@ -1739,6 +1816,11 @@ class WebBackend(QObject):
             correction = self.state.get("sttCorrection")
             if correction and correction.get("conflicts") and question == correction["corrected"].strip():
                 raise RuntimeError("Уточните спорный термин в поле вопроса перед отправкой.")
+            if self.state["answerSource"] == "auto":
+                if self.session.is_generating or self.library.job == "assistantMemory":
+                    raise RuntimeError("Дождитесь завершения текущего ответа.")
+                self._auto_request(question, details=data.get("details") is True)
+                return
             if self.state["answerSource"] == "calendar":
                 if self.session.is_generating or self.library.token:
                     raise RuntimeError("Дождитесь завершения текущего действия.")
@@ -1764,7 +1846,7 @@ class WebBackend(QObject):
                     raise RuntimeError("Подтвердите использование памяти для этого ответа.")
                 self._memory_request(question, self.state["answerSource"],details=data.get("details") is True)
         elif action == "answer:continue":
-            if (self.state["answerSource"] != "llm" or not self.state.get("answerCanContinue")
+            if (self.state["answerSource"] not in ("llm", "auto") or not self.state.get("answerCanContinue")
                     or self._budget_scope != self._workspace_access()
                     or self.session.is_generating or self.library.job == "assistantMemory"):
                 raise RuntimeError("Продолжение доступно для последнего ответа, остановленного по лимиту.")
@@ -1819,7 +1901,7 @@ class WebBackend(QObject):
                     or self.settings.get("connection_scope") != "personal"
                     or not self.settings.get("live_transcription") or has_separate_live(self.settings)
                     or self.settings.get("stt_full_repass")
-                    or not self.settings.get("mic_enabled") or self.state["answerSource"] != "llm"):
+                    or not self.settings.get("mic_enabled") or self.state["answerSource"] not in ("llm", "auto")):
                 raise RuntimeError("Для диалога выберите личный прямой AI-профиль, MIC, Live STT без второго прохода и источник AI")
             self._dispatch("record:toggle", {"dialogue": _DIALOGUE_START,
                                              "sources": data.get("sources") is True})
@@ -2041,6 +2123,8 @@ class WebBackend(QObject):
 
     def _reset_conversation(self):
         self._clear_generation_budget()
+        self._memory_focus = ("", "")
+        self._document_followup = False
         self._dialogue_context.clear()
         self._dialogue_speech.cancel()
         self._dialogue_last_answer = ""

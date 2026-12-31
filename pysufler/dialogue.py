@@ -80,10 +80,10 @@ class DialogueContext:
             return candidates.pop(), name
         return None
 
-    def add(self, speaker, text, *, channel="text", private=False, access=None):
+    def add(self, speaker, text, *, channel="text", private=False, access=None, project=None):
         text = " ".join(text.split())
         if text:
-            topic = self.topic(text if speaker == "user" else "", access=access)
+            topic = self.topic(text if speaker == "user" else "", access=access) if project is None else project
             self._repairs.append(self._name_repair(text, topic) if speaker == "user" and not private else None)
             self.turns.append((speaker, text[:440]))
             self._tags.append((channel, private, access))
@@ -110,8 +110,8 @@ class DialogueContext:
         return [text for (speaker,text),(_,private,_), previous_topic in zip(self.turns,self._tags,self._topics)
                 if speaker == "user" and not private and fold(previous_topic) == topic]
 
-    def prompt(self, *, access=None, question=""):
-        topic = fold(self.topic(question, access=access))
+    def prompt(self, *, access=None, question="", project=None):
+        topic = fold(self.topic(question, access=access) if project is None else project)
         visible = [(turn, repair) for turn,repair,(_,private,grant),previous_topic
                    in zip(self.turns,self._repairs,self._tags,self._topics)
                    if fold(previous_topic) == topic and (not private or access is not None and grant == access)]

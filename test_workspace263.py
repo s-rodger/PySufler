@@ -11,13 +11,35 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from pysufler.agent import AgentRuntime, _explicit_issue_lookup, tool_alias
 from pysufler.dialogue import DialogueContext
-from pysufler.documents import extract
+from pysufler.documents import Document, Passage, evidence, extract
+from pysufler.history import HistoryStore
 from pysufler.providers import ChatProvider
 from pysufler.streaming import CancellationToken, GenerationEvent, ToolCall
 from pysufler.updates import MANIFEST, SIGNATURE, PackageSource
 
 
 class KnowledgeWorkspace(unittest.TestCase):
+    def test_explicit_document_scope_is_authoritative(self):
+        docs = [Document("one", "Договор.md", (Passage("Раздел 1", "Срок приемки — вторник."),), project="Маяк"),
+                Document("two", "Требования.md", (Passage("Раздел 2", "Ответственная — Анна."),), project="Маяк"),
+                Document("three", "Маяк.md", (Passage("Раздел 3", "Ответственный — Иван."),), project="Вектор"),
+                Document("four", "Резерв.md", (Passage("Раздел 4", "Срок — пятница."),), project="Маяк", selected=False)]
+        rows = evidence(docs, "Срок приемки и ответственный?", project="маяк")
+        self.assertEqual({row["docId"] for row in rows}, {"one", "two"})
+        self.assertTrue(all(row["location"].startswith("Раздел") for row in rows))
+
+    def test_history_search_is_local_and_excludes_private_sources(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = HistoryStore(Path(folder))
+            profile = "a" * 32
+            settings = dict(active_profile_id=profile, save_history=True, _history_project="Маяк")
+            store.append(settings, "suggestions.txt", "Резервная копия готова к проверке.")
+            store.append({**settings, "_history_private": True}, "suggestions.txt", "Бэкап использует секретный код.")
+            store.append({**settings, "_history_project": "Вектор"}, "suggestions.txt", "Бэкап нужен в пятницу.")
+            rows = store.excerpts(profile, "Найди бэкап в истории разговоров проекта «Маяк»", "Маяк")
+            self.assertEqual([row["text"] for row in rows], ["Резервная копия готова к проверке."])
+            self.assertFalse(store.excerpts("b" * 32, "Найди бэкап в истории разговоров", "Маяк"))
+
     def test_explicit_status_route_keeps_exact_ids_and_rejects_ambiguous_servers(self):
         tool = {"connection_id":"one","name":"get_issue","readOnly":True,
                 "inputSchema":{"type":"object","properties":{"key":{"type":"string"}},"required":["key"]}}

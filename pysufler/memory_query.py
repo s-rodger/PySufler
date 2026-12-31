@@ -31,17 +31,32 @@ def issue_id(value):
 
 
 _PROJECT = re.compile(
-    r"\b(?i:проект(?:у|е|а|ом)?)\s+(?:«([^»]{1,120})»|\"([^\"\r\n]{1,120})\"|([A-ZА-ЯЁ][\w-]{1,60}))"
+    r"\b(?i:проект(?:у|е|а|ом)?|тем[аеуы])\s+(?:«([^»]{1,120})»|\"([^\"\r\n]{1,120})\"|([A-ZА-ЯЁ][\w-]{1,60}))"
 )
 
 
 def project_scope(question):
     """Extract one explicitly named project and its span, or leave the request unscoped."""
     matches = list(_PROJECT.finditer(question))
-    if len(matches) != 1:
+    if not matches or len(project_names(question)) != 1:
         return "", question
     match = matches[0]
-    return next(name for name in match.groups() if name), question[:match.start()] + " " + question[match.end():]
+    return next(name for name in match.groups() if name), _PROJECT.sub(" ", question)
+
+
+def project_names(question):
+    return {fold(name.strip()) for match in _PROJECT.finditer(question) for name in match.groups() if name and name.strip()}
+
+
+_FOLLOWUP = re.compile(
+    r"(?i)^(?:а\s+)?(?:(?:какой|каков)\s+(?:сейчас\s+|теперь\s+)?срок|"
+    r"кто\s+(?:сейчас\s+|теперь\s+)?(?:ответственный|отвечает)|к\s+какому\s+сроку|"
+    r"когда\s+(?:сдавать|готовить|срок)|что\s+(?:решили|согласовали))(?:\s+по\s+(?:этому|нему))?\s*[?.!]*$"
+)
+
+
+def follow_up(question):
+    return bool(_FOLLOWUP.fullmatch(question.strip()))
 
 
 _WEEK = r"\b(?:за\s+)?(?:последн\w*|прошл\w*)\s+недел\w*\b"

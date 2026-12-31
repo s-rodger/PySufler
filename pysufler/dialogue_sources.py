@@ -6,10 +6,12 @@ import sqlite3
 import time
 
 from . import copilot
+from .meeting_memory import visible_conflicts
+from .memory_query import follow_up, project_scope
 
 
 _HISTORY = re.compile(
-    r"\b(?:памят\w*|протокол\w*|прошл\w*\s+(?:встреч|совещан)\w*|"
+    r"\b(?:памят\w*|протокол\w*|(?:последн|прошл)\w*\s+(?:встреч|совещан)\w*|"
     r"предыдущ\w*\s+(?:встреч|совещан)\w*|на каких встречах|между встречами)\b", re.I)
 _LIVE = re.compile(
     r"\b(?:проверь|поищи|найди|сверь|найти|статус|актуальн\w*|последн\w*\s+(?:верси|данн)\w*|"
@@ -21,8 +23,36 @@ _DETAIL = re.compile(r"\b(?:подробно|подробнее|пошагово
 _BRIEF = re.compile(r"\b(?:кратко|коротко|в двух словах|только итог)\b", re.I)
 _TEXT_TASK = re.compile(r"\b(?:орфографи\w*|грамматик\w*|арифметик\w*|пунктуаци\w*)\b", re.I)
 _MEETING_TIME = re.compile(r"\b(?:время|дат[ауе]|начал[оа])\s+(?:этой\s+|текущей\s+)?(?:встречи|совещания)\b", re.I)
-_ACTION = re.compile(r"^(?:(?:помощник|пожалуйста)[, ]+)*(?:создай|измени|обнови|удали|назначь|переназначь|отправь|закрой|переоткрой|добавь)\b", re.I)
+_ACTION = re.compile(r"^(?:(?:помощник|пожалуйста)[, ]+)*(?:создай|измени|поменяй|обнови|удали|назначь|"
+                     r"переназначь|перенеси|отправь|закрой|переоткрой|добавь)\b", re.I)
 _CALENDAR = re.compile(r"\b(?:календар\w*|(?:ближайш\w+|следующ\w+|предстоящ\w+)\s+(?:встреч|совещан)\w*)\b", re.I)
+_DOCUMENT = re.compile(r"\b(?:документ\w*|вложени\w*|прикрепл[её]н\w*|в\s+файл\w*|в\s+таблиц\w*)\b", re.I)
+_CHAT_ARCHIVE = re.compile(r"\b(?:истори\w*\s+(?:разговор|диалог|чат)\w*|"
+                           r"(?:прошл|предыдущ)\w*\s+(?:разговор|диалог|чат)\w*)\b", re.I)
+_LOOKUP = re.compile(r"\b(?:проверь|поищи|найди|сверь|посмотри)\b", re.I)
+_ASSIGNMENT = re.compile(r"\b(?:поручени\w*|ответствен\w*|срок)\b", re.I)
+_DOCUMENT_FOLLOW = re.compile(r"^(?:а\s+(?:как|когда|какой|какая|кто|где|что|почему)\b|уточни\b)", re.I)
+
+
+def automatic_source(question, *, memory_followup=False, document_followup=False):
+    """Choose one route without sending any data or running a tool."""
+    if _GENERAL.search(question) or _TEXT_TASK.search(question):
+        return "llm"
+    if _ACTION.search(question):
+        return "action"
+    if _DOCUMENT.search(question):
+        return "documents"
+    if _CHAT_ARCHIVE.search(question):
+        return "history"
+    if _CALENDAR.search(question):
+        return "calendar"
+    if _CONNECTOR.search(question) and _LOOKUP.search(question):
+        return "external"
+    if _HISTORY.search(question) or (project_scope(question)[0] and _ASSIGNMENT.search(question)):
+        return "memory"
+    if memory_followup and follow_up(question):
+        return "memory"
+    return "documents" if document_followup and _DOCUMENT_FOLLOW.search(question.strip()) else "llm"
 
 
 def request_kind(question):
@@ -68,8 +98,8 @@ def source_intent(question):
 
 
 def collect(question, token, report, *, context, turns, store, vocabulary, access, tools, route, focus,
-            length, enabled, workspace=False, calendar=None, project=""):
-    intent = source_intent(question)
+            length, enabled, workspace=False, calendar=None, project="", intent_override=""):
+    intent = intent_override or source_intent(question)
     if intent == "calendar" and calendar:
         token.check()
         text, sources = calendar(question)
@@ -97,6 +127,7 @@ def collect(question, token, report, *, context, turns, store, vocabulary, acces
             store.refresh(token, [row["term"] for row in vocabulary if row["kind"] == "system"])
             memory = [row for row in store.candidates({"project": project}, routed, vocabulary, confirmed=True)
                       if row["confirmed"]][:limit]
+            memory = visible_conflicts(memory) or memory
         except (RuntimeError, ValueError, OSError, sqlite3.Error):
             unavailable.append("Память встреч")
         timings["memory"] = round(time.monotonic() - started, 3)
@@ -128,7 +159,8 @@ def collect(question, token, report, *, context, turns, store, vocabulary, acces
         bounded = [{"kind": row["kind"], "text": row["text"][:560],
                     "received": row.get("received"), "turn": row.get("turn")} for row in sources]
         bounded.extend({"kind": "meeting", "text": row["text"][:560], "date": row["day"],
-                        "ref": f"M{number}", "superseded": bool(row.get("superseded_by"))}
+                        "ref": f"M{number}", "superseded": bool(row.get("superseded_by")),
+                        "owner": row.get("owner"), "due": row.get("due"), "conflicts": row.get("conflict_fields", [])}
                        for number, row in enumerate(memory, 1))
         meta["prompt"] = json.dumps(bounded, ensure_ascii=False)
     if sources or memory or unavailable:

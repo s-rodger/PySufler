@@ -143,7 +143,7 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
       onMic={async()=>{if(await send('intelligence:mic')&&folded)void send('ui:update',{compactQuestionCollapsed:false})}}/>}
     <div className="assistant-memory-controls" role="group" aria-label="Режим ответа">
       <Combo label="Источник ответа" value={source} disabled={state.generating}
-        options={[{id:'llm',label:'Обычный ответ'},{id:'memory',label:'Память встреч'},
+        options={[{id:'llm',label:'Обычный ответ'},{id:'auto',label:'Автоматический ответ'},{id:'memory',label:'Память встреч'},
           {id:'current',label:'Текущее совещание'},{id:'calendar',label:'Календарь · локально'},{id:'sources',label:'Подключённые источники'},
           {id:'copilot',label:'Copilot'},{id:'mixed',label:'Память и знания модели'}]}
         onChange={mode=>void send('answer:source',{mode})}/>
@@ -265,6 +265,8 @@ function Assistant({state,send,question,setQuestion,request,openMemory}: {state:
                 {row.ref?' · '+(row.at==null?'':'≈ ')+evidenceTime(row.at):''}</strong>
               {row.received&&<small>Получено {new Date(row.received).toLocaleString('ru-RU')}{row.viaHub?' · через Hub, свежесть источника не подтверждена':''}</small>}
               <p>{row.text}</p>
+              {row.historyId&&<button type="button" className="time-link"
+                onClick={()=>void send('history:open',{id:row.historyId})}>Открыть разговор</button>}
               {row.url&&<button type="button" className="time-link" title={row.url}
                 onClick={()=>void send('copilot:open',{index})}>Открыть источник <ArrowUpRight size={14}/></button>}
             </article>)}
@@ -513,7 +515,7 @@ export function Workspace({state,send}: {state:State;send:Send}) {
   const request=(details=false)=>{
     const text=questionRef.current.trim()
     if(!text||state.generating)return
-    if(!state.answerSource||state.answerSource==='llm'||state.answerSource==='current'||state.answerSource==='calendar'){
+    if(!state.answerSource||state.answerSource==='llm'||state.answerSource==='auto'||state.answerSource==='current'||state.answerSource==='calendar'){
       void send('answer:request',details?{question:text,details:true}:{question:text})
     }else if((state.answerSource==='sources'||state.answerSource==='copilot')&&
              state.copilotAvailability?.sources?.some(source=>source.tools.some(tool=>tool.granted))){

@@ -47,6 +47,25 @@ class MeetingMemoryTests(unittest.TestCase):
         for origin in result["origins"]:
             self.assertEqual(self.memory.source(origin["id"], 1)[1]["at"], .5)
 
+    def test_multiple_meetings_and_current_assignment_keep_provenance(self):
+        fixture(self.lib, 1, 'По проекту «Фонарь» Анна проверит QA-42 до среды.')
+        fixture(self.lib, 2, 'По проекту «Фонарь» Ирина проверит QA-42 до пятницы.')
+        fixture(self.lib, 3, 'По проекту «Вектор» Борис проверит QA-42 до четверга.')
+        self.memory.refresh(self.token)
+        tasks = self.memory.search({"kind": "task"})["items"]
+        for row, owner, due in zip(tasks, ("Борис", "Ирина", "Анна"), ("2026-03-19", "2026-03-20", "2026-03-18")):
+            self.memory.update(row["id"], {"confirmed": True, "status": "open", "revision": 1,
+                                          "owner": owner, "due": due})
+        with self.assertRaisesRegex(RuntimeError, "разным проектам"):
+            self.memory.supersede(tasks[1]["id"], tasks[0]["id"])
+        self.memory.supersede(tasks[2]["id"], tasks[1]["id"])
+        question = 'Подскажи, кто теперь отвечает за QA-42 по проекту «Фонарь» и какой срок?'
+        current, = self.memory.candidates({}, question)
+        self.assertEqual((current["owner"], current["due"]), ("Ирина", "2026-03-20"))
+        changes = self.memory.candidates({}, 'Что изменилось по поручению QA-42 на предыдущих встречах проекта «Фонарь»?')
+        self.assertEqual({row["owner"] for row in changes}, {"Ирина", "Анна"})
+        self.assertTrue(any(row["superseded_by"] for row in changes))
+
     def test_100_meetings_search_and_reindex(self):
         for i in range(100):
             fixture(self.lib, i)
