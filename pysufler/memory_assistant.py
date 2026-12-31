@@ -3,9 +3,44 @@ import re
 
 from .meeting_memory import answer, merge_evidence, visible_conflicts
 from .memory_embeddings import VectorCache, allow_route, hybrid_rank
-from .memory_query import issue_id, project_scope
+from .memory_query import fold, issue_id, project_scope
 from .minutes import _generate
 from .oral import sentences
+
+
+def conflict_answer(sources):
+    """Keep the competing versions of a fact together, with a citation for each."""
+    marked = {row["id"]: row for row in visible_conflicts(sources)}
+    if not marked:
+        return "", []
+    rows = [marked.get(row["id"], row) for row in sources]
+    projects, groups, other = {}, {}, []
+    for row in marked.values():
+        key = row["kind"], fold(row["task"])
+        if row["project"]:
+            projects.setdefault(key, set()).add(fold(row["project"]))
+    for number, row in enumerate(rows, 1):
+        fact = row["text"]
+        attributes = [row[key] for key in ("owner", "due") if row[key] and row[key].casefold() not in fact.casefold()]
+        line = f"[M{number}] {fact}" + "".join(" · " + value for value in attributes)
+        if row["id"] not in marked:
+            if row.get("superseded_by"):
+                line = "Устаревшая запись · " + line
+            other.append("- " + line)
+            continue
+        key = row["kind"], fold(row["task"])
+        known = projects.get(key, set())
+        project = fold(row["project"]) or (next(iter(known)) if len(known) == 1 else "")
+        groups.setdefault((*key, project), []).append((row, line))
+    sections = ["**В источниках есть расхождения. Актуальную версию нужно уточнить.**"]
+    for variants in groups.values():
+        row = variants[0][0]
+        fields = ", ".join(dict.fromkeys(field for item, _ in variants for field in item["conflict_fields"]))
+        sections.append(f"**{row['task']} · Расхождение: {fields}**\n\n" +
+                        "\n".join(f"- Версия {number}. {line}" for number, (_, line) in enumerate(variants, 1)))
+    if other:
+        sections.append("**Другие сведения**\n\n" + "\n".join(other))
+    return "\n\n".join(sections), rows
 
 
 def retrieve(store, question, filters, dictionary, llm, scope, token, *, semantic=True):
@@ -38,23 +73,24 @@ def respond(store, settings, scope, mode, question, dictionary, token, progress,
     token.check()
     if sources:
         progress(f"Найдено источников: {len(sources)}")
+    conflict, conflict_rows = conflict_answer(sources)
+    if conflict:
+        return {"text": conflict, "sources": conflict_rows, "status": "ready", "degraded": degraded,
+                "details": details, "memoryQuery": lookup or question}
     if llm_allowed and (sources or mode == "mixed"):
         progress("Формирую ответ")
     selection = answer(settings, question, sources, token) if sources and llm_allowed else {}
-    conflicts = visible_conflicts(sources)
     verified = selection.get("items") if selection.get("status") in ("selected","conflicts") else []
     literal = issue_id(question.upper())
     if not verified and literal:
         verified = [row for row in sources if row["task"] == literal[0]]
     if not llm_allowed:
         verified = sources
-    marked = {row["id"]: row for row in conflicts}
-    selection_rows = ([marked.get(row["id"], row) for row in sources] if conflicts else
-                      verified if mode == "mixed" else verified or sources)
-    rows = selection_rows[:8 if details or conflicts else 2]
+    selection_rows = verified if mode == "mixed" else verified or sources
+    rows = selection_rows[:8 if details else 2]
     parts = []
     if rows:
-        label = "В источниках есть различия" if conflicts else "По памяти совещаний" if verified else "Найденные записи для проверки"
+        label = "По памяти совещаний" if verified else "Найденные записи для проверки"
         def display(row):
             fact = row["text"] if details else sentences(row["text"])[0]
             if row["kind"] == "fragment":
@@ -63,8 +99,6 @@ def respond(store, settings, scope, mode, question, dictionary, token, progress,
                     name = re.sub(r"[<>*_~`\[\]\\]", "", ref["speaker"])
                     fact = f"{name}: {fact}"
             marked = "Устаревшая запись · " if row.get("superseded_by") else ""
-            if row.get("conflict_fields"):
-                marked = "Расхождение · "
             attributes = [row[key] for key in ("owner", "due") if row[key] and row[key].casefold() not in fact.casefold()]
             before = row.get("previous")
             changes = [f"{label}: {before[key] or 'не указан'} → {row[key] or 'не указан'}"

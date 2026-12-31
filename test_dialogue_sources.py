@@ -3,6 +3,7 @@ import unittest
 from unittest.mock import Mock
 
 from pysufler import dialogue_sources as sources
+from pysufler.memory_assistant import respond
 from pysufler.streaming import CancellationToken, GenerationCancelled
 
 
@@ -47,6 +48,24 @@ class DialogueSourcesTests(unittest.TestCase):
         self.assertIn("Открыта", result["prompt"])
         self.assertEqual(self.route.call.call_args.args[1], {"key": "QA-42"})
         self.assertTrue(self.store.candidates.call_args.kwargs["confirmed"])
+
+    def test_conflicting_task_has_the_same_local_summary_in_text_and_voice(self):
+        prototype = {"kind": "task", "confirmed": True, "project": "Фонарь", "status": "open",
+                     "day": "2026-03-05", "text": "Подготовить копию", "due": "", "due_date": ""}
+        self.store.candidates.return_value = [
+            dict(prototype, id="a", meeting="one", task="QA-42", owner="Анна"),
+            dict(prototype, id="b", meeting="two", task="QA-42", owner="Мария"),
+            dict(prototype, id="c", meeting="two", task="QA-43", owner="Борис", text="Проверить журнал"),
+        ]
+        question = "Какие поручения остались открытыми?"
+        voice = self.collect(question, intent_override="memory")
+        text = respond(self.store, {}, {}, "memory", question, [], self.token, Mock(), llm_allowed=False)
+        self.assertEqual(voice["local"], text["text"])
+        self.assertEqual(voice["local"].count("QA-42"), 1)
+        self.assertIn("Версия 1. [M1]", voice["local"])
+        self.assertIn("Версия 2. [M2]", voice["local"])
+        self.assertIn("[M3] Проверить журнал", voice["local"])
+        self.assertNotIn("prompt", voice)
 
     def test_ambiguity_does_not_send_query(self):
         context = [{"text": "QA-42 и QA-43 проверяются."}]

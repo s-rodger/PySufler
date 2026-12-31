@@ -2,7 +2,7 @@
 
 PySufler помогает вести разговор на Windows 10/11. Выберите микрофон, системный звук через WASAPI loopback или оба источника. Программа распознаёт речь на устройстве или через выбранный STT-сервис, показывает текст и помогает подготовить ответ с помощью языковой модели (LLM).
 
-**PySufler 2.9.0** включает локальное распознавание TinyASR для русского, английского и украинского. [Setup для Windows](https://github.com/s-rodger/PySufler/releases/download/v2.9.0/PySufler-2.9.0-Setup.exe) · [Portable ZIP](https://github.com/s-rodger/PySufler/releases/download/v2.9.0/PySufler-2.9.0-portable.zip) · [Руководство](docs/pysufler-2.9.0.md).
+**PySufler 3.0.0** — персональный помощник с голосовым диалогом и встроенным TinyASR. Автоматический ответ объединяет подтверждённую память встреч, календарь и выбранные документы со ссылками на источники. [Setup для Windows](https://github.com/s-rodger/PySufler/releases/download/v3.0.0/PySufler-3.0.0-Setup.exe) · [Portable ZIP](https://github.com/s-rodger/PySufler/releases/download/v3.0.0/PySufler-3.0.0-portable.zip) · [Руководство](docs/pysufler-3.0.0.md).
 
 Для обновлений из публичного репозитория выберите Stable. Центр обновлений проверяет подпись манифеста и SHA256 пакета без токена GitHub. При переходе с 2.8.0 подтвердите создание отдельной копии профиля. Для отката доступна сохранённая 2.8.0 с её исходным профилем.
 

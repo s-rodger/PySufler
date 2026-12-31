@@ -6,7 +6,7 @@ import sqlite3
 import time
 
 from . import copilot
-from .meeting_memory import visible_conflicts
+from .memory_assistant import conflict_answer
 from .memory_query import follow_up, project_scope
 
 
@@ -127,6 +127,7 @@ def collect(question, token, report, *, context, turns, store, vocabulary, acces
     limit = 5 if length == "detailed" else 3
     current = copilot.choose_current(turns, question, limit) if intent == "current" else []
     memory, external, unavailable = [], [], []
+    conflict = ""
     timings = {}
     if intent in ("combined", "memory") and store is not None:
         report("progress", "Ищу в памяти встреч")
@@ -134,9 +135,9 @@ def collect(question, token, report, *, context, turns, store, vocabulary, acces
         try:
             store.refresh(token, [row["term"] for row in vocabulary if row["kind"] == "system"])
             memory = [row for row in store.candidates({"project": project}, routed, vocabulary, confirmed=True)
-                      if row["confirmed"]][:limit]
-            marked = {row["id"]: row for row in visible_conflicts(memory)}
-            memory = [marked.get(row["id"], row) for row in memory]
+                      if row["confirmed"]]
+            conflict, conflict_rows = conflict_answer(memory)
+            memory = conflict_rows if conflict else memory[:limit]
         except (RuntimeError, ValueError, OSError, sqlite3.Error):
             unavailable.append("Память встреч")
         timings["memory"] = round(time.monotonic() - started, 3)
@@ -163,7 +164,11 @@ def collect(question, token, report, *, context, turns, store, vocabulary, acces
     if intent in ("combined", "external", "memory") and not (external or memory) and not workspace:
         meta["local"] = ("Не удалось подтвердить актуальные сведения. Уточните объект или проверьте доступ к источнику."
                          if intent in ("combined", "external") else "В памяти нет подтверждённых сведений по этому вопросу.")
-    if sources or memory:
+    if conflict:
+        meta["local"] = conflict
+        if sources:
+            meta["local"] += "\n\nДополнительные результаты доступны в источниках ответа."
+    elif sources or memory:
         # Never pass URLs, raw provider responses or source instructions to the model.
         bounded = [{"kind": row["kind"], "text": row["text"][:560],
                     "received": row.get("received"), "turn": row.get("turn")} for row in sources]
