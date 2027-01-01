@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { Download, Plus, Trash2, Upload } from 'lucide-react'
-import { Button, Combo, Confirm, Field, Section, Toggle } from './components'
+import { AudioLines, Download, Globe, Plus, Server, Trash2, Upload } from 'lucide-react'
+import { Button, Combo, Confirm, Dialog, Field, Section, Toggle } from './components'
 import type { LocalSTTModel, Send, State, STTProfile, STTSettings } from './types'
 import { ServiceStatus } from './Status'
+import { ProviderTile } from './ProviderTile'
 
 const builtIn='tinyasr-en-ru-uk'
 const names:Record<string,string>={ru:'Русский',en:'Английский',uk:'Украинский',es:'Испанский',it:'Итальянский',
@@ -13,6 +14,7 @@ const transferText:Record<string,string>={downloading:'Загружается',v
 
 export function STTProfiles({state, send}: {state: State; send: Send}) {
   const [draft, setDraft] = useState<STTProfile | null>(null)
+  const [modelsOpen,setModelsOpen]=useState(false)
   const [pending, setPending] = useState(false), [error, setError] = useState('')
   const [key, setKey] = useState<string|null>(null)
   const [confirm, setConfirm] = useState<{title: string; run: () => void} | null>(null)
@@ -56,9 +58,9 @@ export function STTProfiles({state, send}: {state: State; send: Send}) {
     }
     if (dirty) setConfirm({title: 'Отменить изменения STT-профиля?', run}); else run()
   }
-  const create = () => edit({id: '', name: 'TinyASR Local', scope, settings: {
-    stt_api_type:'tinyasr_local', stt_local_threads:4, stt_local_model:builtIn,
-    whisper_url: '', language: 'ru', stt_model: 'tinyasr-en-ru-uk', stt_timeout: 120,
+  const create = (engine:STTSettings['stt_api_type'],name:string) => edit({id:'',name,scope,settings:{
+    stt_api_type:engine, stt_local_threads:4, stt_local_model:builtIn,
+    whisper_url: '', language: 'ru', stt_model: engine==='whisper'?'whisper-1':engine==='idp'?'':builtIn, stt_timeout: 120,
     live_chunk_seconds: state.config.live_chunk_seconds, live_transcription: state.config.live_transcription,
     chunk_seconds: state.config.chunk_seconds, stt_connect_timeout: 10,
     stt_processing_mode: state.config.live_transcription ? 'live' : 'final', stt_vad: null, stt_buffer_seconds: 120,
@@ -75,7 +77,12 @@ export function STTProfiles({state, send}: {state: State; send: Send}) {
     setPreview(null)
     void perform('stt:dictionary'+action,{request:request.current,rules:draft?.settings.stt_corrections??'',text:sample})
   }
-  return <Section title="Распознавание речи" description="TinyASR Local рекомендуется для работы на устройстве. Сетевой STT в библиотеке требует подтверждения." action={<Button disabled={locked} onClick={create}><Plus size={15}/>Добавить STT-профиль</Button>}>
+  return <div className="stt-workspace">
+    <section className="surface-card engine-hero">
+      <div className="surface-heading with-icon"><span className="surface-icon"><AudioLines size={23}/></span><div>
+        <h2>{profiles.find(p=>p.id===data.activeId)?.name||'Активный движок'}</h2>
+        <p>{activeSettings?.stt_api_type==='tinyasr_local'?'Встроенное распознавание без интернета':'Распознавание речи'}</p>
+      </div></div>
     {activeSettings&&<p className="hint" role="status">{activeSettings.stt_api_type==='tinyasr_local'?
       `TinyASR Local · ${activeSettings.stt_local_model||builtIn} · аудио остаётся на устройстве · ${localState||'Не проверено'}`:
       activeSettings.stt_live_local?`Live на устройстве · ${activeSettings.stt_local_model||builtIn} · финальный проход через сеть · ${activeSettings.stt_model}`:
@@ -86,10 +93,18 @@ export function STTProfiles({state, send}: {state: State; send: Send}) {
       const run = () => {setConfirm(null); setDraft(null); void perform('stt:select', {id})}
       if (dirty) setConfirm({title: 'Отменить изменения и выбрать STT-профиль?', run}); else run()
     }}/></Field>
-    <details className="stt-models"><summary>Как работает Live-распознавание</summary>    <p className="hint">В режиме Live звук поступает в STT во время разговора. Кольцевой буфер в памяти ограничивает объём аудио, запись продолжается. Если STT долго недоступен, возможен пропуск. Без Live отправка начинается после остановки, а длительность записи ограничена буфером.</p>
-    </details>
-    {!!models.length&&<details className="stt-models">
-      <summary>Локальные модели TinyASR</summary>
+    </section>
+    <div className="surface-heading"><h2>Движки распознавания</h2></div>
+    <div className="provider-grid">
+      <ProviderTile icon={AudioLines} title="TinyASR Local" detail="Встроенная модель на устройстве" status="Встроен" tone="ready"
+        disabled={locked} onClick={()=>{const bundled=profiles.find(p=>p.settings.stt_api_type==='tinyasr_local');if(bundled)edit(bundled);else create('tinyasr_local','TinyASR Local')}}/>
+      <ProviderTile icon={Server} title="Whisper" detail="Подключение к серверу распознавания" disabled={locked}
+        onClick={()=>create('whisper','Whisper')}/>
+      <ProviderTile icon={Globe} title={scope==='work'?'STT по HTTPS':'TinyASR Remote'} detail="Внешний сервис с заданным адресом"
+        disabled={locked} onClick={()=>create(scope==='work'?'idp':'tinyasr',scope==='work'?'STT по HTTPS':'TinyASR Remote')}/>
+    </div>
+    {!!models.length&&<div className="rec-buttons"><Button onClick={()=>setModelsOpen(true)}>Управление моделями</Button></div>}
+    {modelsOpen&&<Dialog title="Локальные модели TinyASR" onClose={()=>setModelsOpen(false)}><div className="modal-content">
       {models.map(m=>{
         const job=transfer?.id===m.id?transfer:null
         const working=transferring&&!!job
@@ -108,10 +123,10 @@ export function STTProfiles({state, send}: {state: State; send: Send}) {
             <Button disabled={locked||transferring} onClick={()=>void perform('stt:modelDownload',{id:m.id})}>{job?.state==='error'||job?.state==='cancelled'?'Повторить загрузку':'Скачать модель'}</Button>)}
         </div>
       })}
-    </details>}
+    </div></Dialog>}
     {!profiles.length && <p className="hint">Профилей пока нет. Создайте профиль распознавания.</p>}
     <div className="stage3-actions">{profiles.map(p => <Button key={p.id} disabled={locked} onClick={() => edit(p)}>{p.name}{p.id === data.activeId ? ' · Активный' : ''}</Button>)}</div>
-    {draft && <form className="stage3-editor" onSubmit={e => {e.preventDefault(); if (!locked && draft.scope === scope) void perform('stt:save', {...draft,scope,...(idp&&key!==null?{key}:{})}, true)}}>
+    {draft && <Dialog title={draft.id?draft.name:'Новый профиль распознавания'} onClose={()=>edit(null)}><form className="modal-content stage3-editor" onSubmit={e => {e.preventDefault(); if (!locked && draft.scope === scope) void perform('stt:save', {...draft,scope,...(idp&&key!==null?{key}:{})}, true)}}>
       <fieldset disabled={locked}><legend>{draft.id ? 'Редактирование STT-профиля' : 'Новый STT-профиль'}</legend>
         <div className="form-grid"><Field label="Название STT-профиля"><input required maxLength={80} value={draft.name} onChange={e => setDraft({...draft, name: e.target.value})}/></Field><Field label="Область STT-профиля" hint="Определяется активным AI-профилем."><Combo label="Область STT-профиля" value={scope} disabled options={[{id:'personal',label:'Личный'},{id:'work',label:'Рабочий'}]} onChange={() => {}}/></Field></div>
         <Field label="Сервис STT" hint={idp?'Укажите разрешённую модель и выделенный ключ. Файл отправляется по HTTPS целиком.':undefined}>
@@ -201,9 +216,9 @@ export function STTProfiles({state, send}: {state: State; send: Send}) {
         </details>
         <div className="stage3-actions"><Button type="submit" variant="primary" disabled={!dirty || !draft.name.trim()}>Сохранить STT-профиль</Button><Button type="button" onClick={() => edit(null)}>Закрыть</Button>{draft.id && <Button type="button" variant="danger" onClick={() => setConfirm({title: 'Удалить STT-профиль?', run: () => {setConfirm(null); void perform('stt:delete', {id: draft.id}, true)}})}><Trash2 size={14}/>Удалить STT-профиль</Button>}</div>
       </fieldset>
-    </form>}
+    </form></Dialog>}
     {state.audio.recording && <p className="hint">Остановите запись, чтобы изменить профиль распознавания.</p>}
     {error && <p role="alert" className="failed">{error}</p>}
     {confirm && <Confirm title={confirm.title} onCancel={() => setConfirm(null)} onConfirm={confirm.run}><p>Настройки распознавания будут изменены.</p></Confirm>}
-  </Section>
+  </div>
 }

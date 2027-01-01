@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
-import { AudioLines, Mic, Plus, RefreshCw, Square, Trash2, Volume2 } from 'lucide-react'
+import { AudioLines, Cpu, Globe, Mic, Monitor, RefreshCw, Square, Trash2, Volume2 } from 'lucide-react'
 import { Button, Combo, Confirm, Field, IconButton, Section, Toggle } from './components'
 import type { Send, SpeechState, VoiceMode, VoiceProfile } from './types'
 
 import { HomeConnection, VoiceWizard, Tuning, demoURL, ownerURL, tuning, type Microphones } from './HomeVoice'
 import { Pronunciation } from './Pronunciation'
+import { ProviderTile } from './ProviderTile'
 
 const engines = [
   {id:'windows', label:'Windows TTS'},
@@ -47,6 +48,7 @@ export function SpeechControls({speech, send, disabled, compact=false}: {speech?
 
 export function Voice({speech,send,...microphones}: {speech:SpeechState;send:Send}&Microphones) {
   const [wizard,setWizard] = useState(false)
+  const [view,setView]=useState<'playback'|'profiles'|'advanced'>('playback')
   const current = speech.profiles.find(p=>p.id===speech.active)
   const [draft,setDraft] = useState<VoiceProfile>(current||defaults)
   const [text,setText] = useState('')
@@ -92,12 +94,21 @@ export function Voice({speech,send,...microphones}: {speech:SpeechState;send:Sen
   </>
   return <div className="settings-frame voice-frame">
     <div className="settings-scroll">
-    <Section title="Активный голос" description={engines.find(engine=>engine.id===current?.engine)?.label}>
-      {current?.engine==='piper_local'&&<p className="hint local-model-name">{piperName(current)} · синтез на устройстве</p>}
+    <section className="surface-card engine-hero voice-hero">
+      <div className="surface-heading with-icon"><span className="surface-icon"><Volume2 size={24}/></span><div>
+        <h2>{current?.name||'Озвучивание'}</h2>
+        <p>{engines.find(engine=>engine.id===current?.engine)?.label}{current?.engine==='piper_local'&&` · ${piperName(current)||'Выберите голос'}`}</p>
+      </div></div>
       <Field label="Профиль озвучивания"><Combo label="Активный профиль TTS" searchable disabled={recording}
         value={speech.active} options={speech.profiles.map(p=>({id:p.id,label:p.name}))}
         onChange={id=>{setDraft(speech.profiles.find(p=>p.id===id)||defaults);void send('speech:select',{id})}}/></Field>
-    </Section>
+    </section>
+    <nav className="archive-tabs voice-tabs" aria-label="Голосовые настройки">
+      <button aria-pressed={view==='playback'} onClick={()=>setView('playback')}>Воспроизведение</button>
+      <button aria-pressed={view==='profiles'} onClick={()=>setView('profiles')}>Движки и профили</button>
+      <button aria-pressed={view==='advanced'} onClick={()=>setView('advanced')}>Произношение и проверка</button>
+    </nav>
+    {view==='playback'&&<div className="voice-primary-grid">
     {speech.modes&&<Section title="Голосовой режим">
       <Field label="Режим ответов" hint="Модель берётся из текущего AI-профиля. Голос назначается из сохранённых профилей TTS.">
         <Combo label="Режим ответов" disabled={active||recording} value={speech.modes.active}
@@ -136,6 +147,8 @@ export function Voice({speech,send,...microphones}: {speech:SpeechState;send:Sen
       <div className="setting-row"><div><strong>Озвучивать готовые ответы автоматически</strong></div><Toggle label="Автоматическое озвучивание" checked={draft.auto} onChange={auto=>update({auto})}/></div>
       <div className="setting-row"><div><strong>Разрешить виртуальный выход</strong><p>Используйте только если хотите передавать синтетический голос в совещание.</p></div><Toggle label="Разрешить виртуальный выход" checked={draft.virtual} onChange={virtual=>update({virtual})}/></div>
     </Section>
+    </div>}
+    {view==='advanced'&&<>
     {home&&<Tuning profile={draft} update={update} pcm={speech.home?.pcm}/>}
     {speech.pronunciation&&<Pronunciation
       key={speech.pronunciationProfile}
@@ -150,10 +163,19 @@ export function Voice({speech,send,...microphones}: {speech:SpeechState;send:Sen
           <Button disabled={active||recording||modelMissing||(remote&&!draft.url.trim())||(home&&speech.home?.state!=='online')||(owner&&!draft.samples)||(remote&&speech.work)} onClick={()=>void send('speech:test',{text,profile:draft})}><Volume2 size={15}/>Прослушать</Button>
           <Button disabled={!active} onClick={()=>void send('speech:stop')}><Square size={14}/>Стоп</Button></div></div>
     </Section>
+    </>}
+    {view==='profiles'&&<>
+    <div className="surface-heading"><h2>Движки озвучивания</h2></div>
+    <div className="provider-grid">{(speech.work?[engines[0]]:engines).map(engine=><ProviderTile
+      key={engine.id} icon={engine.id==='windows'?Monitor:engine.id==='piper_local'?Cpu:Globe} title={engine.label}
+      detail={engine.id==='windows'?'Системный синтез':engine.id==='piper_local'?'Локальная модель на CPU':'Подключение через API'}
+      status={engine.id===current?.engine?'Текущий движок':undefined} disabled={recording||active}
+      onClick={()=>setDraft({...defaults,name:engine.label,engine:engine.id,pcm_stream:engine.id==='xtts',
+        url:engine.id==='xtts'?ownerURL:'',model:engine.id==='xtts'?'xtts-v2':''})}/>)}</div>
     {!speech.work&&<div className="voice-entry"><div><strong>Личный голос</strong><p>Запишите 2–3 короткие фразы или послушайте готовый голос.</p></div>
       <div className="voice-actions"><Button disabled={recording||active||!speech.home?.voices?.length} onClick={demo}><Volume2 size={16}/>Демо XTTS</Button>
         <Button disabled={recording||active} variant="primary" onClick={()=>setWizard(true)}><AudioLines size={16}/>Мастер голоса</Button></div></div>}
-    <Section title="Голосовые профили" action={<Button disabled={recording} onClick={()=>setDraft({...defaults})}><Plus size={16}/>Добавить</Button>}>
+    <Section title="Голосовые профили">
       <div className="form-grid">
         <Field label="Название"><input value={draft.name} onChange={e=>update({name:e.target.value})} maxLength={100}/></Field>
         <div className="field"><span className="field-label">Движок</span><Combo label="Движок TTS" options={speech.work?[engines[0]]:engines} disabled={speech.work||draft.id==='windows'||recording||!!draft.samples}
@@ -216,6 +238,7 @@ export function Voice({speech,send,...microphones}: {speech:SpeechState;send:Sen
       <summary>Дополнительные подключения</summary>
       <HomeConnection speech={speech} send={send}/>
     </details>}
+    </>}
     </div>
     <div className="save-bar"><span>{changed?'Есть несохранённые изменения':'Профиль сохранён'}</span><div>
       <Button disabled={recording||changed||current?.id==='windows'} onClick={()=>setConfirm('delete')}><Trash2 size={16}/>Удалить профиль</Button>

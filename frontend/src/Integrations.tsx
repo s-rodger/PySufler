@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react'
+import { Network, RefreshCw, Server, ShieldCheck, Terminal, Trash2 } from 'lucide-react'
 import { Button, Combo, Confirm, Field, Section, Toggle } from './components'
 import type { MCPConnection, Send, State } from './types'
+import { ProviderTile } from './ProviderTile'
 
 const scopes = [{id:'personal',label:'Личный'},{id:'work',label:'Рабочий'}]
 const kinds = [{id:'http',label:'HTTP MCP'},{id:'stdio',label:'Локальный stdio'},{id:'hub',label:'Agent Hub'}]
@@ -42,7 +43,7 @@ export function Integrations({state, send}: {state: State; send: Send}) {
     catch {setError('Нет ответа от сервиса интеграций.')}
     finally {setPending(false)}
   }
-  const create = () => edit({id:'',name:'Новое подключение',kind:'http',url:'',command:'',args:[],workspace:'',enabled:true,scope,hasKey:false,state:'unknown',tools:[]})
+  const create = (kind:MCPConnection['kind']) => edit({id:'',name:'Новое подключение',kind,url:'',command:'',args:[],workspace:'',enabled:true,scope,hasKey:false,state:'unknown',tools:[]})
   const readTools = connections.filter(c => c.enabled).flatMap(c => c.tools.filter(t => t.enabled && t.readOnly).map(t => ({id:JSON.stringify([c.id,t.name]),label:`${c.name} · ${t.name}`,name:t.name})))
   const localConfirm = (connection: MCPConnection, run: () => void) => setConfirm({title:'Разрешить запуск локальной программы?',message:`stdio запускает настроенную программу на этом компьютере при проверке и вызове инструментов. Команда: ${connection.command} ${connection.args.join(' ')}. Разрешайте запуск только доверенной программы.`,run:() => {setConfirm(null); run()}})
   const save = () => {
@@ -67,16 +68,13 @@ export function Integrations({state, send}: {state: State; send: Send}) {
     } catch {setError('Параметры инструмента должны быть корректным JSON-объектом.')}
   }
   return <div className="settings-content integrations-page">
-    <Section title="Agent" description="Инструменты подключаются явно. Изменения требуют подтверждения.">
-      <div className="setting-row"><div><strong>Использовать Agent</strong><p>Источники и этапы работы видны в помощнике.</p></div><Toggle label="Использовать Agent" checked={data.agentEnabled} disabled={pending} onChange={enabled => void perform('agent:toggle',{enabled})}/></div>
-      <details><summary>Журнал действий</summary>
-        {data.journal?.length ? <ul>{[...data.journal].reverse().map((entry,i)=><li key={i}>
-          {new Date(entry.time).toLocaleString()} · {entry.tool} · {
-            ({submitted:'Отправлено', completed:'Выполнено', declined:'Отклонено', unknown:'Результат не подтверждён'} as Record<string,string>)[entry.state]
-          }</li>)}</ul> : <p className="hint">Действий пока нет.</p>}
-      </details>
-    </Section>
-    <Section title="Подключения MCP" description="HTTP, локальный stdio и Agent Hub." action={<Button disabled={pending} onClick={create}><Plus size={15}/>Добавить MCP</Button>}>
+    <div className="surface-heading"><h2>Добавить сервер MCP</h2></div>
+    <div className="provider-grid">
+      <ProviderTile icon={Server} title="HTTP MCP" detail="Сервер с адресом и защищёнными реквизитами" disabled={pending} onClick={()=>create('http')}/>
+      <ProviderTile icon={Terminal} title="Локальный stdio" detail="Доверенная программа на этом компьютере" disabled={pending} onClick={()=>create('stdio')}/>
+      <ProviderTile icon={Network} title="Agent Hub через MCP" detail="Инструменты настроенного пространства" disabled={pending} onClick={()=>create('hub')}/>
+    </div>
+    <Section title="Подключения MCP" description="HTTP, локальный stdio и Agent Hub.">
       {!connections.length && <p className="hint">Подключений пока нет. Добавьте сервер и выберите доступные инструменты.</p>}
       <div className="stage3-tools">{connections.map(c => <article key={c.id}><div className="setting-row"><div><strong>{c.name}</strong><p>{kinds.find(k => k.id === c.kind)?.label} · {c.scope === 'work' ? 'Рабочий' : 'Личный'} · {c.enabled ? statusName(c.state) : 'Выключено'} · {c.tools.filter(t => t.enabled).length}/{c.tools.length} инструментов</p></div><Button disabled={pending} onClick={() => edit(c)}>Настроить {c.name}</Button></div>{c.error && <p role="alert" className="failed">{c.error}</p>}</article>)}</div>
       {draft && <form className="stage3-editor" onSubmit={e => {e.preventDefault(); save()}}><fieldset disabled={pending}><legend>{draft.id ? 'Настройки MCP' : 'Новое MCP-подключение'}</legend>
@@ -111,6 +109,15 @@ export function Integrations({state, send}: {state: State; send: Send}) {
       <div className="stage3-editor"><Field label="Параметры поиска (JSON)"><textarea value={argumentsText} disabled={pending} onChange={e => setArgumentsText(e.target.value)}/></Field></div><Button disabled={pending || !readTools.some(t => t.id === tool)} onClick={search}>Выполнить поиск</Button><AgentContext state={state}/>
     </details>
     {error && <p role="alert" className="failed">{error}</p>}
+    <Section title="Agent" description="Инструменты подключаются явно. Изменения требуют подтверждения.">
+      <div className="setting-row"><div><strong>Использовать Agent</strong><p>Источники и этапы работы видны в помощнике.</p></div><Toggle label="Использовать Agent" checked={data.agentEnabled} disabled={pending} onChange={enabled => void perform('agent:toggle',{enabled})}/></div>
+      <details><summary>Журнал действий</summary>
+        {data.journal?.length ? <ul>{[...data.journal].reverse().map((entry,i)=><li key={i}>
+          {new Date(entry.time).toLocaleString()} · {entry.tool} · {
+            ({submitted:'Отправлено', completed:'Выполнено', declined:'Отклонено', unknown:'Результат не подтверждён'} as Record<string,string>)[entry.state]
+          }</li>)}</ul> : <p className="hint">Действий пока нет.</p>}
+      </details>
+    </Section>
     {confirm && <Confirm title={confirm.title} onCancel={() => setConfirm(null)} onConfirm={confirm.run}><p>{confirm.message || 'Подтвердите изменение настроек интеграции.'}</p></Confirm>}
   </div>
 }

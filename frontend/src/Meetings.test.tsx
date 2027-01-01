@@ -95,14 +95,14 @@ describe('Локальные совещания',()=>{
     press('Подготовить запись')
     expect((screen.getByDisplayValue('Планирование QA') as HTMLInputElement).value).toBe('Планирование QA')
     expect(send.mock.calls.some(([name])=>name==='library:start')).toBe(false)
-    press('Записать встречу')
+    press('Начать запись')
     expect(send).toHaveBeenLastCalledWith('library:start',expect.objectContaining({calendarEvent:'event-one',title:'Планирование QA'}))
   })
 
   it('просит отдельно подтвердить отправку фрагментов в Live STT',()=>{
     const send=setup()
     fireEvent.click(screen.getByRole('switch',{name:'Оперативная расшифровка встречи'}))
-    press('Записать встречу')
+    press('Начать запись')
     expect(send.mock.calls.some(([name])=>name==='library:start')).toBe(false)
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button',{name:'Начать запись'}))
     expect(send).toHaveBeenLastCalledWith('library:start',expect.objectContaining({live:true,liveConfirmed:true}))
@@ -116,7 +116,7 @@ describe('Локальные совещания',()=>{
     render(<Meetings visible state={state} send={send}/>)
     press('Выбрать Teams')
     expect(send.mock.calls.some(([name])=>name==='library:start')).toBe(false)
-    press('Записать встречу')
+    press('Начать запись')
     expect(send).toHaveBeenLastCalledWith('library:start',expect.objectContaining({sys:true,application:'4:1'}))
   })
 
@@ -127,7 +127,7 @@ describe('Локальные совещания',()=>{
         items:[{id:'job',kind:'processMeeting',title:'Учебный вопрос',meeting:'a',status:'running',message:'',seconds:0}],
         active:{id:'job',meeting:'a',stage:'diarize',message:'Жду свободную VRAM',seconds:12,engine:'Nemotron',waiting:true}}}
     render(<Meetings visible state={state} send={send}/>)
-    press('Очередь')
+    press('Обработка · 1')
     expect(screen.getByText('Жду свободную VRAM')).toBeTruthy()
     expect(screen.getByText(/Ожидание.*Диаризация.*12 с/)).toBeTruthy()
     expect(screen.getByText('Nemotron')).toBeTruthy()
@@ -147,7 +147,7 @@ describe('Локальные совещания',()=>{
     state.library={items:Array.from({length:92},(_,i)=>({...entry(),id:String(i),title:'Запись '+i})),current:null,
       error:'',message:'',busy:'',query:'',folder:'qa',codecs:{flac:true,mp4:false}}
     render(<Meetings visible state={state} send={send}/>)
-    press('Библиотека')
+    press('Мои встречи')
     expect(screen.queryByText('Запись 91')).toBeNull()
     press('Следующие встречи')
     press('Следующие встречи')
@@ -248,12 +248,12 @@ describe('Локальные совещания',()=>{
     const send=setup()
     expect(send.mock.calls).toEqual([['library:refresh']])
     fireEvent.click(screen.getByRole('switch',{name:'Микрофон для встречи'}))
-    expect(button('Записать встречу').hasAttribute('disabled')).toBe(true)
+    expect(button('Начать запись').hasAttribute('disabled')).toBe(true)
     fireEvent.click(screen.getByRole('switch',{name:'Системный звук для встречи'}))
     fireEvent.change(screen.getByPlaceholderText(/планирование недели/),{target:{value:'Проверка'}})
-    press('Формат записи')
-    fireEvent.click(screen.getByRole('option',{name:/FLAC/}))
-    press('Записать встречу')
+    press('Настройки записи');press('Формат записи')
+    fireEvent.click(screen.getByRole('option',{name:/FLAC/}));press('Готово')
+    press('Начать запись')
     expect(send).toHaveBeenLastCalledWith('library:start',{title:'Проверка',mic:false,sys:true,format:'flac'})
     expect(screen.queryByRole('listbox')).toBeNull()
   })
@@ -274,7 +274,7 @@ describe('Локальные совещания',()=>{
   })
   it('offers recovery and local search by task key',()=>{
     const send=setup()
-    press('Библиотека')
+    press('Мои встречи')
     fireEvent.change(screen.getByLabelText('Поиск по встречам'),{target:{value:'DEMO-12'}})
     press('Найти встречи')
     expect(send).toHaveBeenLastCalledWith('library:search',{query:'DEMO-12'})
@@ -283,7 +283,7 @@ describe('Локальные совещания',()=>{
   })
   it('asks only after confirmation and only about selected records',()=>{
     const send=setup()
-    press('Вопрос по встречам')
+    press('Мои встречи');press('Вопрос по встречам')
     expect(screen.getByRole('checkbox',{name:'Выбрать Прошлая встреча'}).hasAttribute('disabled')).toBe(true)
     fireEvent.click(screen.getByRole('checkbox',{name:'Выбрать Фотокурс'}))
     const input=screen.getByRole('textbox',{name:'Вопрос по встречам'})
@@ -297,7 +297,7 @@ describe('Локальные совещания',()=>{
     const s=fixture(),send=vi.fn().mockResolvedValue(true)
     s.library={items:[entry()],current:null,error:'',message:'',busy:'',query:'',folder:'work',codecs:{flac:true,mp4:false}}
     const view=render(<Meetings visible state={s} send={send}/>)
-    press('Вопрос по встречам')
+    press('Мои встречи');press('Вопрос по встречам')
     fireEvent.click(screen.getByRole('checkbox',{name:'Выбрать Фотокурс'}))
     const field=()=>screen.getByRole('textbox',{name:'Вопрос по встречам'}) as HTMLInputElement
     fireEvent.change(field(),{target:{value:'Рабочий вопрос'}})
@@ -380,7 +380,7 @@ describe('Связь встреч с профилями',()=>{
     const s=fixture(),send=vi.fn().mockResolvedValue(true)
     s.sttProfiles={activeId:'',profiles:[]}
     const view=render(<STTProfiles state={s} send={send}/>)
-    press('Добавить STT-профиль')
+    press('TinyASR Local')
     press('Сервис STT')
     expect(screen.queryByRole('option',{name:/STT по HTTPS с токеном/})).toBeNull()
     expect(screen.getByRole('option',{name:/TinyASR Local/})).toBeTruthy()
@@ -390,7 +390,7 @@ describe('Связь встреч с профилями',()=>{
     s.profiles[0].gateway=true
     s.profiles[0].settings.llm_url='https://gateway.invalid/v1'
     render(<STTProfiles state={s} send={send}/>)
-    press('Добавить STT-профиль')
+    press('TinyASR Local')
     expect(screen.queryByLabelText('Endpoint STT-профиля')).toBeNull()
     press('Сервис STT')
     expect(screen.getByRole('option',{name:/TinyASR Local/})).toBeTruthy()
@@ -423,7 +423,7 @@ describe('Связь встреч с профилями',()=>{
       answer:{text:'Пример',partial:false,titles:[{number:1,title:'Фотокурс',date:''}],
         sources:[{id:'a',title:'Фотокурс',text:'Реплика 90',time:'00:01:29',ref:'1:90',at:89}]}}
     const view=render(<Meetings visible state={s} send={send}/>)
-    press('Вопрос по встречам')
+    press('Мои встречи');press('Вопрос по встречам')
     fireEvent.click(screen.getByText('Реплика 90'))
     expect(send).toHaveBeenLastCalledWith('library:open',{id:'a'})
     view.rerender(<Meetings visible state={{...s,library:{...s.library,current:item}}} send={send}/>)

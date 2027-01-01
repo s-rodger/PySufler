@@ -49,7 +49,7 @@ describe('Desktop workspace',()=>{
     const state=fixture(), send=vi.fn().mockResolvedValue(true)
     const {rerender}=render(<Workspace state={state} send={send}/>)
     openAI()
-    expect(screen.getByRole('heading',{name:'Test profile'})).toBeTruthy()
+    expect(screen.getByRole('button',{name:/Test profile/})).toBeTruthy()
     fireEvent.click(screen.getByRole('button',{name:'Добавить подключение'}))
     fireEvent.click(screen.getByRole('button',{name:'OpenAI-compatible'}))
     expect(screen.getByRole('button',{name:'Способ подключения'}).textContent).toContain('Напрямую')
@@ -75,7 +75,10 @@ describe('Desktop workspace',()=>{
     expect(screen.getByLabelText('Адрес AI')).toHaveProperty('readOnly',true)
     state.profiles[0]={...state.profiles[0],hasKey:false,availability:'auth'}
     rerender(<Workspace state={{...state,profiles:[...state.profiles]}} send={send}/>)
-    expect(screen.getByRole('button',{name:/Test profile/}).textContent).toContain('Доступ отклонён')
+    fireEvent.click(screen.getByRole('button',{name:'Отмена'}))
+    const card=screen.getByRole('button',{name:/Test profile/})
+    expect(card.textContent).toContain('Доступ отклонён')
+    fireEvent.click(card)
     fireEvent.click(screen.getByRole('button',{name:'Способ подключения'}))
     fireEvent.click(screen.getByRole('option',{name:'AI Agent Hub v1'}))
     expect(screen.getByLabelText('Адрес AI')).toHaveProperty('value','')
@@ -186,6 +189,7 @@ describe('Desktop workspace',()=>{
       settings:{...state.profiles[0].settings,llm_url:'https://gateway.invalid/v1',llm_model:''}}
     rerender(<Workspace state={{...state,profiles:[...state.profiles,entry],gatewaySetup:{id:'work',revision:'new'}}} send={send}/>)
     expect(screen.getByDisplayValue(entry.settings.llm_url)).toHaveProperty('readOnly',true)
+    fireEvent.click(screen.getByRole('button',{name:'Отмена'}))
     fireEvent.click(screen.getByRole('button',{name:'Добавить подключение'}))
     expect(screen.queryByRole('button',{name:'HTTPS-шлюз'})).toBeNull()
     fireEvent.keyDown(document,{key:'Escape'})

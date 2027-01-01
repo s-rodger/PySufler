@@ -197,7 +197,7 @@ class Library:
                     haystack = " ".join(fields).casefold()
                     if not all(word in haystack for word in words):
                         continue
-                rows.append({**{k: meta[k] for k in ("id", "title", "date", "status", "duration", "tracks")},
+                rows.append({**{k: meta[k] for k in ("id", "title", "date", "status", "duration", "tracks", "participants")},
                              "transcribed": bool(meta["segments"]), "analyzed": bool(meta.get("minutes"))})
                 if include_calendar:
                     calendar = meta.get("calendar") or {}

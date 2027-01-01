@@ -82,7 +82,7 @@ describe('Stage3 STT profiles', () => {
   });
   it('creates a profile in the active AI scope and preserves a failed draft', async () => {
     const send=vi.fn().mockResolvedValue(false);render(<STTProfiles state={fixture()} send={send}/>);
-    click('Добавить STT-профиль');click('Сохранить STT-профиль');
+    click('TinyASR Local');click('Сохранить STT-профиль');
     await screen.findByRole('alert');
     expect((screen.getByLabelText('Название STT-профиля') as HTMLInputElement).value).toBe('TinyASR Local');
     expect(screen.queryByLabelText('Endpoint STT-профиля')).toBeNull();
@@ -94,18 +94,18 @@ describe('Stage3 STT profiles', () => {
     await waitFor(() => expect(send).toHaveBeenCalledWith('stt:select',{id:'other'}));
     click('Рабочая речь · Активный');click('Удалить STT-профиль');
     expect(send).not.toHaveBeenCalledWith('stt:delete',expect.anything());
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button',{name:'Подтвердить'}));
+    fireEvent.click(within(screen.getByRole('dialog',{name:'Удалить STT-профиль?'})).getByRole('button',{name:'Подтвердить'}));
     await waitFor(() => expect(send).toHaveBeenCalledWith('stt:delete',{id:'speech'}));
   });
   it('protects unsaved drafts and blocks profile changes while recording', () => {
     const state=fixture(),send=sender();state.sttProfiles!.profiles[1].scope='work';const {rerender}=render(<STTProfiles state={state} send={send}/>);
     click('Рабочая речь · Активный');fireEvent.change(screen.getByLabelText('Язык STT'),{target:{value:'en'}});
-    click('Личная речь');expect(screen.getByRole('dialog')).toBeTruthy();
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button',{name:'Отмена'}));
+    click('Закрыть');expect(screen.getByRole('dialog',{name:'Отменить изменения STT-профиля?'})).toBeTruthy();
+    fireEvent.click(within(screen.getByRole('dialog',{name:'Отменить изменения STT-профиля?'})).getByRole('button',{name:'Отмена'}));
     expect((screen.getByLabelText('Язык STT') as HTMLInputElement).value).toBe('en');
     rerender(<STTProfiles state={{...state,audio:{...state.audio,recording:true}}} send={send}/>);
     expect((screen.getByRole('button',{name:'Активный STT-профиль'}) as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByRole('button',{name:'Добавить STT-профиль'}) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button',{name:'TinyASR Local'}) as HTMLButtonElement).disabled).toBe(true);
   });
   it('distinguishes live retention from recording limits and saves the real STT timings', async () => {
     const state=fixture(),send=sender()
@@ -153,7 +153,7 @@ describe('Stage3 MCP and Agent Hub', () => {
     await waitFor(() => expect(send).toHaveBeenCalledWith('mcp:save',{id:'docs',name:'Новые документы',kind:'http',url:'http://localhost/mcp',command:'',args:[],workspace:'',enabled:true,scope:'work'}));
   });
   it('validates stdio arguments before dispatch', async () => {
-    const send=sender();render(<Integrations state={fixture()} send={send}/>);click('Добавить MCP');
+    const send=sender();render(<Integrations state={fixture()} send={send}/>);click('HTTP MCP');
     click('Тип подключения');fireEvent.click(screen.getByRole('option',{name:'Локальный stdio'}));
     fireEvent.change(screen.getByLabelText('Команда stdio'),{target:{value:'python'}});
     fireEvent.change(screen.getByLabelText('Аргументы команды (JSON-массив строк)'),{target:{value:'[1]'}});

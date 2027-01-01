@@ -1,38 +1,49 @@
 import { useState } from 'react'
-import { CalendarPlus, RefreshCw, X } from 'lucide-react'
-import { Button, Combo, Field } from './components'
+import { CalendarDays, Cloud, Globe, Mail, RefreshCw, Rss, Server, X } from 'lucide-react'
+import { Button, Combo, Dialog, Field } from './components'
 import type { CalendarSyncView, Send } from './types'
+import { ProviderTile } from './ProviderTile'
 
 const providers = [
-  {id:'ics',label:'Подписка по URL ICS'},
-  {id:'caldav',label:'CalDAV'},
-  {id:'nextcloud',label:'Nextcloud (CalDAV)'},
-  {id:'google',label:'Google Calendar'},
-  {id:'microsoft',label:'Outlook / Microsoft 365'},
-]
+  {id:'microsoft',label:'Outlook / Microsoft 365',icon:Mail,detail:'Календарь Exchange Online через Microsoft Graph',status:'Требуется доступ'},
+  {id:'google',label:'Google Calendar',icon:CalendarDays,detail:'Вход через браузер и разрешение на чтение',status:'Требуется доступ'},
+  {id:'nextcloud',label:'Nextcloud',icon:Cloud,detail:'Подключение по CalDAV'},
+  {id:'icloud',label:'Apple iCloud',icon:Cloud,detail:'Подключение через CalDAV при совместимости',status:'Не проверено'},
+  {id:'yandex',label:'Яндекс Календарь',icon:Globe,detail:'Подключение через CalDAV при совместимости',status:'Не проверено'},
+  {id:'caldav',label:'Универсальный CalDAV',icon:Server,detail:'Календарь по адресу сервера'},
+  {id:'ics',label:'Подписка ICS',icon:Rss,detail:'Обновляемая подписка по защищённому URL'},
+] as const
+type Provider = typeof providers[number]['id']
 const date = (value:string)=>new Date(value).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'})
 const intervals = [15,30,60,120,360,1440].map(value=>({id:String(value),label:value===1440?'24 часа':value>=60?value/60+' ч':value+' мин'}))
 const empty = {name:'',url:'',user:'',clientId:''}
 type Prompt = {title:string;body:string;action:string;run:()=>void;destructive?:boolean}
 
 export function CalendarAccounts({view,send,confirm}:{view:CalendarSyncView;send:Send;confirm:(value:Prompt)=>void}){
-  const [adding,setAdding]=useState(false)
-  const [provider,setProvider]=useState('ics')
+  const [provider,setProvider]=useState<Provider|null>(null)
   const [form,setForm]=useState(empty)
   const [withClientSecret,setWithClientSecret]=useState(false)
   const cloud=provider==='google'||provider==='microsoft'
-  const dav=provider==='caldav'||provider==='nextcloud'
+  const experimental=provider==='icloud'||provider==='yandex'
+  const dav=provider==='caldav'||provider==='nextcloud'||experimental
   const locked=!!view.busy
   const value=(key:keyof typeof empty,value:string)=>setForm(previous=>({...previous,[key]:value}))
   const sendSync=(action:string,data?:object)=>send('library:calendarSync'+action,data)
-  const close=()=>{setForm(empty);setWithClientSecret(false);setAdding(false)}
+  const close=()=>{setForm(empty);setWithClientSecret(false);setProvider(null)}
   const submit=async(e:React.FormEvent)=>{
     e.preventDefault()
-    if(await sendSync('Add',{...form,provider,withClientSecret}))close()
+    if(provider&&await sendSync('Add',{...form,provider:experimental?'caldav':provider,withClientSecret}))close()
   }
-  return <details className="calendar-accounts">
-    <summary>Подключения календаря{view.accounts.length>0&&' · '+view.accounts.length}</summary>
-    <p className="hint">PySufler читает события и хранит последнюю успешную копию для работы без сети.</p>
+  return <section className="calendar-accounts">
+    <div className="surface-heading"><h2>Подключить календарь</h2><p>PySufler получает события с разрешением на чтение.</p></div>
+    <div className="provider-grid" aria-label="Провайдеры календаря">
+      {providers.map(item=><ProviderTile key={item.id} icon={item.icon} title={item.label} detail={item.detail}
+        status={'status' in item?item.status:undefined} disabled={locked||!view.available||view.accounts.length>=8}
+        onClick={()=>{setForm({...empty,name:item.label});setWithClientSecret(false);setProvider(item.id)}}/>)}
+    </div>
+    {!view.available&&<p className="hint" role="status">Синхронизация недоступна для активного профиля.</p>}
+    <h2 className="surface-subheading">Подключённые календари</h2>
+    {!view.accounts.length&&<p className="hint">Подключений пока нет. Можно также импортировать файл ICS в разделе «Совещания».</p>}
     {view.accounts.map(account=>{
       const current=view.busy===account.id
       return <section className="calendar-connection" key={account.id} aria-label={account.name}>
@@ -76,11 +87,10 @@ export function CalendarAccounts({view,send,confirm}:{view:CalendarSyncView;send
         </div>
       </section>
     })}
-    {!adding&&<Button disabled={locked||!view.available||view.accounts.length>=8}
-      onClick={()=>setAdding(true)}><CalendarPlus size={15}/>Добавить подключение</Button>}
-    {adding&&<form className="calendar-connection" onSubmit={submit}>
-      <Field label="Тип подключения"><Combo label="Тип подключения" value={provider} options={providers}
-        disabled={locked} onChange={id=>{setProvider(id);setForm(empty);setWithClientSecret(false)}}/></Field>
+    {provider&&<Dialog title={'Подключить '+providers.find(item=>item.id===provider)?.label} onClose={close}>
+      <form className="modal-content calendar-wizard" onSubmit={submit}>
+      {provider==='microsoft'&&<p className="hint">Для рабочего ящика Exchange Online используйте зарегистрированное приложение и разрешение вашей организации. Локальный Exchange и профиль Outlook на ПК не подключаются через этот мастер. Если организация разрешает экспорт, импортируйте файл ICS.</p>}
+      {experimental&&<p className="hint">Отдельный адаптер не проверен. Мастер использует универсальный CalDAV и требует адрес и реквизиты, разрешённые провайдером.</p>}
       <Field label="Название"><input aria-label="Название подключения" value={form.name} required maxLength={100}
         onChange={e=>value('name',e.target.value)}/></Field>
       {dav&&<Field label="Адрес CalDAV" hint={provider==='nextcloud'?'Используйте DAV-адрес из настроек календаря Nextcloud.':undefined}>
@@ -97,6 +107,6 @@ export function CalendarAccounts({view,send,confirm}:{view:CalendarSyncView;send
         onChange={e=>setWithClientSecret(e.target.checked)}/> Запросить Client secret</label>}
       <div className="rec-buttons"><Button variant="primary" type="submit" disabled={locked}>{dav||provider==='ics'||withClientSecret?'Продолжить':'Сохранить'}</Button>
         <Button type="button" onClick={close}><X size={14}/>Отмена</Button></div>
-    </form>}
-  </details>
+    </form></Dialog>}
+  </section>
 }

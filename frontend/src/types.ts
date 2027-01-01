@@ -68,6 +68,7 @@ export interface Recording {
 export interface MeetingEntry {
   id:string; title:string; status:string; date:string; duration:number; tracks:Record<string,string>
   transcribed?:boolean; analyzed?:boolean
+  participants?:string[]
 }
 export interface CalendarSyncView {
   accounts:{id:string;name:string;provider:string;authorized:boolean;auto:boolean;interval:number;selected:string[];
