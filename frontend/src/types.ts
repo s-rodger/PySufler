@@ -241,7 +241,7 @@ export interface CopilotSource {
   tools:{id:string;name:string;selected:boolean;granted:boolean;canGrant:boolean}[]
 }
 export type Send = (action: string, payload?: object) => Promise<boolean>
-export type Page = 'assistant' | 'meetings' | 'profiles' | 'audio' | 'voice' | 'mcp' | 'history' | 'settings' | 'diagnostics' | 'memory'
+export type Page = 'connections' | 'calendar-connections' | 'hub' | 'assistant' | 'meetings' | 'profiles' | 'audio' | 'voice' | 'mcp' | 'history' | 'settings' | 'diagnostics' | 'memory'
 
 export interface STTSettings {
   stt_api_type?: 'whisper'|'idp'|'tinyasr'|'tinyasr_local'; stt_live_tiny_url?: string; stt_full_repass?:boolean; stt_corrections?:string; stt_diarize?:boolean

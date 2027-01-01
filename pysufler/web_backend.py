@@ -31,6 +31,7 @@ from .providers import ProviderRegistry, uses_hub
 from .memory_query import fold, follow_up, project_names, project_scope
 from .provider_errors import ProviderError
 from .model_catalog import CHAT_KINDS, NON_CHAT, catalog, chat_ids, profile_catalog, selected_kind
+mark("backend-audio-import-start")
 from .session import SessionController
 from .streaming import CancellationToken, GenerationCancelled
 from .stt_profiles import SttProfileStore, STT_PROFILE_KEYS, has_separate_live, idp_headers, live_route, review_question, validate_idp_url
@@ -39,6 +40,7 @@ from . import tinyasr_models
 from .shared_capture import SharedCapture
 from .meeting_bridge import MeetingBridge
 from .transcription import retry_status, STTBusyError
+mark("backend-audio-and-meeting-imported")
 from .agent_bridge import AgentBridge
 from .agent_answers import AgentAnswerService
 from .update_bridge import UpdateBridge
@@ -53,6 +55,7 @@ from .stt_corrections import compile_rules, review as review_stt
 from .pronunciation_store import PronunciationStore
 from . import copilot
 from .meeting_intelligence import task_prefixes
+mark("backend-integrations-imported")
 
 GLOBAL_KEYS = {"whisper_url", "language", "input_device", "system_audio_device", "auto_system_loopback",
                "mic_enabled", "system_audio_enabled", "live_transcription", "live_chunk_seconds",
@@ -154,6 +157,7 @@ class WebBackend(QObject):
         self.events.speech.connect(self._speech_result)
         self.events.voice_catalog.connect(self._voice_catalog_result)
         self.speech_profiles = self._load_speech_profiles(self.settings)
+        mark("voice-profiles-ready")
         self._pronunciation_cache = (None, None)
         self._voice_modes_cache = (None, None)
         self.speech_echo = PlaybackEcho()
@@ -177,6 +181,7 @@ class WebBackend(QObject):
             on_utterance=weak_emit(self.events, "utterance"),
             playback_ticket=self.speech.playback_ticket, on_barge=weak_emit(self.events, "barge"),
         )
+        mark("session-ready")
         self.state = {"question": "", "transcript": "", "answer": "", "questionEdited": False,
                       "status": "Готов к работе", "error": None,
                       "connection": connection_state(self._active_connection()),
@@ -229,15 +234,17 @@ class WebBackend(QObject):
         if answers is None:
             self.session.answers = AgentAnswerService(self.agent.service, self.agent.notify, self.agent.confirm)
         self.ui = {"theme": "dark", "collapsed": False, "mode": "full", "topmost": False, "split": 35,
-                   "questionFont":17,"answerFont":17,"compactQuestionCollapsed":True,"quickAnswers":True,
+                   "questionFont":17,"answerFont":17,"compactQuestionCollapsed":False,"quickAnswers":True,
                    "onboardingDone":False}
         self.library = MeetingBridge(self)
+        mark("meeting-library-ready")
         self.updates = UpdateBridge(self)
         self.documents = DocumentBridge(self)
         self.timer = QTimer(self)
         self.timer.setInterval(100)
         self.timer.timeout.connect(self._tick)
         self.timer.start()
+        mark("background-timer-started")
 
     def _active_connection(self):
         return self.profiles.record(self.profiles.active_id) if self.profiles.active_id else None

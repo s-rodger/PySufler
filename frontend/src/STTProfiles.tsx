@@ -75,17 +75,19 @@ export function STTProfiles({state, send}: {state: State; send: Send}) {
     setPreview(null)
     void perform('stt:dictionary'+action,{request:request.current,rules:draft?.settings.stt_corrections??'',text:sample})
   }
-  return <Section title="STT-профили" description="Привяжите STT к активному AI-профилю. Сетевой STT в библиотеке требует подтверждения." action={<Button disabled={locked} onClick={create}><Plus size={15}/>Добавить STT-профиль</Button>}>
-    <p className="hint">В режиме Live звук поступает в STT во время разговора. Кольцевой буфер в памяти ограничивает объём аудио, запись продолжается. Если STT долго недоступен, возможен пропуск. Без Live отправка начинается после остановки, а длительность записи ограничена буфером.</p>
-    <ServiceStatus state={state} send={send} check/>
+  return <Section title="Распознавание речи" description="TinyASR Local рекомендуется для работы на устройстве. Сетевой STT в библиотеке требует подтверждения." action={<Button disabled={locked} onClick={create}><Plus size={15}/>Добавить STT-профиль</Button>}>
     {activeSettings&&<p className="hint" role="status">{activeSettings.stt_api_type==='tinyasr_local'?
       `TinyASR Local · ${activeSettings.stt_local_model||builtIn} · аудио остаётся на устройстве · ${localState||'Не проверено'}`:
       activeSettings.stt_live_local?`Live на устройстве · ${activeSettings.stt_local_model||builtIn} · финальный проход через сеть · ${activeSettings.stt_model}`:
       `${activeSettings.stt_api_type==='tinyasr'?'TinyASR Remote':activeSettings.stt_api_type==='idp'?'STT по HTTPS':'Whisper / совместимый API'} · ${activeSettings.stt_model} · аудио передаётся серверу`}</p>}
+    {!activeSettings&&<p role="status" className="hint">Движок не выбран. Для распознавания без интернета рекомендуется встроенный TinyASR Local.</p>}
+    <ServiceStatus state={state} send={send} check/>
     <Field label="Активный STT-профиль"><Combo label="Активный STT-профиль" disabled={locked || !profiles.length} value={data.activeId} options={profiles.map(p => ({id: p.id, label: p.name, description: p.scope === 'work' ? 'Рабочий' : 'Личный'}))} onChange={id => {
       const run = () => {setConfirm(null); setDraft(null); void perform('stt:select', {id})}
       if (dirty) setConfirm({title: 'Отменить изменения и выбрать STT-профиль?', run}); else run()
     }}/></Field>
+    <details className="stt-models"><summary>Как работает Live-распознавание</summary>    <p className="hint">В режиме Live звук поступает в STT во время разговора. Кольцевой буфер в памяти ограничивает объём аудио, запись продолжается. Если STT долго недоступен, возможен пропуск. Без Live отправка начинается после остановки, а длительность записи ограничена буфером.</p>
+    </details>
     {!!models.length&&<details className="stt-models">
       <summary>Локальные модели TinyASR</summary>
       {models.map(m=>{

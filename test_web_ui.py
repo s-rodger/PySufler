@@ -112,7 +112,7 @@ class WebBridgeTest(unittest.TestCase):
         self.assertFalse(self.send("answer:request",question="Учебный вопрос"))
         with patch.object(self.bridge.library,"assistant_memory") as start:
             self.assertTrue(self.send("answer:request",question="Учебный вопрос",confirmed=True))
-            start.assert_called_once_with("memory","Учебный вопрос")
+            start.assert_called_once_with("memory","Учебный вопрос", details=False, local_only=False, lookup="", project="")
         self.bridge.library.job = "assistantMemory"
         token = self.bridge.library.token = CancellationToken()
         ticket = self.bridge.library._ticket
@@ -245,7 +245,7 @@ class WebBridgeTest(unittest.TestCase):
 
     def test_only_local_page_navigation(self):
         from PySide6.QtCore import QUrl
-        from pysufler.web_window import LocalPage, FRONTEND
+        from pysufler.web_view import LocalPage, FRONTEND
         self.assertFalse(LocalPage.acceptNavigationRequest(None, QUrl("https://example.invalid"), None, True))
         self.assertTrue(LocalPage.acceptNavigationRequest(None, QUrl.fromLocalFile(str(FRONTEND / "index.html")), None, True))
 

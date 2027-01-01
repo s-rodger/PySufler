@@ -139,9 +139,9 @@ describe('Stage3 STT profiles', () => {
 describe('Stage3 MCP and Agent Hub', () => {
   it('navigates to MCP and keeps legacy snapshots functional', () => {
     const state=fixture();delete state.sttProfiles;delete state.integrations;
-    render(<Workspace state={state} send={sender()}/>);click('MCP и Agent Hub');
+    render(<Workspace state={state} send={sender()}/>);click('Подключения');click('MCP');
     expect(screen.getByText('Интеграции недоступны в текущей версии backend.')).toBeTruthy();
-    click('STT и аудио');expect(screen.getByLabelText('Whisper endpoint')).toBeTruthy();
+    click('Распознавание речи');expect(screen.getByLabelText('Whisper endpoint')).toBeTruthy();
   });
   it('saves only public connection configuration and uses native key dialog', async () => {
     const state=fixture(),send=sender();render(<Integrations state={state} send={send}/>);

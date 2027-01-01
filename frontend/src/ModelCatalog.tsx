@@ -3,8 +3,8 @@ import type { Availability, ModelKind, Profile } from './types'
 
 export const availabilityLabels: Record<Availability, string> = {
   unconfigured: 'Не настроено',
-  online: 'Подключено', offline: 'Нет подключения', busy: 'Проверяется…',
-  auth: 'Доступ отклонён', reachable: 'Сервер доступен', unknown: 'Не проверено',
+  online: 'Подключено', offline: 'Недоступно', busy: 'Проверяется…',
+  auth: 'Доступ отклонён', reachable: 'Обнаружено', unknown: 'Не проверено',
 }
 
 const groupNames: Record<ModelKind, string> = {
@@ -33,7 +33,9 @@ export function ProfileCard({profile, provider, selected, active, onClick}: {
   profile: Profile; provider: string; selected: boolean; active: boolean; onClick: () => void
 }) {
   const viaHub = throughHub(profile)
-  const status = profile.availability || 'unknown'
+  const checked = profile.availability || 'unknown'
+  const status = !profile.settings.llm_url ? 'unconfigured' :
+    checked==='online'&&!profile.settings.llm_model.trim() ? 'reachable' : checked
   return <button className={`profile-card ${selected ? 'selected' : ''}`} aria-pressed={selected} onClick={onClick}>
     <span className="profile-card-top">
       <span className="provider-symbol">{viaHub ? <Network size={18}/> : <Layers3 size={18}/>}</span>

@@ -10,6 +10,11 @@ const fixture = ():State => ({
   config:{whisper_url:'http://127.0.0.1:8001/v1/audio/transcriptions',language:'ru',input_device:null,system_audio_device:null,auto_system_loopback:true,mic_enabled:true,system_audio_enabled:false,live_transcription:true,live_chunk_seconds:2,save_history:false,diagnostic_mode:false,hotkey:'ctrl+alt+a',buffer_minutes:10,chunk_seconds:8},
   connection:{state:'unknown',checks:{}},generating:false,audio:{recording:false,seconds:0,micOpen:false,sysOpen:false,micLevel:0,sysLevel:0},devices:{inputs:[],loopbacks:[]},history:[],ui:{theme:'dark',collapsed:false,mode:'full',topmost:false,split:43},
 })
+function openAI() {
+  fireEvent.click(screen.getByRole('button',{name:'Подключения'}))
+  fireEvent.click(screen.getByRole('button',{name:'AI'}))
+}
+
 describe('Desktop workspace',()=>{
   it('keeps chat selection separate from specialized models and errors',()=>{
     const state=fixture(), send=vi.fn().mockResolvedValue(true)
@@ -23,7 +28,7 @@ describe('Desktop workspace',()=>{
     expect(screen.queryByRole('option',{name:'vector'})).toBeNull()
     fireEvent.click(screen.getByRole('option',{name:'chat-b'}))
     expect(send).toHaveBeenLastCalledWith('model:select',{model:'chat-b'})
-    fireEvent.click(screen.getByRole('button',{name:'AI-профили и модели'}))
+    openAI()
     const card=screen.getByRole('button',{name:/Test profile/})
     expect(card.textContent).toContain('Напрямую')
     expect(card.textContent).toContain('Подключено')
@@ -43,14 +48,14 @@ describe('Desktop workspace',()=>{
   it('saves an empty direct profile before protected key entry or listing models',async()=>{
     const state=fixture(), send=vi.fn().mockResolvedValue(true)
     const {rerender}=render(<Workspace state={state} send={send}/>)
-    fireEvent.click(screen.getByRole('button',{name:'AI-профили и модели'}))
+    openAI()
     expect(screen.getByRole('heading',{name:'Test profile'})).toBeTruthy()
     fireEvent.click(screen.getByRole('button',{name:'Добавить подключение'}))
-    fireEvent.click(screen.getByRole('button',{name:'Прямое подключение'}))
+    fireEvent.click(screen.getByRole('button',{name:'OpenAI-compatible'}))
     expect(screen.getByRole('button',{name:'Способ подключения'}).textContent).toContain('Напрямую')
     fireEvent.click(screen.getByRole('button',{name:'Способ авторизации'}))
     fireEvent.click(screen.getByRole('option',{name:'X-API-Key'}))
-    fireEvent.click(screen.getByRole('button',{name:'Сохранить профиль'}))
+    fireEvent.click(screen.getByRole('button',{name:'Сохранить подключение'}))
     const [action,draft]=send.mock.calls.at(-1)!
     expect(action).toBe('profile:save')
     expect(draft.settings).toMatchObject({auth_method:'x-api-key',llm_model:'',llm_api_type:'openai'})
@@ -64,7 +69,7 @@ describe('Desktop workspace',()=>{
   it('makes Hub an explicit choice and resets the previous destination',()=>{
     const state=fixture(), send=vi.fn().mockResolvedValue(true)
     const {rerender}=render(<Workspace state={state} send={send}/>)
-    fireEvent.click(screen.getByRole('button',{name:'AI-профили и модели'}))
+    openAI()
     fireEvent.click(screen.getByRole('button',{name:/Test profile/}))
     expect(screen.getByRole('button',{name:'Способ подключения'})).toHaveProperty('disabled',true)
     expect(screen.getByLabelText('Адрес AI')).toHaveProperty('readOnly',true)
@@ -107,7 +112,7 @@ describe('Desktop workspace',()=>{
   });
   it('navigates through all six real screens',()=>{
     render(<Workspace state={fixture()} send={vi.fn().mockResolvedValue(true)}/>);
-    for(const name of ['AI-профили и модели','STT и аудио','История','Настройки','Диагностика','Помощник']){
+    for(const name of ['Совещания','Память','История','Подключения','Настройки','Помощник']){
       fireEvent.click(screen.getByRole('button',{name}));
       expect(screen.getByRole('heading',{name,level:1})).toBeTruthy();
     }
@@ -165,7 +170,7 @@ describe('Desktop workspace',()=>{
   })
   it('exposes native secret entry without a key input',()=>{
     const send=vi.fn().mockResolvedValue(true);render(<Workspace state={fixture()} send={send}/>);
-    fireEvent.click(screen.getByRole('button',{name:'AI-профили и модели'}));fireEvent.click(screen.getByRole('button',{name:/Test profile/}));
+    openAI();fireEvent.click(screen.getByRole('button',{name:/Test profile/}));
     fireEvent.click(screen.getByRole('button',{name:'Изменить'}));
     expect(send).toHaveBeenCalledWith('secret:edit',{id:'one'});expect(document.querySelector('input[type=password]')).toBeNull();
   });
@@ -173,7 +178,7 @@ describe('Desktop workspace',()=>{
     const send=vi.fn().mockResolvedValue(true)
     const state=fixture()
     const {rerender}=render(<Workspace state={state} send={send}/>)
-    fireEvent.click(screen.getByRole('button',{name:'AI-профили и модели'}))
+    openAI()
     fireEvent.click(screen.getByRole('button',{name:'Добавить подключение'}))
     fireEvent.click(screen.getByRole('button',{name:'HTTPS-шлюз'}))
     expect(send).toHaveBeenLastCalledWith('gateway:setup')

@@ -53,8 +53,9 @@ def main():
         sys.argv.remove("--classic")
         from meeting_helper_modern_gui import main as launch
         return launch()
+    mark("native-qt-import-start")
     from pysufler.web_window import main as launch
-    mark("qt-and-backend-imported")
+    mark("native-qt-imported")
 
     previous = ""
     if release.startswith("2.7.") and (migration_option == "--migrate-2.6.1" or handoff):

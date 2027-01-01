@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Activity, ArrowLeft, ArrowUpRight, AudioLines, Check, CheckCircle2, ChevronRight, Circle, Copy, Expand,
   Headphones, History, Layers3, LoaderCircle, MessageSquare, Mic, Monitor, Moon, PanelLeftClose,
   PanelLeftOpen, Pin, Plus, RefreshCw, Search, Settings2, ShieldCheck, Sparkles, Square, Sun, Trash2, Volume2,
-  CalendarDays, Info, X, XCircle, SlidersHorizontal, Pencil, Send as SendIcon, ArrowDownToLine } from 'lucide-react'
+  CalendarDays, Info, Network, Paperclip, Plug, X, XCircle, SlidersHorizontal, Pencil, Send as SendIcon, ArrowDownToLine } from 'lucide-react'
 import type { Config, Page, Profile, Send, State } from './types'
 import { Button, Combo, Confirm, Dialog, Field, IconButton, Section, Toggle, TooltipButton } from './components'
 import { availabilityLabels, blockedModel, chatOptions, ModelCatalog, ProfileCard, throughHub } from './ModelCatalog'
@@ -12,6 +12,8 @@ import { STTProfiles } from './STTProfiles'
 import { Integrations, AgentContext, AgentConfirmation } from './Integrations'
 import { Meetings, RecordingBar } from './Meetings'
 import { MeetingMemory } from './MeetingMemory'
+import { CalendarAccounts } from './CalendarAccounts'
+import './preview2.css'
 import { FirstRun } from './FirstRun'
 import { MeetingControls } from './MeetingControls'
 import { SpeechControls, Voice, voiceModes } from './Voice'
@@ -30,15 +32,26 @@ import { Workspace as ConversationWorkspace } from './Workspace'
 const pages: {id: Page; title: string; icon: typeof Activity; subtitle: string}[] = [
   {id: 'assistant', title: 'Помощник', icon: MessageSquare, subtitle: 'Запись, вопрос и ответ AI'},
   {id: 'meetings', title: 'Совещания', icon: CalendarDays, subtitle: 'Записи, расшифровки и протоколы'},
+  {id: 'connections', title: 'Подключения', icon: Plug, subtitle: 'Сервисы, модели и инструменты'},
+  {id: 'calendar-connections', title: 'Календари', icon: CalendarDays, subtitle: 'Учётные записи и подписки'},
+  {id: 'hub', title: 'Agent Hub', icon: Network, subtitle: 'Сопряжение и назначенные модели'},
   {id: 'profiles', title: 'AI-профили и модели', icon: Layers3, subtitle: 'Подключения и параметры генерации'},
   {id: 'audio', title: 'STT и аудио', icon: AudioLines, subtitle: 'Источники звука и распознавание'},
   {id: 'voice', title: 'Голос и TTS', icon: Volume2, subtitle: 'Синтез речи и устройство воспроизведения'},
-  {id: 'mcp', title: 'MCP и Agent Hub', icon: ShieldCheck, subtitle: 'Подключения, инструменты и источники Agent'},
+  {id: 'mcp', title: 'MCP', icon: ShieldCheck, subtitle: 'Подключения, инструменты и источники Agent'},
   {id: 'history', title: 'История', icon: History, subtitle: 'Только записи выбранного профиля'},
   {id: 'settings', title: 'Настройки', icon: Settings2, subtitle: 'Оформление и приватность'},
   {id: 'diagnostics', title: 'Диагностика', icon: Activity, subtitle: 'Подключения и состояние сервисов'},
   {id: 'memory', title: 'Память', icon: Layers3, subtitle: 'Решения, поручения и источники'},
 ]
+const mainOrder: Page[] = ['assistant','meetings','memory','history','connections','settings']
+const mainPages = mainOrder.map(id=>pages.find(item=>item.id===id)!)
+const connectionOrder: Page[] = ['profiles','audio','voice','calendar-connections','mcp','hub']
+const connectionCategories = [
+  {id:'profiles', label:'AI'}, {id:'audio', label:'Распознавание речи'}, {id:'voice', label:'Озвучивание'},
+  {id:'calendar-connections', label:'Календари'}, {id:'mcp', label:'MCP'}, {id:'hub', label:'Agent Hub'},
+] as const
+
 const providers = [{id:'openwebui',label:'Open WebUI'}, {id:'ollama',label:'Ollama'}, {id:'openai',label:'OpenAI-compatible'},
   {id:'corporate',label:'LiteLLM · OpenAI API'}, {id:'rustingstrata',label:'RustingStrata'}, {id:'ollama_generate',label:'Ollama Generate'}]
 const authTypes = [{id:'bearer', label:'Bearer'}, {id:'litellm', label:'X-LiteLLM-API-Key'},
@@ -48,6 +61,54 @@ const checkNames: Record<string,string> = {server:'Сервер',authorization:'
 const clock = (seconds: number) => `${Math.floor(seconds / 60).toString().padStart(2,'0')}:${(seconds % 60).toString().padStart(2,'0')}`
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 const providerName = (id: string) => id === 'hub' ? 'AI Agent Hub' : providers.find(p => p.id === id)?.label || id
+
+function Connections({state, visit}: {state:State;visit:(page:Page)=>void}) {
+  const local = state.sttProfiles?.profiles.find(p=>p.id===state.sttProfiles?.activeId)
+  const paired = state.profiles.filter(p=>p.pairedHub)
+  const captions: Record<string,string> = {
+    profiles: state.profiles.length ? 'Профилей: '+state.profiles.length : 'Не настроено',
+    audio: local?.settings.stt_api_type==='tinyasr_local'?'TinyASR Local · на устройстве':local?.name||'Не настроено',
+    voice: state.speech?.profiles.find(p=>p.id===state.speech?.active)?.name||'Не выбрано',
+    'calendar-connections': state.library?.calendarSync?.accounts.length?
+      'Учётных записей: '+state.library.calendarSync.accounts.length:'Нет подключений',
+    mcp: state.integrations?.connections.length?'Подключений: '+state.integrations.connections.length:'Нет подключений',
+    hub: paired.length?'Сопряжено: '+paired.length:'Не сопряжён',
+  }
+  return <div className="connection-cards" aria-label="Каталог подключений">
+    {connectionCategories.map(category=>{
+      const section=pages.find(item=>item.id===category.id)!
+      return <button key={category.id} aria-label={category.label} onClick={()=>visit(category.id)} className="connection-entry">
+        <span className="provider-symbol"><section.icon size={20}/></span>
+        <span><strong>{category.label}</strong><small>{captions[category.id]}</small></span><ChevronRight size={17}/>
+      </button>
+    })}
+  </div>
+}
+
+function CalendarConnections({state, send}: {state:State;send:Send}) {
+  const sync=state.library?.calendarSync
+  const [dialog,setDialog]=useState<Parameters<Parameters<typeof CalendarAccounts>[0]['confirm']>[0]>()
+  return <div className="settings-content">
+    <Section title="Учётные записи календаря">
+      {sync?<CalendarAccounts view={sync} send={send} confirm={setDialog}/>:<p className="hint">Синхронизация недоступна.</p>}
+    </Section>
+    {dialog&&<Confirm title={dialog.title} variant={dialog.destructive?'danger':'primary'} confirm={dialog.action}
+      onCancel={()=>setDialog(undefined)} onConfirm={()=>{setDialog(undefined);dialog.run()}}>{dialog.body}</Confirm>}
+  </div>
+}
+
+function HubConnections({state,send,visit}: {state:State;send:Send;visit:(page:Page)=>void}) {
+  const profiles=state.profiles.filter(p=>throughHub(p))
+  return <div className="settings-content">
+    <Section title="AI Agent Hub" action={<Button variant="primary" disabled={state.audio.recording||state.generating}
+      onClick={()=>void send('hub:pair')}><Network size={16}/>Сопрячь</Button>}>
+      {profiles.length?profiles.map(profile=><div key={profile.id} className="setting-row"><div>
+        <strong>{profile.name}</strong><p>{profile.settings.llm_model||'Модель не выбрана'} · {availabilityLabels[profile.availability||'unknown']}</p>
+      </div><Button onClick={()=>visit('profiles')}>Модели и параметры</Button></div>):
+        <p className="hint">Hub не подключён. Прямые подключения к моделям доступны в категории AI.</p>}
+    </Section>
+  </div>
+}
 
 function Brand({collapsed = false, version}: {collapsed?: boolean;version?:string}) {
   const series=version?.match(/^\d+\.\d+/)?.[0]
@@ -114,6 +175,8 @@ function Assistant({state,send,question,setQuestion,request,openMemory,openCalen
     <div className="assistant-tools-bar">
       <Button variant="ghost" aria-expanded={toolsOpen} aria-controls="assistant-tools"
         onClick={()=>setToolsOpen(!toolsOpen)}><ChevronRight size={15}/>Панели и устройства</Button>
+      {state.documents&&<IconButton label="Прикрепить документ" disabled={state.generating||state.documents.busy||state.documents.items.length>=5}
+        onClick={()=>{setToolsOpen(true);void send('document:add')}}><Paperclip size={16}/></IconButton>}
       {tight&&!compact&&<Button variant="ghost" onClick={()=>void send('window:mode')}><Expand size={15}/>Компактный режим</Button>}
       {!toolsOpen&&state.stt?.state==='error'&&<span className="failed" role="status">{state.stt.message}</span>}
       {!toolsOpen&&state.ai?.state==='error'&&<span className="failed" role="status">{state.ai.message}</span>}
@@ -133,7 +196,11 @@ function Assistant({state,send,question,setQuestion,request,openMemory,openCalen
         <span>SYS: {captureLabel('sys',sourceState(state.config.system_audio_enabled,state.audio.sysOpen,state.audio.sysLevel,state.audio.recording))}</span>
       </div>}
     </div>
-    <div id="assistant-tools" className="assistant-tools" hidden={!toolsOpen}>
+    <div id="assistant-tools" className="assistant-tools" hidden={!toolsOpen} onKeyDown={event=>{
+      if(event.key==='Escape'&&!event.defaultPrevented&&!(event.target as HTMLElement).closest('[role=dialog]')){
+        event.stopPropagation();setToolsOpen(false)
+      }
+    }}>
     <ServiceStatus state={state} send={send}/>
     <ConversationWorkspace key={'workspace:'+state.activeProfile} state={state} send={send}/>
     <AgentContext state={state}/>
@@ -319,6 +386,7 @@ function Profiles({state,send}: {state:State;send:Send}) {
   const [draft,setDraft] = useState<Profile|null>(()=>activeProfile?clone(activeProfile):null)
   const [query,setQuery] = useState(''), [advanced,setAdvanced] = useState(false), [wizard,setWizard] = useState(false)
   const [confirm,setConfirm] = useState<{title:string;action:()=>void}|null>(null)
+  const [setup,setSetup]=useState(false)
   const original=state.profiles.find(p=>p.id===draft?.id)
   const gateway=state.profiles.find(p=>p.gateway)
   const prevSetup=useRef(state.gatewaySetup?.revision)
@@ -346,11 +414,20 @@ function Profiles({state,send}: {state:State;send:Send}) {
     }
   },[state.gatewaySetup?.revision])
   const dirty=!!draft&&JSON.stringify(draft.settings)!==JSON.stringify(original?.settings)||!!draft&&(draft.name!==original?.name||draft.scope!==original?.scope)
-  const edit = (profile:Profile) => { if(dirty) setConfirm({title:'Отменить несохранённые изменения?',action:()=>{setDraft(clone(profile));setConfirm(null)}});else setDraft(clone(profile)) }
+  const edit = (profile:Profile) => {
+    const open=()=>{setSetup(false);setDraft(clone(profile));setConfirm(null)}
+    if(dirty)setConfirm({title:'Отменить несохранённые изменения?',action:open});else open()
+  }
   const patch = (value:Partial<Profile>) => setDraft(previous=>previous?{...previous,...value}:null)
   const settings = (value:Partial<Profile['settings']>) => setDraft(previous=>previous?{...previous,settings:{...previous.settings,...value}}:null)
-  const create = () => {
-    const value:Profile={id:'',name:'Новый профиль',scope:'personal',provider:'openai',hasKey:false,models:[],checks:{},settings:{llm_api_type:'openai',llm_url:'http://127.0.0.1:8000/v1',llm_model:'',temperature:0.2,max_tokens:0,llm_timeout:90,connect_timeout:10,stream_answers:true}}
+  const create = (provider:string) => {
+    const local: Record<string,string> = {
+      openai:'http://127.0.0.1:8000/v1', ollama:'http://127.0.0.1:11434',
+      ollama_generate:'http://127.0.0.1:11434', openwebui:'http://127.0.0.1:3000',
+      rustingstrata:'http://127.0.0.1:8080/v1',
+    }
+    const value:Profile={id:'',name:providerName(provider),scope:'personal',provider,hasKey:false,models:[],checks:{},settings:{llm_api_type:provider,llm_url:local[provider]||'',llm_model:'',temperature:0.2,max_tokens:0,llm_timeout:90,connect_timeout:10,stream_answers:true}}
+    setSetup(true)
     setAdvanced(false)
     setDraft(value)
   }
@@ -373,7 +450,7 @@ function Profiles({state,send}: {state:State;send:Send}) {
     const ok = await send('profile:save', {id:draft.id||undefined, name:draft.name.trim(), scope:draft.scope,
       settings:{...draft.settings, llm_model:draft.settings.llm_model.trim(), llm_url:draft.settings.llm_url.trim()}})
     if (!ok) pendingNew.current = null
-    if (ok && draft.id) setDraft(null)
+    if (ok && draft.id) {setDraft(null);setSetup(false)}
   }
   return <div className="settings-frame profile-frame"><div className="settings-scroll"><div className="profiles-layout"><section className="profile-list"><header><h2>Подключения <span className="count">{state.profiles.length}</span></h2></header>
     <Button className="add-profile" variant="primary" onClick={add}><Plus size={16}/>Добавить подключение</Button>
@@ -385,6 +462,11 @@ function Profiles({state,send}: {state:State;send:Send}) {
         selected={draft?.id === p.id} active={p.id === state.activeProfile} onClick={() => edit(p)}/>)}</div>
     </section>
     <div className="profile-detail">{draft?<><div className="editor-heading"><div><span className="eyebrow">ПОДКЛЮЧЕНИЕ</span><h2>{draft.id?draft.name:'Новый AI-профиль'}</h2></div>{dirty&&<span className="badge dirty">Не сохранено</span>}</div>
+      {setup&&<div className="connection-progress" role="status">
+        {!draft.id?'Укажите адрес и способ авторизации, затем сохраните подключение.':
+          !listing?.models.length?'Если провайдер требует ключ, задайте его. Затем проверьте соединение и загрузите модели.':
+            'Выберите разговорную модель и сохраните профиль.'}
+      </div>}
       <div className="form-grid"><Field label="Название"><input value={draft.name} maxLength={80} onChange={e=>patch({name:e.target.value})}/></Field><Field label="Область"><Combo label="Область профиля" disabled={locked} value={draft.scope} options={[{id:'personal',label:'Личный'},{id:'work',label:'Рабочий'}]} onChange={scope=>patch({scope:scope as Profile['scope']})}/></Field>
       <Field label="Подключение"><Combo label="Способ подключения" disabled={locked} value={viaHub?'hub':'direct'}
         options={accessTypes} onChange={route=>{
@@ -413,7 +495,7 @@ function Profiles({state,send}: {state:State;send:Send}) {
       </>}
       <Section title="Модель" description={viaHub?'Модель назначается в Hub.':'Один ключ профиля для всех доступных моделей.'}
         action={<Button disabled={!draft.id||dirty||original?.availability==='busy'} title={dirty?'Сохраните профиль перед запросом моделей':undefined}
-          onClick={()=>void send('models:refresh',{id:draft.id})}><RefreshCw size={15}/>Обновить</Button>}>
+          onClick={()=>void send('models:refresh',{id:draft.id})}><RefreshCw size={15}/>{setup?'Проверить и загрузить модели':'Обновить'}</Button>}>
         <div className="form-grid">
           <Field label="Выбрать из списка"><Combo label="Список моделей" searchable value={draft.settings.llm_model}
             options={chatOptions(listing)} onChange={model=>settings({llm_model:model})}/></Field>
@@ -441,10 +523,14 @@ function Profiles({state,send}: {state:State;send:Send}) {
       <button className="advanced-toggle" onClick={()=>setAdvanced(!advanced)}><SlidersHorizontal size={15}/>Расширенные настройки<ChevronRight size={15} className={advanced?'rotated':''}/></button>{advanced&&<div className="advanced"><Field label="Подключение, сек"><input type="number" min={1} max={120} value={draft.settings.connect_timeout} onChange={e=>settings({connect_timeout:Number(e.target.value)})}/></Field>{draft.settings.llm_api_type==='openwebui'&&<Field label="ID существующего чата (необязательно)"><input value={draft.settings.openwebui_chat_id||''} onChange={e=>settings({openwebui_chat_id:e.target.value})}/></Field>}{draft.settings.llm_api_type==='ollama'&&<div className="setting-row"><div><strong>Рассуждения модели</strong><p>Могут увеличить задержку и расход токенов</p></div><Toggle label="Рассуждения Ollama" checked={!!draft.settings.ollama_think} onChange={v=>settings({ollama_think:v})}/></div>}</div>}</Section>
       {draft.id&&<Section title="Проверка возможностей" action={<Button disabled={dirty||unsupported||!draft.settings.llm_model.trim()||original?.availability==='busy'} onClick={()=>void send('connection:check',{id:draft.id})}><Activity size={15}/>Проверить API</Button>}><div className="profile-probes"><Button disabled={dirty} onClick={()=>void send('connection:probe',{id:draft.id})}>Доступность</Button><span>{availabilityLabels[original?.availability||'unknown']}</span></div><Checks checks={original?.checks||{}}/></Section>}
     </>:<div className="detail-empty"><Layers3 size={36}/><h2>AI-профили</h2><p>Выберите подключение в списке.</p></div>}</div></div></div>
-    {draft&&<div className="editor-footer">{draft.id&&<>{!pairedHub&&<IconButton label="Копировать профиль" onClick={()=>void send('profile:duplicate',{id:draft.id})}><Copy size={17}/></IconButton>}<IconButton label="Удалить профиль" disabled={state.profiles.length<2} onClick={()=>setConfirm({title:'Удалить профиль и его защищённый ключ?',action:()=>{void send('profile:delete',{id:draft.id});setDraft(null);setConfirm(null)}})}><Trash2 size={17}/></IconButton></>}<span className="spacer"/>{draft.id!==state.activeProfile&&draft.id&&<Button disabled={dirty||unsupported||state.audio.recording||!draft.settings.llm_model.trim()} onClick={()=>void send('profile:activate',{id:draft.id})}><Check size={15}/>Использовать</Button>}<Button onClick={()=>setDraft(null)}>Отмена</Button><Button variant="primary" disabled={!dirty||unsupported||!draft.name.trim()||!draft.settings.llm_url.trim()||!validGenerationLimit(draft.settings.max_tokens,viaHub?512:undefined)} onClick={()=>void save()}>Сохранить профиль</Button></div>}
+    {draft&&<div className="editor-footer">{draft.id&&<>{!pairedHub&&<IconButton label="Копировать профиль" onClick={()=>void send('profile:duplicate',{id:draft.id})}><Copy size={17}/></IconButton>}<IconButton label="Удалить профиль" disabled={state.profiles.length<2} onClick={()=>setConfirm({title:'Удалить профиль и его защищённый ключ?',action:()=>{void send('profile:delete',{id:draft.id});setDraft(null);setConfirm(null)}})}><Trash2 size={17}/></IconButton></>}<span className="spacer"/>{draft.id!==state.activeProfile&&draft.id&&<Button disabled={dirty||unsupported||state.audio.recording||!draft.settings.llm_model.trim()} onClick={()=>void send('profile:activate',{id:draft.id})}><Check size={15}/>Использовать</Button>}<Button onClick={()=>{setDraft(null);setSetup(false)}}>Отмена</Button><Button variant="primary" disabled={!dirty||unsupported||!draft.name.trim()||!draft.settings.llm_url.trim()||!validGenerationLimit(draft.settings.max_tokens,viaHub?512:undefined)} onClick={()=>void save()}>{setup&&!draft.id?'Сохранить подключение':'Сохранить профиль'}</Button></div>}
     {wizard&&<Dialog title="Добавить подключение" onClose={()=>setWizard(false)}>
       <div className="modal-content provider-options">
-        <Button onClick={()=>{setWizard(false);create()}}>Прямое подключение</Button>
+        <div className="provider-picker">
+          {providers.map(provider=><Button key={provider.id} onClick={()=>{setWizard(false);create(provider.id)}}>
+            <Layers3 size={16}/>{provider.label}
+          </Button>)}
+        </div>
         {!gateway&&<Button onClick={()=>{setWizard(false);void send('gateway:setup')}}>HTTPS-шлюз</Button>}
         <Button disabled={state.audio.recording||state.generating}
           onClick={()=>{setWizard(false);void send('hub:pair')}}>AI Agent Hub</Button>
@@ -459,13 +545,13 @@ function Audio({state,draft,setDraft,save,dirty,send}: ConfigPageProps & {send:S
   const locked=state.audio.recording||!!state.capture?.active
   const tracks=state.capture?.active&&!state.capture.paused?state.capture.sources:[]
   const update=(v:Partial<Config>)=>setDraft({...draft,...v})
-  return <div className="settings-content settings-frame"><div className="settings-scroll"><Section title="Источники звука" description="Источники включаются независимо. Меняйте устройства до начала записи." action={<Button disabled={locked} onClick={()=>void send('devices:refresh')}><RefreshCw size={15}/>Устройства</Button>}>
+  return <div className="settings-content settings-frame"><div className="settings-scroll"><STTProfiles key={state.activeProfile} state={state} send={send}/><details className="audio-device-settings"><summary>Устройства захвата</summary><Section title="Источники звука" description="Источники включаются независимо. Меняйте устройства до начала записи." action={<Button disabled={locked} onClick={()=>void send('devices:refresh')}><RefreshCw size={15}/>Устройства</Button>}>
     <div className="setting-row"><div><strong><Mic size={16}/> Микрофон</strong><p>{state.audio.micOpen?'Поток открыт':tracks.includes('mic')?'Запись встречи':'Захват выключен'}</p></div><Meter value={tracks.includes('mic')?state.capture!.micLevel:state.audio.micLevel}/><Toggle label="MIC в настройках" checked={draft.mic_enabled} disabled={locked} onChange={v=>update({mic_enabled:v})}/></div>
     <Field label="Устройство микрофона"><Combo searchable label="Аудиовход" value={String(draft.input_device??'auto')} disabled={locked} options={[{id:'auto',label:'Системное устройство по умолчанию'},...state.devices.inputs.map(d=>({id:String(d.id),label:d.name}))]} onChange={id=>update({input_device:id==='auto'?null:Number(id)})}/></Field>
     <div className="setting-row"><div><strong><Monitor size={16}/> Системный звук</strong><p>{state.audio.sysOpen?'WASAPI loopback открыт':tracks.includes('sys')?'Запись встречи':'Захват выключен'}</p></div><Meter value={tracks.includes('sys')?state.capture!.sysLevel:state.audio.sysLevel}/><Toggle label="SYS в настройках" checked={draft.system_audio_enabled} disabled={locked} onChange={v=>update({system_audio_enabled:v})}/></div>
     <Field label="Устройство loopback"><Combo searchable label="Аудиовыход loopback" disabled={locked} value={String(draft.system_audio_device??'auto')} options={[{id:'auto',label:'Автоматический WASAPI loopback'},...state.devices.loopbacks.map(d=>({id:String(d.id),label:d.name}))]} onChange={id=>update({system_audio_device:id==='auto'?null:Number(id)})}/></Field>
     <p className="inline-note"><Headphones size={15}/> SYS слышит выбранное устройство вывода. Предупредите участников о записи.</p></Section>
-    <STTProfiles key={state.activeProfile} state={state} send={send}/>
+    </details>
     {!state.sttProfiles&&<Section title="Распознавание речи" description="Whisper работает отдельно от приложения."><ServiceStatus state={state} send={send} check/><Field label="Whisper endpoint"><input value={draft.whisper_url} onChange={e=>update({whisper_url:e.target.value})}/></Field><div className="form-grid"><Field label="Язык"><input value={draft.language} placeholder="ru" onChange={e=>update({language:e.target.value})}/></Field><Field label="Live-фрагмент, сек"><input type="number" min={1} max={30} value={draft.live_chunk_seconds} onChange={e=>update({live_chunk_seconds:Number(e.target.value)})}/></Field></div><div className="setting-row"><div><strong>Live-распознавание</strong><p>Промежуточный текст во время записи; полный результат после остановки</p></div><Toggle label="Live-распознавание" checked={draft.live_transcription} onChange={v=>update({live_transcription:v})}/></div></Section>}
     </div>
     {(dirty||!state.sttProfiles)&&<SaveBar dirty={dirty} disabled={locked} save={save} reset={()=>setDraft(clone(state.config))}/>}</div>
@@ -503,6 +589,9 @@ export function Workspace({state,send}: {state:State;send:Send}) {
   const [visitUpdates,setVisitUpdates]=useState(false)
   const [updatesNavigation,setUpdatesNavigation]=useState(0)
   const [page,setPage]=useState<Page>('assistant'),[question,setQuestion]=useState(state.question),[draft,setDraft]=useState(clone(state.config))
+  const inConnections=page==='connections'||connectionOrder.includes(page)
+  const rootPage=inConnections?'connections':page==='diagnostics'?'settings':page
+
   const previousConfig=useRef(JSON.stringify(state.config)), editing=useRef(false), questionRef=useRef(question)
   const dirty=JSON.stringify(draft)!==JSON.stringify(state.config), compact=state.ui.mode==='compact'
   questionRef.current=question
@@ -543,7 +632,7 @@ export function Workspace({state,send}: {state:State;send:Send}) {
   const current=pages.find(p=>p.id===page)!
   const save=async()=>{if(await send('settings:save',draft))setDraft(clone(draft))}
   return <><div className={`app-shell ${state.ui.collapsed?'collapsed':''} ${compact?'compact':''}`}>
-    {!compact&&<aside className="sidebar"><Brand collapsed={state.ui.collapsed} version={state.about?.version}/><nav aria-label="Основная навигация">{pages.map(item=><TooltipButton key={item.id} aria-current={page===item.id?'page':undefined} title={item.title} aria-label={item.title} className={page===item.id?'active':''} onClick={()=>setPage(item.id)}><item.icon size={19}/><span>{item.title}</span>{dirty&&['settings','audio'].includes(item.id)&&<i className="dirty-dot"/>}</TooltipButton>)}</nav><div className="sidebar-bottom"><TooltipButton className="collapse-button" title={state.ui.collapsed?'Развернуть навигацию':'Свернуть навигацию'} onClick={()=>void send('ui:update',{collapsed:!state.ui.collapsed})} aria-label={state.ui.collapsed?'Развернуть навигацию':'Свернуть навигацию'}>{state.ui.collapsed?<PanelLeftOpen size={18}/>:<PanelLeftClose size={18}/>}<span>Свернуть панель</span></TooltipButton></div></aside>}
+    {!compact&&<aside className="sidebar"><Brand collapsed={state.ui.collapsed} version={state.about?.version}/><nav aria-label="Основная навигация">{mainPages.map(item=><TooltipButton key={item.id} aria-current={rootPage===item.id?'page':undefined} title={item.title} aria-label={item.title} className={rootPage===item.id?'active':''} onClick={()=>setPage(item.id)}><item.icon size={19}/><span>{item.title}</span>{dirty&&['settings','connections'].includes(item.id)&&<i className="dirty-dot"/>}</TooltipButton>)}</nav><div className="sidebar-bottom"><TooltipButton className="collapse-button" title={state.ui.collapsed?'Развернуть навигацию':'Свернуть навигацию'} onClick={()=>void send('ui:update',{collapsed:!state.ui.collapsed})} aria-label={state.ui.collapsed?'Развернуть навигацию':'Свернуть навигацию'}>{state.ui.collapsed?<PanelLeftOpen size={18}/>:<PanelLeftClose size={18}/>}<span>Свернуть панель</span></TooltipButton></div></aside>}
     <main className="main-area"><header className="page-header"><div>{compact?<Brand collapsed/>:<><h1>{current.title}</h1><p>{current.subtitle}</p></>}</div><div className="header-actions">{!compact&&(page==='settings'||(state.firstRun&&!state.ui.onboardingDone))&&<IconButton label="Мастер настройки" onClick={()=>setFirstRunOpen(true)}><Settings2 size={18}/></IconButton>}
       {state.updates&&<IconButton label={updateVersion?'Центр обновлений. Доступна '+updateVersion:'Центр обновлений'} onClick={openUpdates}
         className="update-icon"><ArrowDownToLine size={17}/>{updateVersion&&<i className="update-dot" aria-hidden="true"/>}</IconButton>}
@@ -552,11 +641,20 @@ export function Workspace({state,send}: {state:State;send:Send}) {
         <Button onClick={openUpdates}>Что нового</Button><Button onClick={dismissUpdate}>Позже</Button>
       </div></div>}
       {state.capture?.active&&<RecordingBar capture={state.capture} send={send} visit={()=>{setPage('meetings');if(compact)void send('window:mode')}}/>}
-      {(page==='assistant'||compact)&&(!active?<div className="connection-bar"><span>AI не настроен</span><Button onClick={()=>{setPage('profiles');if(compact)void send('window:mode')}}>Подключить AI</Button></div>:<div className="connection-bar"><Combo label="Активный AI-профиль" value={state.activeProfile} disabled={state.audio.recording||state.capture?.active} options={[{id:'',label:'Без AI'},...state.profiles.filter(p=>p.id===state.activeProfile||(p.settings.llm_model.trim()&&!blockedModel(p,p.settings.llm_model))).map(p=>({id:p.id,label:p.name,description:`${throughHub(p)?'AI Agent Hub':providerName(p.provider)} · ${p.scope==='work'?'рабочий':'личный'} · ${availabilityLabels[p.availability||'unknown']}`}))]} onChange={id=>void send('profile:activate',{id})}/><Combo label="Активная модель" searchable value={active.settings.llm_model} disabled={state.audio.recording||state.capture?.active} options={chatOptions(active)} onChange={model=>void send('model:select',{model})}/><Connection state={state}/><IconButton label="Проверить подключение" onClick={()=>void send('connection:probe')} disabled={state.connection.state==='busy'}><RefreshCw size={16} className={state.connection.state==='busy'?'spin':''}/></IconButton></div>)}
-      {state.error&&<div className="error-banner" role="alert"><XCircle size={18}/><span>{state.error.message}</span>{state.error.retry&&<Button onClick={()=>void send('error:retry')}>Повторить</Button>}<IconButton label="Скрыть ошибку" onClick={()=>void send('error:dismiss')}><X size={16}/></IconButton></div>}
+      {(page==='assistant'||compact)&&(!active?<div className="connection-bar"><span>AI не настроен</span><Button onClick={()=>{setPage('profiles');if(compact)void send('window:mode')}}>Подключить AI</Button></div>:<div className="connection-bar"><Combo label="Активный AI-профиль" value={state.activeProfile} disabled={state.audio.recording||state.capture?.active} options={[{id:'',label:'Без AI'},...state.profiles.filter(p=>p.id===state.activeProfile||(p.settings.llm_model.trim()&&!blockedModel(p,p.settings.llm_model))).map(p=>({id:p.id,label:p.name,description:`${throughHub(p)?'AI Agent Hub':providerName(p.provider)} · ${p.scope==='work'?'рабочий':'личный'} · ${availabilityLabels[p.availability||'unknown']}`}))]} onChange={id=>void send('profile:activate',{id})}/><Combo label="Активная модель" searchable value={active.settings.llm_model} disabled={state.audio.recording||state.capture?.active} options={chatOptions(active)} onChange={model=>void send('model:select',{model})}/>{aiReady?<Connection state={state}/>:<Button variant="ghost" onClick={()=>{setPage('profiles');if(compact)void send('window:mode')}}>Выбрать модель</Button>}<IconButton label="Проверить подключение" onClick={()=>void send('connection:probe')} disabled={state.connection.state==='busy'}><RefreshCw size={16} className={state.connection.state==='busy'?'spin':''}/></IconButton></div>)}
+      {state.error&&<div className="error-banner" role="alert"><XCircle size={18}/><span>{state.error.message}</span><Button variant="ghost" onClick={()=>{setPage('diagnostics');if(compact)void send('window:mode')}}>Диагностика</Button>{state.error.retry&&<Button onClick={()=>void send('error:retry')}>Повторить</Button>}<IconButton label="Скрыть ошибку" onClick={()=>void send('error:dismiss')}><X size={16}/></IconButton></div>}
+      {!compact&&inConnections&&page!=='connections'&&<nav className="section-navigation" aria-label="Категории подключений">
+        <IconButton label="Все подключения" onClick={()=>setPage('connections')}><ArrowLeft size={17}/></IconButton>
+        {connectionCategories.map(category=><Button key={category.id} aria-current={page===category.id?'page':undefined}
+          variant={page===category.id?'primary':'ghost'} onClick={()=>setPage(category.id)}>{category.label}</Button>)}
+      </nav>}
+      {!compact&&rootPage==='settings'&&<nav className="section-navigation" aria-label="Разделы настроек">
+        <Button variant={page==='settings'?'primary':'ghost'} onClick={()=>setPage('settings')}>Общие</Button>
+        <Button variant={page==='diagnostics'?'primary':'ghost'} onClick={()=>setPage('diagnostics')}>Диагностика</Button>
+      </nav>}
       <div className={`page-content ${page==='assistant'||compact?'is-assistant':''}`} onFocusCapture={e=>{if((e.target as HTMLElement).tagName==='TEXTAREA')editing.current=true}} onBlurCapture={e=>{if((e.target as HTMLElement).tagName==='TEXTAREA')editing.current=false}}>
         {state.library&&<Meetings key={state.activeProfile} visible={page==='meetings'&&!compact} calendarFocus={calendarFocus} state={state} send={send}/>}
-        {(page==='assistant'||compact)?<Assistant state={state} send={send} question={question} setQuestion={setQuestion} request={request} openMemory={()=>{setPage('meetings');if(compact)void send('window:mode')}} openCalendar={id=>{setCalendarFocus({id});setPage('meetings');if(compact)void send('window:mode');void send('library:calendarPrepare',{id})}}/>:page==='meetings'?null:page==='memory'?<MeetingMemory key={state.activeProfile} state={state} send={send} visit={()=>setPage('meetings')}/>:page==='profiles'?<Profiles state={state} send={send}/>:page==='audio'?<Audio state={state} draft={draft} setDraft={setDraft} dirty={dirty} save={()=>void save()} send={send}/>:page==='settings'?<Settings key={updatesNavigation} state={state} draft={draft} setDraft={setDraft} dirty={dirty} save={()=>void save()} send={send}/>:page==='voice'&&state.speech?<Voice key={state.activeProfile} speech={state.speech} send={send} inputs={state.devices.inputs} mic={state.config.input_device} meeting={state.audio.recording||!!state.capture?.active}/>:page==='mcp'?<Integrations key={state.activeProfile} state={state} send={send}/>:page==='history'?<HistoryPanel state={state} send={send} onOpen={()=>setPage('assistant')}/>:<Diagnostics state={state} send={send}/>}
+        {(page==='assistant'||compact)?<Assistant state={state} send={send} question={question} setQuestion={setQuestion} request={request} openMemory={()=>{setPage('meetings');if(compact)void send('window:mode')}} openCalendar={id=>{setCalendarFocus({id});setPage('meetings');if(compact)void send('window:mode');void send('library:calendarPrepare',{id})}}/>:page==='meetings'?null:page==='memory'?<MeetingMemory key={state.activeProfile} state={state} send={send} visit={()=>setPage('meetings')}/>:page==='connections'?<Connections state={state} visit={setPage}/>:page==='calendar-connections'?<CalendarConnections state={state} send={send}/>:page==='hub'?<HubConnections state={state} send={send} visit={setPage}/>:page==='profiles'?<Profiles state={state} send={send}/>:page==='audio'?<Audio state={state} draft={draft} setDraft={setDraft} dirty={dirty} save={()=>void save()} send={send}/>:page==='settings'?<Settings key={updatesNavigation} state={state} draft={draft} setDraft={setDraft} dirty={dirty} save={()=>void save()} send={send}/>:page==='voice'&&state.speech?<Voice key={state.activeProfile} speech={state.speech} send={send} inputs={state.devices.inputs} mic={state.config.input_device} meeting={state.audio.recording||!!state.capture?.active}/>:page==='mcp'?<Integrations key={state.activeProfile} state={state} send={send}/>:page==='history'?<HistoryPanel state={state} send={send} onOpen={()=>setPage('assistant')}/>:<Diagnostics state={state} send={send}/>}
       </div><footer className="status-bar"><span className={`dot ${state.audio.recording||archive?'recording':''}`}/><span title={captureStatus}>{captureStatus}</span><div className="spacer"/><span className={state.audio.micOpen||archive?.sources.includes('mic')?'source-active':''}>MIC</span><span className={state.audio.sysOpen||archive?.sources.includes('sys')?'source-active':''}>SYS</span></footer></main>
   </div>{firstRunOpen&&<FirstRun state={state} visit={setPage} close={done=>{setFirstRunOpen(false);if(done)void send('ui:update',{onboardingDone:true})}}/>}
   {memoryConsent&&<Confirm title={state.answerSource==='sources'||state.answerSource==='copilot'?

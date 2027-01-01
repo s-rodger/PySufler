@@ -12,8 +12,6 @@ import keyboard
 import numpy as np
 import requests
 import sounddevice as sd
-from scipy.io import wavfile
-from scipy.signal import resample_poly
 
 from config_manager import data_path, load_config
 
@@ -223,6 +221,8 @@ def save_history_entry(settings, path, text):
 
 def audio_to_wav_bytes(audio, sample_rate):
     buffer = io.BytesIO()
+    from scipy.io import wavfile
+
     wavfile.write(buffer, sample_rate, audio)
     buffer.seek(0)
     return buffer
@@ -316,6 +316,8 @@ def resample_audio(audio, source_rate, target_rate):
     gcd = np.gcd(int(source_rate), int(target_rate))
     up = int(target_rate // gcd)
     down = int(source_rate // gcd)
+    from scipy.signal import resample_poly
+
     resampled = resample_poly(audio.astype(np.float32), up, down, axis=0)
     if np.issubdtype(audio.dtype, np.integer):
         return np.clip(resampled, -32768, 32767).astype(np.int16)
