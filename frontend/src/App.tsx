@@ -502,7 +502,7 @@ function Profiles({state,send,initialProvider}: {state:State;send:Send;initialPr
         : <Field label="Провайдер"><Combo label="Тип провайдера" disabled={locked} value={draft.settings.llm_api_type}
           options={draft.gateway ? [{id:'corporate', label:'LiteLLM · OpenAI API'}, {id:'openai', label:'OpenAI-compatible'}] : providers}
           onChange={type=>{if(type!==draft.settings.llm_api_type)settings({llm_api_type:type, llm_url:'', llm_model:'', openwebui_chat_id:''})}}/></Field>}
-      <Field label={viaHub?'Адрес Hub':'Базовый URL'} help={viaHub?'Локальный HTTP или защищённый HTTPS.':'Адрес API без ключа и параметров.'}>
+      <Field label={viaHub?'Адрес Hub':'Адрес сервера'} help={viaHub?'Локальный HTTP или защищённый HTTPS.':'Адрес API без ключа и параметров.'}>
         <input aria-label="Адрес AI" readOnly={locked} placeholder={viaHub?'URL AI Agent Hub':'URL провайдера'}
           value={draft.settings.llm_url} onChange={e=>settings({llm_url:e.target.value})}/></Field>
       <Field label="Авторизация"><Combo label="Способ авторизации" value={draft.settings.auth_method||'bearer'}
@@ -517,7 +517,7 @@ function Profiles({state,send,initialProvider}: {state:State;send:Send;initialPr
         : locked && <p className="hint profile-help">Ключ привязан к адресу. Для смены провайдера или адреса удалите ключ и задайте его заново.</p>}
       <div className="secret-card"><ShieldCheck size={22}/><div><strong>{(original||draft).hasKey?'Ключ защищён Windows DPAPI':'API-ключ не задан'}</strong><p>Хранение в DPAPI для вашей учётной записи Windows.</p></div><Button disabled={!draft.id||dirty} title={!draft.id?'Сначала сохраните профиль':undefined} onClick={()=>void (draft.gateway?send('gateway:setup'):send('secret:edit',{id:draft.id}))}>{draft.gateway?'Настроить шлюз':(original||draft).hasKey?'Изменить':'Задать ключ'}</Button>{(original||draft).hasKey&&<IconButton label="Удалить ключ" onClick={()=>setConfirm({title:'Удалить ключ этого профиля?',action:()=>{void send('secret:remove',{id:draft.id});setConfirm(null)}})}><Trash2 size={16}/></IconButton>}</div>
       </>}
-      <Field label="Таймаут подключения, сек"><input type="number" min={1} max={120} value={draft.settings.connect_timeout} onChange={e=>settings({connect_timeout:Number(e.target.value)})}/></Field>
+      <Field label="Подключение, с" help="Сколько ждать установления соединения с сервером."><input type="number" min={1} max={120} value={draft.settings.connect_timeout} onChange={e=>settings({connect_timeout:Number(e.target.value)})}/></Field>
       </EditorPanel>
       <EditorPanel value="model">
       <Section title="Каталог моделей" description={viaHub?'Модель назначается в Hub.':undefined}
@@ -526,7 +526,7 @@ function Profiles({state,send,initialProvider}: {state:State;send:Send;initialPr
         <div className="form-grid">
           <Field label="Выбрать из списка"><Combo label="Список моделей" searchable value={draft.settings.llm_model}
             options={chatOptions(listing)} onChange={model=>settings({llm_model:model})}/></Field>
-          {!pairedHub&&<Field label="Или указать model ID вручную"><input aria-label="ID модели" placeholder="Точный идентификатор модели"
+          {!pairedHub&&<Field label="Указать модель вручную"><input aria-label="ID модели" placeholder="Точный идентификатор модели"
             value={draft.settings.llm_model} onChange={e=>settings({llm_model:e.target.value})}/></Field>}
         </div>
         <ModelCatalog profile={listing} selected={draft.settings.llm_model} select={model=>settings({llm_model:model})}/>
@@ -535,10 +535,10 @@ function Profiles({state,send,initialProvider}: {state:State;send:Send;initialPr
       {draft.id&&<Section title="Проверка возможностей" action={<Button disabled={dirty||unsupported||!draft.settings.llm_model.trim()||original?.availability==='busy'} onClick={()=>void send('connection:check',{id:draft.id})}><Activity size={15}/>Проверить API</Button>}><div className="profile-probes"><Button disabled={dirty} onClick={()=>void send('connection:probe',{id:draft.id})}>Доступность</Button><span>{availabilityLabels[original?.availability||'unknown']}</span></div><Checks checks={original?.checks||{}}/></Section>}
       </EditorPanel>
       <EditorPanel value="answer">
-      <Section title="Параметры ответа"><div className="form-grid"><Field label="Температура"><input type="number" min={0} max={2} step={0.1} value={draft.settings.temperature} onChange={e=>settings({temperature:Number(e.target.value)})}/></Field><Field label="Ожидание данных, сек"><input type="number" min={5} max={1200} value={draft.settings.llm_timeout} onChange={e=>settings({llm_timeout:Number(e.target.value)})}/></Field></div><GenerationLimit key={draft.id+':'+draft.settings.llm_api_type} value={draft.settings.max_tokens}
+      <Section title="Параметры ответа"><div className="form-grid"><Field label="Разнообразие ответа" help="Температура генерации. Чем выше значение, тем разнообразнее формулировки."><input type="number" min={0} max={2} step={0.1} value={draft.settings.temperature} onChange={e=>settings({temperature:Number(e.target.value)})}/></Field><Field label="Ожидание данных, сек"><input type="number" min={5} max={1200} value={draft.settings.llm_timeout} onChange={e=>settings({llm_timeout:Number(e.target.value)})}/></Field></div><GenerationLimit key={draft.id+':'+draft.settings.llm_api_type} value={draft.settings.max_tokens}
         maximum={viaHub?512:undefined} change={max_tokens=>settings({max_tokens})}/><div className="setting-row"><div><strong>Потоковый ответ</strong></div><Toggle label="Потоковая генерация" checked={draft.settings.stream_answers} onChange={v=>settings({stream_answers:v})}/></div>
       <div className="setting-row"><div><strong>Ответ для устной речи</strong></div><Toggle title="Короткие фразы без сложной разметки. Озвучивание включается отдельно." label="Ответ для устной речи" checked={!!draft.settings.spoken_answers} onChange={spoken_answers=>settings({spoken_answers})}/></div>
-      {draft.settings.llm_api_type==='openai'&&<Field label="Бюджет рассуждений API" help="Режимы none и low требуют поддержки reasoning_effort и max_completion_tokens на сервере.">
+      {draft.settings.llm_api_type==='openai'&&<Field label="Глубина рассуждений" help="Режимы none и low требуют поддержки reasoning_effort и max_completion_tokens на сервере.">
         <select value={draft.settings.openai_reasoning||''} onChange={e=>settings({openai_reasoning:e.target.value as ''|'none'|'low'})}>
           <option value="">По умолчанию у провайдера</option><option value="none">Отключить, если поддерживается</option><option value="low">Низкий</option>
         </select></Field>}

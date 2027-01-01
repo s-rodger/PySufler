@@ -74,9 +74,9 @@ describe('Stage3 STT profiles', () => {
     const state=fixture(),send=sender();render(<STTProfiles state={state} send={send}/>);
     click('Рабочая речь · Активный'); fireEvent.mouseDown(screen.getByRole('tab',{name:'Распознавание'}),{button:0});
     fireEvent.change(screen.getByLabelText('Модель STT'),{target:{value:'turbo'}});
-    click('VAD профиля');fireEvent.click(screen.getByRole('option',{name:'Выключен'}));
+    click('Определение речи');fireEvent.click(screen.getByRole('option',{name:'Выключен'}));
     fireEvent.mouseDown(screen.getByRole('tab',{name:'Производительность'}),{button:0});
-    fireEvent.change(screen.getByLabelText('Таймаут STT, сек'),{target:{value:'180'}});
+    fireEvent.change(screen.getByLabelText('Ожидание распознавания, с'),{target:{value:'180'}});
     click('Сохранить STT-профиль');
     await waitFor(() => expect(send).toHaveBeenCalledWith('stt:save',{...state.sttProfiles!.profiles[0],settings:{...state.sttProfiles!.profiles[0].settings,stt_model:'turbo',stt_timeout:180,stt_vad:false}}));
     expect(send.mock.calls.some(c => c[0] === 'settings:save')).toBe(false);
@@ -86,7 +86,7 @@ describe('Stage3 STT profiles', () => {
     click('TinyASR Local');click('Сохранить STT-профиль');
     await screen.findByRole('alert');
     expect((screen.getByLabelText('Название STT-профиля') as HTMLInputElement).value).toBe('TinyASR Local');
-    expect(screen.queryByLabelText('Endpoint STT-профиля')).toBeNull();
+    expect(screen.queryByLabelText('Адрес сервера')).toBeNull();
     expect(send).toHaveBeenCalledWith('stt:save',expect.objectContaining({id:'',scope:'work',settings:expect.objectContaining({stt_api_type:'tinyasr_local',stt_vad:null,stt_processing_mode:'live'})}));
   });
   it('selects and deletes profiles with explicit delete confirmation', async () => {
@@ -115,11 +115,11 @@ describe('Stage3 STT profiles', () => {
     fireEvent.mouseDown(screen.getByRole('tab',{name:'Распознавание'}),{button:0})
     expect(screen.getByText(/Промежуточный текст появляется во время записи/)).toBeTruthy()
     fireEvent.mouseDown(screen.getByRole('tab',{name:'Производительность'}),{button:0})
-    fireEvent.change(screen.getByLabelText('Буфер STT, сек'), {target:{value:'30'}})
+    fireEvent.change(screen.getByLabelText('Хранить звук, с'), {target:{value:'30'}})
     fireEvent.change(screen.getByLabelText('Подключение, сек'), {target:{value:'7'}})
-    fireEvent.change(screen.getByLabelText('Окно фразы, сек'), {target:{value:'6'}})
+    fireEvent.change(screen.getByLabelText('Длительность фразы, с'), {target:{value:'6'}})
     fireEvent.mouseDown(screen.getByRole('tab',{name:'Распознавание'}),{button:0})
-    const toggle=screen.getByRole('switch',{name:'Live в STT-профиле'})
+    const toggle=screen.getByRole('switch',{name:'Распознавание во время записи'})
     fireEvent.click(toggle)
     expect(screen.getByText(/остановится через 30 с/)).toBeTruthy()
     fireEvent.click(toggle)
@@ -135,8 +135,8 @@ describe('Stage3 STT profiles', () => {
     click('Рабочая речь · Активный');
     expect((screen.getByRole('button',{name:'Область STT-профиля'}) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.mouseDown(screen.getByRole('tab',{name:'Распознавание'}),{button:0});
-    click('VAD профиля');fireEvent.click(screen.getByRole('option',{name:'По умолчанию на сервере'}));
-    fireEvent.click(screen.getByRole('switch',{name:'Live в STT-профиле'}));click('Сохранить STT-профиль');
+    click('Определение речи');fireEvent.click(screen.getByRole('option',{name:'По умолчанию на сервере'}));
+    fireEvent.click(screen.getByRole('switch',{name:'Распознавание во время записи'}));click('Сохранить STT-профиль');
     await waitFor(() => expect(send).toHaveBeenCalledWith('stt:save',expect.objectContaining({scope:'work',settings:expect.objectContaining({stt_vad:null,live_transcription:false,stt_processing_mode:'final'})})));
   });
 })

@@ -161,7 +161,7 @@ export function STTProfiles({state, send}: {state: State; send: Send}) {
               else update({stt_api_type:'whisper',stt_diarize:false,whisper_url:'',stt_model:'whisper-1'})
             }}/>
         </Field>
-        {!local&&<Field label="Endpoint STT-профиля"><input required type="url" value={draft.settings.whisper_url} onChange={e => update({whisper_url: e.target.value})}/></Field>}
+        {!local&&<Field label="Адрес сервера" help="Полный адрес маршрута распознавания вашего сервера, например https://speech.example.com/v1/audio/transcriptions."><input required type="url" value={draft.settings.whisper_url} onChange={e => update({whisper_url: e.target.value})}/></Field>}
         {idp&&<Field label="Выделенный ключ STT" hint={draft.hasKey?'Ключ сохранён. Поле пустое до замены.':'Ключ сохранится через DPAPI. Прежняя привязка совместима с ключом того же рабочего шлюза.'}>
           <div className="profile-secret"><input aria-label="Выделенный ключ STT" type="password" autoComplete="new-password" value={key??''} onChange={e=>setKey(e.target.value)}/>
           {!!draft.hasKey&&<Button type="button" onClick={()=>setKey('')}>Очистить ключ</Button>}</div>
@@ -178,9 +178,9 @@ export function STTProfiles({state, send}: {state: State; send: Send}) {
           {local||localLive?<Combo label="Язык STT" value={draft.settings.language} options={languages(selectedModel)} onChange={language=>update({language})}/>:<input disabled={idp} required value={idp?'Авто':draft.settings.language} onChange={e => update({language:e.target.value})}/>}
         </Field>
         </div>
-        <div className="setting-row"><div><strong>Live-распознавание профиля</strong><p>{draft.settings.live_transcription ? 'Промежуточный текст появляется во время записи. После «Стоп» обрабатывается остаток речи.' : `Суфлёр остановится через ${draft.settings.stt_buffer_seconds} с. На запись встречи в библиотеке этот лимит не действует.`}</p></div><Toggle label="Live в STT-профиле" checked={draft.settings.live_transcription} disabled={locked} onChange={live_transcription => update({live_transcription,stt_processing_mode:live_transcription ? 'live' : 'final'})}/></div>
-        {!tiny&&!local&&<div className="setting-row"><div><strong>Диаризация встреч</strong><p>{idp?'Включайте только для модели с поддержкой diarize.':'Включите, если STT возвращает метки спикеров. Аудио уйдёт одним файлом. При выключенной настройке запись обрабатывается частями.'}</p></div><Toggle label="Диаризация встреч" checked={!!draft.settings.stt_diarize} onChange={stt_diarize=>update({stt_diarize})}/></div>}
-        {!idp&&!tiny&&!local&&<Field label="Детектор речи VAD"><Combo label="VAD профиля" value={draft.settings.stt_vad == null ? 'default' : String(draft.settings.stt_vad)} disabled={locked} options={[{id:'default',label:'По умолчанию на сервере'},{id:'true',label:'Включён'},{id:'false',label:'Выключен'}]} onChange={value => update({stt_vad:value === 'default' ? null : value === 'true'})}/></Field>}
+        <div className="setting-row"><div><strong>Распознавание во время записи</strong><p>{draft.settings.live_transcription ? 'Промежуточный текст появляется во время записи. После «Стоп» обрабатывается остаток речи.' : `Суфлёр остановится через ${draft.settings.stt_buffer_seconds} с. На запись встречи в библиотеке этот лимит не действует.`}</p></div><Toggle label="Распознавание во время записи" checked={draft.settings.live_transcription} disabled={locked} onChange={live_transcription => update({live_transcription,stt_processing_mode:live_transcription ? 'live' : 'final'})}/></div>
+        {!tiny&&!local&&<div className="setting-row"><div><strong>Разделять спикеров</strong><p>{idp?'Аудио отправляется на настроенный сервер.':'При включении аудио отправляется на сервер одним файлом.'}</p></div><Toggle title="Требуется модель, которая возвращает метки участников. При выключенной настройке запись обрабатывается частями." label="Разделять спикеров" checked={!!draft.settings.stt_diarize} onChange={stt_diarize=>update({stt_diarize})}/></div>}
+        {!idp&&!tiny&&!local&&<Field label="Определение речи" help="Детектор голосовой активности (VAD) на сервере Whisper."><Combo label="Определение речи" value={draft.settings.stt_vad == null ? 'default' : String(draft.settings.stt_vad)} disabled={locked} options={[{id:'default',label:'По умолчанию на сервере'},{id:'true',label:'Включён'},{id:'false',label:'Выключен'}]} onChange={value => update({stt_vad:value === 'default' ? null : value === 'true'})}/></Field>}
         {!idp&&!tiny&&!local&&<div className="form-grid">
           <Field label="Передача словаря для встреч" hint="Включайте только для документированного параметра вашего STT. Отправка подтверждается в карточке встречи.">
             <Combo label="Подсказки словаря" value={draft.settings.stt_hint||''} options={[{id:'',label:'Локальные предложения'},{id:'prompt',label:'Подсказка prompt'},{id:'hotwords',label:'Список hotwords'}]}
@@ -189,8 +189,8 @@ export function STTProfiles({state, send}: {state: State; send: Send}) {
           <div className="setting-row"><div><strong>Временные метки слов</strong></div>
             <Toggle title="Требуется поддержка timestamp_granularities со стороны API." label="Временные метки слов" checked={!!draft.settings.stt_word_times} onChange={v=>update({stt_word_times:v})}/></div>
         </div>}
-        {(local||localLive)&&<div className="setting-row"><div><strong>Локальные подсказки словаря</strong><p>Передаёт однозначные термины декодеру TinyASR на этом устройстве. Идентификаторы задач остаются правилами постобработки.</p></div>
-          <Toggle label="Локальные подсказки словаря" checked={!!draft.settings.stt_local_context} onChange={stt_local_context=>update({stt_local_context})}/></div>}
+        {(local||localLive)&&<div className="setting-row"><div><strong>Подсказывать термины распознаванию</strong><p>Передаёт однозначные термины декодеру TinyASR на этом устройстве. Идентификаторы задач остаются правилами постобработки.</p></div>
+          <Toggle label="Подсказывать термины распознаванию" checked={!!draft.settings.stt_local_context} onChange={stt_local_context=>update({stt_local_context})}/></div>}
         {dictionary&&<section className="editor-group">
           <h3>Словарь коррекции TinyASR</h3>
           <Field label="Правила TinyASR" help="Формат «как распознано = верный термин | контекст». Для неоднозначных слов и номеров нужен контекст в той же фразе.">
@@ -212,12 +212,12 @@ export function STTProfiles({state, send}: {state: State; send: Send}) {
         <div className="form-grid">
           {(local||localLive)&&<Field label="Потоки CPU"><input required type="number" min={1} max={8} value={draft.settings.stt_local_threads??4} onChange={e=>update({stt_local_threads:Number(e.target.value)})}/></Field>}
           {([
-            {key:'stt_connect_timeout',label:'Подключение, сек',max:120,initial:10},
-            {key:'stt_timeout',label:'Таймаут STT, сек',max:3600,initial:120},
-            {key:'chunk_seconds',label:'Окно фразы, сек',max:120,initial:8},
-            {key:'live_chunk_seconds',label:'Live-фрагмент профиля, сек',max:30,initial:2},
-            {key:'stt_buffer_seconds',label:'Буфер STT, сек',max:3600,initial:120}
-          ] as const).filter(f=>!local||f.key!=='stt_connect_timeout').map(f => <Field key={f.key} label={f.label}>
+            {key:'stt_connect_timeout',label:'Подключение, сек',help:'Сколько ждать установления соединения с сервером.',max:120,initial:10},
+            {key:'stt_timeout',label:'Ожидание распознавания, с',help:'Максимальное ожидание ответа движка распознавания.',max:3600,initial:120},
+            {key:'chunk_seconds',label:'Длительность фразы, с',help:'Размер фрагмента, передаваемого на распознавание.',max:120,initial:8},
+            {key:'live_chunk_seconds',label:'Обновление текста во время записи, с',help:'Размер фрагмента для промежуточного распознавания.',max:30,initial:2},
+            {key:'stt_buffer_seconds',label:'Хранить звук, с',help:'Продолжительность аудиобуфера суфлёра. Не ограничивает запись встречи в библиотеке.',max:3600,initial:120}
+          ] as const).filter(f=>!local||f.key!=='stt_connect_timeout').map(f => <Field key={f.key} label={f.label} help={f.help}>
             <input required type="number" min={f.key === 'stt_buffer_seconds' ? 10 : 1} max={f.max}
               value={draft.settings[f.key] ?? f.initial} onChange={e => update({[f.key]: Number(e.target.value)})}/>
           </Field>)}
@@ -229,7 +229,7 @@ export function STTProfiles({state, send}: {state: State; send: Send}) {
         </div>}
         {!local&&!idp&&draft.settings.live_transcription&&<div className="setting-row"><div><strong>Встроенный TinyASR для Live</strong><p>Финальный проход использует настроенный сетевой API. При отказе локального Live автоматическая отправка прекращается.</p></div>
           <Toggle label="Встроенный TinyASR для Live" checked={localLive} onChange={stt_live_local=>update({stt_live_local,stt_live_tiny_url:'',stt_local_model:builtIn,language:stt_live_local?'ru':draft.settings.language})}/></div>}
-        {!local&&!localLive&&scope==='personal'&&draft.settings.live_transcription&&<Field label="TinyASR Live · отдельный endpoint" hint="Необязательно. Live использует этот TinyASR, а после остановки весь буфер обрабатывает основной STT-профиль. Длительность ограничена настройкой буфера. Оба адреса получают аудио.">
+        {!local&&!localLive&&scope==='personal'&&draft.settings.live_transcription&&<Field label="Отдельный сервер для записываемой речи" hint="Необязательно. Live использует этот TinyASR, а после остановки весь буфер обрабатывает основной STT-профиль. Длительность ограничена настройкой буфера. Оба адреса получают аудио.">
           <input type="url" value={draft.settings.stt_live_tiny_url||''} onChange={e=>update({stt_live_tiny_url:e.target.value})}/>
         </Field>}
       </fieldset></EditorPanel>

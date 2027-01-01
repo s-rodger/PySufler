@@ -190,8 +190,8 @@ export function Voice({speech,send,...microphones}: {speech:SpeechState;send:Sen
         <Button disabled={recording||catalog?.state==='checking'||(remote&&!draft.url.trim())} onClick={()=>void send('speech:voices',{profile:draft})}>
           <RefreshCw size={15}/>Проверить и загрузить голоса
         </Button></div>}
-      {remote&&!owner&&!home&&draft.engine!=='piper'&&<div className="setting-row"><div><strong>Потоковый PCM</strong><p>Требуется ответ в формате mono PCM 16 бит.</p></div><Toggle label="Потоковый PCM" checked={draft.pcm_stream} onChange={pcm_stream=>update({pcm_stream})}/></div>}
-      {remote&&!owner&&!home&&draft.pcm_stream&&<Field label="Частота PCM, Гц"><input type="number" min={8000} max={96000} value={draft.pcm_rate} onChange={e=>update({pcm_rate:Number(e.target.value)})}/></Field>}
+      {remote&&!owner&&!home&&draft.engine!=='piper'&&<div className="setting-row"><div><strong>Озвучивать по мере поступления звука</strong></div><Toggle title="Для потока требуется ответ в формате mono PCM 16 бит." label="Потоковый PCM" checked={draft.pcm_stream} onChange={pcm_stream=>update({pcm_stream})}/></div>}
+      {remote&&!owner&&!home&&draft.pcm_stream&&<Field label="Частота звука, Гц" help="Должна совпадать с частотой аудиопотока сервера."><input type="number" min={8000} max={96000} value={draft.pcm_rate} onChange={e=>update({pcm_rate:Number(e.target.value)})}/></Field>}
     </Section>
     {owner&&<Section title="Образцы вашего голоса" description="До пяти образцов по 3–30 секунд. Записи хранятся на этом ПК.">
       <div className="voice-prompt"><p>{phrases[phrase]}</p><Button disabled={recording} onClick={()=>setPhrase((phrase+1)%phrases.length)}>Другая фраза</Button></div>
