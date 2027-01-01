@@ -72,10 +72,11 @@ describe('MCP runtime state updates', () => {
 describe('Stage3 STT profiles', () => {
   it('saves all STT settings using a dedicated profile action', async () => {
     const state=fixture(),send=sender();render(<STTProfiles state={state} send={send}/>);
-    click('Рабочая речь · Активный');
+    click('Рабочая речь · Активный'); fireEvent.mouseDown(screen.getByRole('tab',{name:'Распознавание'}),{button:0});
     fireEvent.change(screen.getByLabelText('Модель STT'),{target:{value:'turbo'}});
-    fireEvent.change(screen.getByLabelText('Таймаут STT, сек'),{target:{value:'180'}});
     click('VAD профиля');fireEvent.click(screen.getByRole('option',{name:'Выключен'}));
+    fireEvent.mouseDown(screen.getByRole('tab',{name:'Производительность'}),{button:0});
+    fireEvent.change(screen.getByLabelText('Таймаут STT, сек'),{target:{value:'180'}});
     click('Сохранить STT-профиль');
     await waitFor(() => expect(send).toHaveBeenCalledWith('stt:save',{...state.sttProfiles!.profiles[0],settings:{...state.sttProfiles!.profiles[0].settings,stt_model:'turbo',stt_timeout:180,stt_vad:false}}));
     expect(send.mock.calls.some(c => c[0] === 'settings:save')).toBe(false);
@@ -99,7 +100,7 @@ describe('Stage3 STT profiles', () => {
   });
   it('protects unsaved drafts and blocks profile changes while recording', () => {
     const state=fixture(),send=sender();state.sttProfiles!.profiles[1].scope='work';const {rerender}=render(<STTProfiles state={state} send={send}/>);
-    click('Рабочая речь · Активный');fireEvent.change(screen.getByLabelText('Язык STT'),{target:{value:'en'}});
+    click('Рабочая речь · Активный');fireEvent.mouseDown(screen.getByRole('tab',{name:'Распознавание'}),{button:0});fireEvent.change(screen.getByLabelText('Язык STT'),{target:{value:'en'}});
     click('Закрыть');expect(screen.getByRole('dialog',{name:'Отменить изменения STT-профиля?'})).toBeTruthy();
     fireEvent.click(within(screen.getByRole('dialog',{name:'Отменить изменения STT-профиля?'})).getByRole('button',{name:'Отмена'}));
     expect((screen.getByLabelText('Язык STT') as HTMLInputElement).value).toBe('en');
@@ -111,10 +112,13 @@ describe('Stage3 STT profiles', () => {
     const state=fixture(),send=sender()
     render(<STTProfiles state={state} send={send}/>)
     click('Рабочая речь · Активный')
+    fireEvent.mouseDown(screen.getByRole('tab',{name:'Распознавание'}),{button:0})
     expect(screen.getByText(/Промежуточный текст появляется во время записи/)).toBeTruthy()
+    fireEvent.mouseDown(screen.getByRole('tab',{name:'Производительность'}),{button:0})
     fireEvent.change(screen.getByLabelText('Буфер STT, сек'), {target:{value:'30'}})
     fireEvent.change(screen.getByLabelText('Подключение, сек'), {target:{value:'7'}})
     fireEvent.change(screen.getByLabelText('Окно фразы, сек'), {target:{value:'6'}})
+    fireEvent.mouseDown(screen.getByRole('tab',{name:'Распознавание'}),{button:0})
     const toggle=screen.getByRole('switch',{name:'Live в STT-профиле'})
     fireEvent.click(toggle)
     expect(screen.getByText(/остановится через 30 с/)).toBeTruthy()
@@ -130,6 +134,7 @@ describe('Stage3 STT profiles', () => {
     expect(screen.queryByRole('button',{name:'Личная речь'})).toBeNull();
     click('Рабочая речь · Активный');
     expect((screen.getByRole('button',{name:'Область STT-профиля'}) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.mouseDown(screen.getByRole('tab',{name:'Распознавание'}),{button:0});
     click('VAD профиля');fireEvent.click(screen.getByRole('option',{name:'По умолчанию на сервере'}));
     fireEvent.click(screen.getByRole('switch',{name:'Live в STT-профиле'}));click('Сохранить STT-профиль');
     await waitFor(() => expect(send).toHaveBeenCalledWith('stt:save',expect.objectContaining({scope:'work',settings:expect.objectContaining({stt_vad:null,live_transcription:false,stt_processing_mode:'final'})})));
@@ -186,7 +191,7 @@ describe('Stage3 MCP and Agent Hub', () => {
   });
   it('manually calls only enabled read tools with validated arguments', async () => {
     const state=fixture(),send=sender();state.integrations!.connections[0].tools[1].enabled=true;
-    render(<Integrations state={state} send={send}/>);click('Инструмент чтения');
+    render(<Integrations state={state} send={send}/>);fireEvent.mouseDown(screen.getByRole('tab',{name:'Ручной поиск'}),{button:0});click('Инструмент чтения');
     expect(screen.queryByRole('option',{name:/write_docs/})).toBeNull();
     fireEvent.click(screen.getByRole('option',{name:'Документы · read_docs'}));
     fireEvent.change(screen.getByLabelText('Параметры поиска (JSON)'),{target:{value:'[]'}});click('Выполнить поиск');
@@ -196,7 +201,9 @@ describe('Stage3 MCP and Agent Hub', () => {
   });
   it('toggles Agent and confirms connection deletion', async () => {
     const send=sender();render(<Integrations state={fixture()} send={send}/>);
+    fireEvent.mouseDown(screen.getByRole('tab',{name:'Agent и журнал'}),{button:0});
     fireEvent.click(screen.getByRole('switch',{name:'Использовать Agent'}));await waitFor(() => expect(send).toHaveBeenCalledWith('agent:toggle',{enabled:true}));
+    fireEvent.mouseDown(screen.getByRole('tab',{name:'Подключения'}),{button:0});
     click('Настроить Документы');click('Удалить подключение');
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button',{name:'Подтвердить'}));
     await waitFor(() => expect(send).toHaveBeenCalledWith('mcp:delete',{id:'docs'}));
@@ -208,6 +215,7 @@ describe('Stage3 MCP and Agent Hub', () => {
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button',{name:'Отмена'}));expect(send).not.toHaveBeenCalled();
     click('Проверить MCP');fireEvent.click(within(screen.getByRole('dialog')).getByRole('button',{name:'Подтвердить'}));
     await waitFor(() => expect(send).toHaveBeenCalledWith('mcp:check',{id:'docs'}));
+    fireEvent.mouseDown(screen.getByRole('tab',{name:'Ручной поиск'}),{button:0});
     await waitFor(() => expect((screen.getByRole('button',{name:'Инструмент чтения'}) as HTMLButtonElement).disabled).toBe(false));
     click('Инструмент чтения');fireEvent.click(screen.getByRole('option',{name:'Документы · read_docs'}));click('Выполнить поиск');
     expect(send.mock.calls.filter(c => c[0] === 'agent:search')).toHaveLength(0);
@@ -219,6 +227,7 @@ describe('Stage3 MCP and Agent Hub', () => {
     state.integrations!.connections.push({...structuredClone(state.integrations!.connections[0]),id:'private',name:'Личные документы',scope:'personal'});
     render(<Integrations state={state} send={send}/>);expect(screen.queryByRole('button',{name:'Настроить Личные документы'})).toBeNull();
     click('Настроить Документы');expect((screen.getByRole('button',{name:'Область подключения'}) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.mouseDown(screen.getByRole('tab',{name:'Ручной поиск'}),{button:0});
     click('Инструмент чтения');fireEvent.click(screen.getByRole('option',{name:'Другие документы · read_docs'}));click('Выполнить поиск');
     await waitFor(() => expect(send).toHaveBeenCalledWith('agent:search',{connectionId:'other-docs',tool:'read_docs',arguments:{}}));
   });

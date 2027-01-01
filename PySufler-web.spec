@@ -19,6 +19,7 @@ a = Analysis(
     datas=[('meeting_helper.ico', '.'), ('frontend/dist', 'frontend/dist'), ('assets/stt-probe.wav', 'assets'),
            ('assets/stt-probe-ru.wav', 'assets'), ('assets/stt-probe-uk.wav', 'assets'),
            ('LICENSE', 'licenses'), ('docs/third-party-distribution.md', 'licenses'),
+           ('docs/frontend-licenses.txt', 'licenses'),
            ('dist/build-info.json', '.'), ('pysufler/pyannote_worker.py', 'pysufler')]
           + [(str(bundle / name), 'tinyasr') for name in native_files]
           + [('docs/THIRD-PARTY-NOTICES.md', 'tinyasr')] + collect_data_files('tzdata'),

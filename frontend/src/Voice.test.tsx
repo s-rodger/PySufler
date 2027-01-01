@@ -13,6 +13,7 @@ describe('Voice workspace',()=>{
   it('saves explicit automatic playback and virtual output choices',()=>{
     const send = vi.fn(async()=>true)
     render(<Voice speech={speech} send={send}/>)
+    fireEvent.mouseDown(screen.getByRole('tab',{name:'Воспроизведение'}),{button:0})
     fireEvent.click(screen.getByRole('switch',{name:'Автоматическое озвучивание'}))
     expect(screen.getByRole('switch',{name:'Разрешить виртуальный выход'}).getAttribute('aria-checked')).toBe('false')
     fireEvent.click(screen.getByRole('button',{name:'Сохранить'}))
@@ -30,7 +31,6 @@ describe('Voice workspace',()=>{
     const send = vi.fn(async()=>true)
     const owner = {...profile,id:'owner',engine:'xtts',url:'http://127.0.0.1:8019/tts'}
     render(<Voice speech={{...speech,active:'owner',profiles:[owner]}} send={send}/>)
-    fireEvent.click(screen.getByRole('button',{name:'Движки и профили'}))
     fireEvent.click(screen.getByRole('button',{name:'Записать'}))
     expect(send).not.toHaveBeenCalledWith('speech:recordStart',expect.anything())
     fireEvent.click(screen.getByRole('button',{name:'Согласен, записать'}))
@@ -40,8 +40,9 @@ describe('Voice workspace',()=>{
   it('sends the preview text with the current unsaved voice settings',()=>{
     const send = vi.fn(async()=>true)
     render(<Voice speech={speech} send={send}/>)
+    fireEvent.mouseDown(screen.getByRole('tab',{name:'Воспроизведение'}),{button:0})
     fireEvent.change(screen.getByLabelText('Громкость TTS'),{target:{value:'45'}})
-    fireEvent.click(screen.getByRole('button',{name:'Произношение и проверка'}))
+    fireEvent.mouseDown(screen.getByRole('tab',{name:'Дополнительные параметры'}),{button:0})
     fireEvent.change(screen.getByLabelText('Тестовый текст'),{target:{value:'Проверка выбранного голоса'}})
     fireEvent.click(screen.getByRole('button',{name:'Прослушать'}))
     expect(send).toHaveBeenLastCalledWith('speech:test',{

@@ -38,11 +38,9 @@
 .redesigned-ai .profile-cards { display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px }
 .redesigned-ai .profile-list .add-profile { align-self:flex-start;display:inline-flex }
 .redesigned-ai .profile-list .search { max-width:380px }
-.ai-editor-columns,.voice-primary-grid,.meeting-start-grid {
+.meeting-start-grid {
   display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;gap:16px
 }
-.ai-editor-columns h3 { margin:0 0 16px;font-size:19px }
-.ai-connection-card .section-card { border:0;padding:16px 0 0;margin:16px 0 0;border-top:1px solid var(--line) }
 .redesigned-ai .profile-detail { padding:0 }
 .modal:has(.provider-options) { width:min(820px,100%) }
 .engine-hero {
@@ -53,7 +51,6 @@
 .engine-hero>.hint,.engine-hero>.service-status { grid-column:1/-1 }
 .stt-workspace>.surface-heading { margin-top:18px }
 .stt-workspace { margin-bottom:20px }
-.voice-tabs { margin:4px 0 18px }
 .voice-frame .provider-grid { margin-top:10px }
 .meeting-start-grid { align-items:stretch }
 .meeting-start-grid.is-recording { grid-template-columns:minmax(0,1fr) }
@@ -101,7 +98,7 @@
 .welcome-workspace footer { display:flex;gap:12px;flex-wrap:wrap }
 .welcome-workspace .first-run-panel strong { font-size:15px }
 @media(max-width:900px) {
-  .ai-editor-columns,.voice-primary-grid,.meeting-start-grid { grid-template-columns:minmax(0,1fr) }
+  .meeting-start-grid { grid-template-columns:minmax(0,1fr) }
 }
 @media(max-width:520px) {
   .engine-hero { grid-template-columns:minmax(0,1fr);gap:10px }

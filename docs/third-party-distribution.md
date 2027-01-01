@@ -11,6 +11,8 @@ The Windows builds dynamically load Qt 6.11.1, PySide6 and Shiboken. The Qt comp
 
 The dynamic libraries in the portable distribution are separate files. Their licenses continue to apply when changing or replacing these files for debugging library modifications. See the accompanying dependency license files and upstream notices.
 
+The React interface uses a local adaptation of the shadcn/ui Tabs component and the scoped Radix UI Tabs package. Their MIT license texts are included in [frontend-licenses.txt](frontend-licenses.txt).
+
 The local calendar importer uses icalendar (BSD-2-Clause), python-dateutil (Apache-2.0 or BSD-3-Clause), six (MIT), and tzdata (Apache-2.0 for the Python packaging, with IANA time zone data under its upstream terms). The bundled license files accompany the Windows packages.
 
 The distribution does not include TinyASR executables or weights, Sherpa or Nemotron weights, server TTS engines or model weights, or private speech samples. Any additional component obtained separately retains its own terms.

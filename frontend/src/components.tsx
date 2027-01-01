@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
-import { Check, ChevronDown, Search, X } from 'lucide-react'
+import { Check, ChevronDown, CircleHelp, Search, X } from 'lucide-react'
 
 export function TooltipButton({title,children,buttonRef,clippedOnly,...props}:React.ButtonHTMLAttributes<HTMLButtonElement> & {
   buttonRef?:RefObject<HTMLButtonElement|null>; clippedOnly?:boolean
@@ -44,8 +44,11 @@ export function IconButton({ label, children, className = '', ...props }: React.
 export function Toggle({ checked, onChange, label, title, disabled = false }: {checked: boolean; onChange: (v: boolean) => void; label: string; title?: string; disabled?: boolean}) {
   return <TooltipButton type="button" className={`toggle ${checked ? 'on' : ''}`} role="switch" aria-checked={checked} aria-label={label} title={title||label} disabled={disabled} onClick={() => onChange(!checked)}><span /></TooltipButton>
 }
-export function Field({ label, hint, children }: {label: string; hint?: string; children: ReactNode}) {
-  return <label className="field"><span className="field-label">{label}</span>{children}{hint && <span className="hint">{hint}</span>}</label>
+export function Field({ label, hint, help, children }: {label: string; hint?: string; help?: string; children: ReactNode}) {
+  const field = <label className="field"><span className="field-label">{label}</span>{children}{hint && <span className="hint">{hint}</span>}</label>
+  return help ? <div className="field-with-help">{field}
+    <TooltipButton type="button" className="field-help" title={help} aria-label={`Справка: ${label}`}><CircleHelp size={15}/></TooltipButton>
+  </div> : field
 }
 export function Section({ title, description, children, action }: { title: string; description?: string; children: ReactNode; action?: ReactNode }) {
   return <section className="section-card"><header className="section-heading"><div><h2>{title}</h2>{description && <p>{description}</p>}</div>{action}</header>{children}</section>
@@ -62,7 +65,8 @@ export function Dialog({title,children,onClose,label=title,closeLabel='Закр�
     const previous = document.activeElement as HTMLElement | null
     const node = ref.current!
     const controls = () => Array.from(node.querySelectorAll<HTMLElement>(
-      'button:enabled,input:enabled,textarea:enabled,a[href],[tabindex="0"]'))
+      'button:enabled,input:enabled,select:enabled,textarea:enabled,a[href],[tabindex="0"]'))
+      .filter(control => !control.closest('[hidden]') && control.getAttribute('tabindex') !== '-1')
     const isTop = () => Array.from(document.querySelectorAll('[aria-modal=true]')).at(-1) === node
     const primary = node.querySelector<HTMLElement>('footer button:enabled')
     // Keep a long confirmation at its beginning, with the cancel action first.

@@ -396,6 +396,7 @@ describe('Связь встреч с профилями',()=>{
     expect(screen.getByRole('option',{name:/TinyASR Local/})).toBeTruthy()
     expect(screen.queryByRole('option',{name:/TinyASR Remote/})).toBeNull()
     fireEvent.click(screen.getByRole('option',{name:/STT по HTTPS с токеном/}))
+    fireEvent.mouseDown(screen.getByRole('tab',{name:'Распознавание'}),{button:0})
     fireEvent.change(screen.getByLabelText('Модель STT'),{target:{value:'supported-model'}})
     fireEvent.click(screen.getByRole('switch',{name:'Диаризация встреч'}))
     press('Сохранить STT-профиль')

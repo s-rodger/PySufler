@@ -12,7 +12,7 @@ export function GenerationLimit({value, maximum, change}: {value:number;maximum?
   const own = custom || (value !== 0 && !presets.includes(value))
   const invalid = !validGenerationLimit(value,maximum)
   return <div>
-    <Field label="Лимит генерации">
+    <Field label="Лимит генерации" help="Автоматический режим использует лимит провайдера. У некоторых моделей бюджет включает внутренние рассуждения.">
       <select aria-label="Лимит генерации" value={own ? 'custom' : String(value)} onChange={event=>{
         const next = event.target.value
         setCustom(next === 'custom')
@@ -34,6 +34,5 @@ export function GenerationLimit({value, maximum, change}: {value:number;maximum?
     </Field>}
     {maximum !== undefined&&<p className="hint">AI Agent Hub принимает до {maximum} токенов.</p>}
     {invalid&&<p className="failed" role="status">Введите целое положительное число{maximum ? ' не больше '+maximum : ''}.</p>}
-    <p className="hint">Токены — части текста. Лимит ограничивает объём генерации, а не длину вопроса. Рассуждения некоторых моделей тоже тратят бюджет. Автоматический режим использует ограничения провайдера.</p>
   </div>
 }

@@ -1,3 +1,4 @@
+import { EditorTabs, EditorTabList, EditorTab, EditorPanel } from './EditorTabs'
 import { useEffect, useRef, useState } from 'react'
 import { Network, RefreshCw, Server, ShieldCheck, Terminal, Trash2 } from 'lucide-react'
 import { Button, Combo, Confirm, Field, Section, Toggle } from './components'
@@ -68,6 +69,13 @@ export function Integrations({state, send}: {state: State; send: Send}) {
     } catch {setError('Параметры инструмента должны быть корректным JSON-объектом.')}
   }
   return <div className="settings-content integrations-page">
+    <EditorTabs defaultValue="connections">
+      <EditorTabList aria-label="Интеграции MCP">
+        <EditorTab value="connections">Подключения</EditorTab>
+        <EditorTab value="search">Ручной поиск</EditorTab>
+        <EditorTab value="agent">Agent и журнал</EditorTab>
+      </EditorTabList>
+      <EditorPanel value="connections">
     <div className="surface-heading"><h2>Добавить сервер MCP</h2></div>
     <div className="provider-grid">
       <ProviderTile icon={Server} title="HTTP MCP" detail="Сервер с адресом и защищёнными реквизитами" disabled={pending} onClick={()=>create('http')}/>
@@ -102,22 +110,25 @@ export function Integrations({state, send}: {state: State; send: Send}) {
         </article>)}</div>
       </div>}
     </Section>
-    <details className="connection-details"><summary>Ручной поиск по источникам</summary>
+    </EditorPanel>
+    <EditorPanel value="search"><Section title="Ручной поиск по источникам">
       <p className="hint">Выберите разрешённый инструмент чтения и укажите параметры.</p>
       <Field label="Инструмент чтения"><Combo label="Инструмент чтения" disabled={pending || !readTools.length} value={tool} options={readTools} onChange={setTool}/></Field>
       {!readTools.length && <p className="hint">Включите подключение и разрешите хотя бы один инструмент чтения.</p>}
       <div className="stage3-editor"><Field label="Параметры поиска (JSON)"><textarea value={argumentsText} disabled={pending} onChange={e => setArgumentsText(e.target.value)}/></Field></div><Button disabled={pending || !readTools.some(t => t.id === tool)} onClick={search}>Выполнить поиск</Button><AgentContext state={state}/>
-    </details>
-    {error && <p role="alert" className="failed">{error}</p>}
+    </Section></EditorPanel>
+    <EditorPanel value="agent">
     <Section title="Agent" description="Инструменты подключаются явно. Изменения требуют подтверждения.">
       <div className="setting-row"><div><strong>Использовать Agent</strong><p>Источники и этапы работы видны в помощнике.</p></div><Toggle label="Использовать Agent" checked={data.agentEnabled} disabled={pending} onChange={enabled => void perform('agent:toggle',{enabled})}/></div>
-      <details><summary>Журнал действий</summary>
+      <section className="editor-group"><h3>Журнал действий</h3>
         {data.journal?.length ? <ul>{[...data.journal].reverse().map((entry,i)=><li key={i}>
           {new Date(entry.time).toLocaleString()} · {entry.tool} · {
             ({submitted:'Отправлено', completed:'Выполнено', declined:'Отклонено', unknown:'Результат не подтверждён'} as Record<string,string>)[entry.state]
           }</li>)}</ul> : <p className="hint">Действий пока нет.</p>}
-      </details>
+      </section>
     </Section>
+    </EditorPanel></EditorTabs>
+    {error && <p role="alert" className="failed">{error}</p>}
     {confirm && <Confirm title={confirm.title} onCancel={() => setConfirm(null)} onConfirm={confirm.run}><p>{confirm.message || 'Подтвердите изменение настроек интеграции.'}</p></Confirm>}
   </div>
 }

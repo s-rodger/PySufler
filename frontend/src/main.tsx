@@ -6,5 +6,6 @@ import './brand.css'
 import './models.css'
 import './archives.css'
 import './design-system.css'
+import './workspace-design.css'
 
 createRoot(document.getElementById('root')!).render(<App />)

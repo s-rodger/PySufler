@@ -19,6 +19,7 @@ describe('XTTS через SSH',()=>{
   it('uses native SSH actions and never asks for passwords in the renderer',()=>{
     const send=vi.fn(async()=>true)
     const {rerender}=render(<Voice speech={{...state,home:{state:'offline',managed:false,message:'Отключён',checking:false}}} send={send}/>)
+    fireEvent.mouseDown(screen.getByRole('tab',{name:'Дополнительные параметры'}),{button:0})
     fireEvent.change(screen.getByLabelText('Профиль OpenSSH'),{target:{value:'speech-fixture'}})
     fireEvent.click(screen.getByRole('button',{name:'Подключить SSH'}))
     expect(send).toHaveBeenLastCalledWith('speech:connect',{alias:'speech-fixture',port:8019})
@@ -32,6 +33,7 @@ describe('XTTS через SSH',()=>{
   it('does not expose home actions in work mode',()=>{
     render(<Voice speech={{...state,work:true}} send={vi.fn(async()=>true)}/>)
     expect(screen.queryByText('Мастер голоса')).toBeNull()
+    fireEvent.mouseDown(screen.getByRole('tab',{name:'Дополнительные параметры'}),{button:0})
     expect(screen.queryByText('Подключить SSH')).toBeNull()
     expect((screen.getByRole('button',{name:'Прослушать'}) as HTMLButtonElement).disabled).toBe(true)
   })
@@ -89,6 +91,7 @@ describe('XTTS через SSH',()=>{
     const send=vi.fn(async()=>true)
     render(<Voice speech={state} send={send}/>)
     fireEvent.click(screen.getByRole('button',{name:'Демо XTTS'}))
+    fireEvent.mouseDown(screen.getByRole('tab',{name:'Дополнительные параметры'}),{button:0})
     fireEvent.change(screen.getByLabelText('Пауза между предложениями'),{target:{value:'350'}})
     fireEvent.click(screen.getByRole('button',{name:'Прослушать'}))
     expect(send).toHaveBeenLastCalledWith('speech:test',expect.objectContaining({profile:expect.objectContaining({

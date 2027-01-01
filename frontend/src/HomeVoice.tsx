@@ -56,7 +56,7 @@ export function Tuning({profile,update,pcm}: {profile:VoiceProfile;update:(p:Par
     <Field label={`Дополнительная пауза · ${profile.pause_ms||0} мс`} hint="Каждое предложение синтезируется отдельно. Ожидание сети может увеличить паузу.">
       <input aria-label="Пауза между предложениями" type="range" min={0} step={50} max={1500} value={profile.pause_ms||0} onChange={e=>update({pause_ms:Number(e.target.value)})}
         style={{'--range-progress':`${(profile.pause_ms||0)/15}%`} as React.CSSProperties}/></Field>
-    <details className="voice-advanced"><summary>Выразительность и качество</summary>
+    <section className="editor-group"><h3>Выразительность и качество</h3>
       <div className="form-grid three">
         <Field label="Температура" hint="Выше — больше вариативность."><input type="number" step={.05} min={.1} max={1.2} value={profile.temperature??.65} onChange={e=>update({temperature:Number(e.target.value)})}/></Field>
         <Field label="Top P" hint="Суммарная вероятность."><input type="number" step={.05} min={.1} max={1} value={profile.top_p??.85} onChange={e=>update({top_p:Number(e.target.value)})}/></Field>
@@ -65,7 +65,7 @@ export function Tuning({profile,update,pcm}: {profile:VoiceProfile;update:(p:Par
         {profile.pcm_stream&&<Field label="Размер блока, токенов" hint="Начните с 12. При паузах увеличьте блок или выберите WAV."><input type="number" min={6} max={48} value={profile.stream_chunk_size??12} onChange={e=>update({stream_chunk_size:Number(e.target.value)})}/></Field>}
         <Field label="Seed для сравнения"><input type="number" min={0} max={2147483647} placeholder="Случайный" value={profile.seed??''} onChange={e=>update({seed:e.target.value===''?null:Number(e.target.value)})}/></Field>
       </div>
-    </details>
+    </section>
   </Section>
 }
 

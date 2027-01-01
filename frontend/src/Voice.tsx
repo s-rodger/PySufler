@@ -1,6 +1,7 @@
+import { EditorTabs, EditorTabList, EditorTab, EditorPanel } from './EditorTabs'
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
-import { AudioLines, Cpu, Globe, Mic, Monitor, RefreshCw, Square, Trash2, Volume2 } from 'lucide-react'
-import { Button, Combo, Confirm, Field, IconButton, Section, Toggle } from './components'
+import { AudioLines, Cpu, Globe, Mic, Monitor, Plus, RefreshCw, Square, Trash2, Volume2 } from 'lucide-react'
+import { Button, Combo, Confirm, Dialog, Field, IconButton, Section, Toggle } from './components'
 import type { Send, SpeechState, VoiceMode, VoiceProfile } from './types'
 
 import { HomeConnection, VoiceWizard, Tuning, demoURL, ownerURL, tuning, type Microphones } from './HomeVoice'
@@ -48,7 +49,7 @@ export function SpeechControls({speech, send, disabled, compact=false}: {speech?
 
 export function Voice({speech,send,...microphones}: {speech:SpeechState;send:Send}&Microphones) {
   const [wizard,setWizard] = useState(false)
-  const [view,setView]=useState<'playback'|'profiles'|'advanced'>('playback')
+  const [enginePicker,setEnginePicker] = useState(false)
   const current = speech.profiles.find(p=>p.id===speech.active)
   const [draft,setDraft] = useState<VoiceProfile>(current||defaults)
   const [text,setText] = useState('')
@@ -103,35 +104,13 @@ export function Voice({speech,send,...microphones}: {speech:SpeechState;send:Sen
         value={speech.active} options={speech.profiles.map(p=>({id:p.id,label:p.name}))}
         onChange={id=>{setDraft(speech.profiles.find(p=>p.id===id)||defaults);void send('speech:select',{id})}}/></Field>
     </section>
-    <nav className="archive-tabs voice-tabs" aria-label="Голосовые настройки">
-      <button aria-pressed={view==='playback'} onClick={()=>setView('playback')}>Воспроизведение</button>
-      <button aria-pressed={view==='profiles'} onClick={()=>setView('profiles')}>Движки и профили</button>
-      <button aria-pressed={view==='advanced'} onClick={()=>setView('advanced')}>Произношение и проверка</button>
-    </nav>
-    {view==='playback'&&<div className="voice-primary-grid">
-    {speech.modes&&<Section title="Голосовой режим">
-      <Field label="Режим ответов" hint="Модель берётся из текущего AI-профиля. Голос назначается из сохранённых профилей TTS.">
-        <Combo label="Режим ответов" disabled={active||recording} value={speech.modes.active}
-          options={voiceModes.filter(x=>x.id!=='owner'||(!speech.work&&!!speech.modes?.voices.owner))}
-          onChange={id=>void send('speech:voiceModes',{...speech.modes,active:id})}/>
-      </Field>
-      <details>
-        <summary>Назначить голоса режимам</summary>
-        <div className="form-grid">
-          {voiceModes.filter(mode=>mode.id!=='owner'||!speech.work).map(mode=><Field key={mode.id} label={mode.label}>
-            <Combo label={'Голос · '+mode.label} searchable value={speech.modes?.voices[mode.id]||''} disabled={active||recording}
-              options={[...(mode.id==='owner'?[]:[{id:'',label:'Активный профиль TTS'}]),
-                ...speech.profiles.filter(p=>mode.id!=='owner'||(p.engine==='xtts'&&p.samples>0&&p.url===ownerURL))
-                  .map(p=>({id:p.id,label:p.name}))]}
-              onChange={voice=>{
-                const voices={...speech.modes?.voices}
-                if(voice)voices[mode.id]=voice; else delete voices[mode.id]
-                void send('speech:voiceModes',{active:speech.modes?.active||'custom',voices})
-              }}/>
-          </Field>)}
-        </div>
-      </details>
-    </Section>}
+    <EditorTabs defaultValue="profiles" className="voice-editor">
+      <EditorTabList aria-label="Голосовые настройки">
+        <EditorTab value="profiles">Голос</EditorTab>
+        <EditorTab value="playback">Воспроизведение</EditorTab>
+        <EditorTab value="advanced">Дополнительные параметры</EditorTab>
+      </EditorTabList>
+    <EditorPanel value="playback">
     <Section title="Воспроизведение">
       <div className="form-grid">
         <div className="field"><span className="field-label">Устройство вывода</span><div className="voice-output"><Combo searchable label="Устройство вывода" value={draft.device}
@@ -147,8 +126,8 @@ export function Voice({speech,send,...microphones}: {speech:SpeechState;send:Sen
       <div className="setting-row"><div><strong>Озвучивать готовые ответы автоматически</strong></div><Toggle label="Автоматическое озвучивание" checked={draft.auto} onChange={auto=>update({auto})}/></div>
       <div className="setting-row"><div><strong>Разрешить виртуальный выход</strong><p>Используйте только если хотите передавать синтетический голос в совещание.</p></div><Toggle label="Разрешить виртуальный выход" checked={draft.virtual} onChange={virtual=>update({virtual})}/></div>
     </Section>
-    </div>}
-    {view==='advanced'&&<>
+    </EditorPanel>
+    <EditorPanel value="advanced">
     {home&&<Tuning profile={draft} update={update} pcm={speech.home?.pcm}/>}
     {speech.pronunciation&&<Pronunciation
       key={speech.pronunciationProfile}
@@ -163,37 +142,30 @@ export function Voice({speech,send,...microphones}: {speech:SpeechState;send:Sen
           <Button disabled={active||recording||modelMissing||(remote&&!draft.url.trim())||(home&&speech.home?.state!=='online')||(owner&&!draft.samples)||(remote&&speech.work)} onClick={()=>void send('speech:test',{text,profile:draft})}><Volume2 size={15}/>Прослушать</Button>
           <Button disabled={!active} onClick={()=>void send('speech:stop')}><Square size={14}/>Стоп</Button></div></div>
     </Section>
-    </>}
-    {view==='profiles'&&<>
-    <div className="surface-heading"><h2>Движки озвучивания</h2></div>
-    <div className="provider-grid">{(speech.work?[engines[0]]:engines).map(engine=><ProviderTile
-      key={engine.id} icon={engine.id==='windows'?Monitor:engine.id==='piper_local'?Cpu:Globe} title={engine.label}
-      detail={engine.id==='windows'?'Системный синтез':engine.id==='piper_local'?'Локальная модель на CPU':'Подключение через API'}
-      status={engine.id===current?.engine?'Текущий движок':undefined} disabled={recording||active}
-      onClick={()=>setDraft({...defaults,name:engine.label,engine:engine.id,pcm_stream:engine.id==='xtts',
-        url:engine.id==='xtts'?ownerURL:'',model:engine.id==='xtts'?'xtts-v2':''})}/>)}</div>
+    {!speech.work&&<HomeConnection speech={speech} send={send}/>}
+    </EditorPanel>
+    <EditorPanel value="profiles">
     {!speech.work&&<div className="voice-entry"><div><strong>Личный голос</strong><p>Запишите 2–3 короткие фразы или послушайте готовый голос.</p></div>
       <div className="voice-actions"><Button disabled={recording||active||!speech.home?.voices?.length} onClick={demo}><Volume2 size={16}/>Демо XTTS</Button>
         <Button disabled={recording||active} variant="primary" onClick={()=>setWizard(true)}><AudioLines size={16}/>Мастер голоса</Button></div></div>}
-    <Section title="Голосовые профили">
+    <Section title="Настройки голоса" action={<Button disabled={recording||active} onClick={()=>setEnginePicker(true)}><Plus size={16}/>Добавить голос</Button>}>
       <div className="form-grid">
         <Field label="Название"><input value={draft.name} onChange={e=>update({name:e.target.value})} maxLength={100}/></Field>
         <div className="field"><span className="field-label">Движок</span><Combo label="Движок TTS" options={speech.work?[engines[0]]:engines} disabled={speech.work||draft.id==='windows'||recording||!!draft.samples}
           value={draft.engine} onChange={engine=>update({engine,pcm_stream:engine==='xtts',url:engine==='xtts'?ownerURL:'',voice:'',model:engine==='xtts'?'xtts-v2':'',pcm_rate:24000})}/></div>
         {!owner&&!piperLocal&&<Field label={draft.engine==='piper'?'Диктор Piper':remote?'Голос (ID)':'Голос Windows'} hint={remote?undefined:'Пустое поле — установленный русский голос по умолчанию.'}><input value={draft.voice} onChange={e=>update({voice:e.target.value})}/></Field>}
-        {remote&&<Field label="Адрес TTS" hint={owner?'Образцы передаются только через SSH к XTTS через SSH.':'Текст озвучивания передаётся по этому адресу.'}><input readOnly={owner} value={draft.url} onChange={e=>update({url:e.target.value})}/></Field>}
+        {remote&&<Field label="Адрес TTS" hint={owner?'Образцы передаются в XTTS через SSH.':'Текст озвучивания передаётся по этому адресу.'}><input readOnly={owner} value={draft.url} onChange={e=>update({url:e.target.value})}/></Field>}
         {remote&&!owner&&<Field label={draft.engine==='piper'?'Голос Piper (ID)':'Модель (ID)'}><input value={draft.model} onChange={e=>update({model:e.target.value})}/></Field>}
       </div>
-      {piperLocal&&<details className="stt-models" open={modelMissing||undefined}>
-        <summary>Локальные модели Piper</summary>
+      {piperLocal&&<section className="editor-group"><h3>Локальная модель Piper</h3>
         <div className="stt-model-row">
           <div><strong>{piperName(draft)||'Голос не выбран'}</strong>
             <p className="hint">{modelMissing?'Требуется установка Piper и голоса':'Выбрана с диска · синтез на устройстве'}</p>
-            <details><summary>Параметры модели</summary>
+            <div className="piper-model-fields">
               <p className="hint">{draft.piper_exe||'Не выбран piper.exe'}</p>
               <p className="hint">{draft.piper_model||'Укажите .onnx. Рядом должен быть файл .onnx.json.'}</p>
               <Field label="Номер диктора"><input inputMode="numeric" maxLength={5} value={draft.voice} onChange={e=>update({voice:e.target.value})}/></Field>
-            </details>
+            </div>
           </div>
           <div className="speech-controls"><Button onClick={()=>pickPiper('piper_exe')}>Выбрать Piper</Button>
             <Button onClick={()=>pickPiper('piper_model')}>Выбрать голос</Button></div>
@@ -202,14 +174,14 @@ export function Voice({speech,send,...microphones}: {speech:SpeechState;send:Sen
           <p>Совместимый CLI держит модель в памяти и может готовить следующее предложение во время озвучки. Выключите для потокового PCM.</p></div>
           <Toggle label="Прогретые WAV-реплики" checked={!!draft.piper_warm} onChange={piper_warm=>update({piper_warm})}/>
         </div>
-        <details open={modelMissing||undefined}><summary>Как подключить Piper Local</summary>
+        <details className="reference-disclosure"><summary>Инструкция по установке Piper</summary>
           <ol className="hint">
             <li>Распакуйте <a href="https://github.com/rhasspy/piper/releases/tag/2023.11.14-2" target="_blank" rel="noreferrer">Windows x64 архив Piper</a> целиком.</li>
             <li>Сохраните .onnx и .onnx.json из <a href="https://huggingface.co/rhasspy/piper-voices/tree/b4e358ffcb232591bf73a540e70f7de528e4174a/ru/ru_RU/denis/medium" target="_blank" rel="noreferrer">проверенной ревизии Denis</a> в одну папку.</li>
             <li>Укажите piper.exe и .onnx. Нажмите «Проверить без звука», дождитесь получения PCM и сохраните профиль.</li>
           </ol>
         </details>
-      </details>}
+      </section>}
       {owner&&!home&&<Button onClick={()=>update({url:ownerURL,model:'xtts-v2',pcm_rate:24000})}>Подключить профиль к XTTS через SSH</Button>}
       {home&&!owner&&<div className="field"><span className="field-label">Демонстрационные голоса</span>
         <Combo searchable label="Голос XTTS" value={draft.voice} options={(speech.home?.voices||[]).map(id=>({id,label:id}))} onChange={voice=>update({voice})}/></div>}
@@ -234,16 +206,45 @@ export function Voice({speech,send,...microphones}: {speech:SpeechState;send:Sen
         </div></li>)}</ul>}
       {!!draft.samples&&<Button disabled={recording||changed} onClick={()=>setConfirm('clear')}>Удалить все образцы</Button>}
     </Section>}
-    {!speech.work&&<details className="connection-details">
-      <summary>Дополнительные подключения</summary>
-      <HomeConnection speech={speech} send={send}/>
-    </details>}
-    </>}
+    {speech.modes&&<Section title="Голосовой режим">
+      <Field label="Режим ответов" hint="Модель берётся из текущего AI-профиля. Голос назначается из сохранённых профилей TTS.">
+        <Combo label="Режим ответов" disabled={active||recording} value={speech.modes.active}
+          options={voiceModes.filter(x=>x.id!=='owner'||(!speech.work&&!!speech.modes?.voices.owner))}
+          onChange={id=>void send('speech:voiceModes',{...speech.modes,active:id})}/>
+      </Field>
+      <section className="editor-group"><h3>Голоса режимов</h3>
+        <div className="form-grid">
+          {voiceModes.filter(mode=>mode.id!=='owner'||!speech.work).map(mode=><Field key={mode.id} label={mode.label}>
+            <Combo label={'Голос · '+mode.label} searchable value={speech.modes?.voices[mode.id]||''} disabled={active||recording}
+              options={[...(mode.id==='owner'?[]:[{id:'',label:'Активный профиль TTS'}]),
+                ...speech.profiles.filter(p=>mode.id!=='owner'||(p.engine==='xtts'&&p.samples>0&&p.url===ownerURL))
+                  .map(p=>({id:p.id,label:p.name}))]}
+              onChange={voice=>{
+                const voices={...speech.modes?.voices}
+                if(voice)voices[mode.id]=voice; else delete voices[mode.id]
+                void send('speech:voiceModes',{active:speech.modes?.active||'custom',voices})
+              }}/>
+          </Field>)}
+        </div>
+      </section>
+    </Section>}
+    </EditorPanel>
+    </EditorTabs>
     </div>
     <div className="save-bar"><span>{changed?'Есть несохранённые изменения':'Профиль сохранён'}</span><div>
       <Button disabled={recording||changed||current?.id==='windows'} onClick={()=>setConfirm('delete')}><Trash2 size={16}/>Удалить профиль</Button>
       <Button variant="primary" disabled={recording||!changed||!draft.name.trim()||modelMissing||(remote&&!draft.url.trim())} onClick={()=>void send('speech:save',draft)}>Сохранить</Button>
     </div></div>
+    {enginePicker&&<Dialog title="Добавить голос" onClose={()=>setEnginePicker(false)}>
+      <div className="modal-content provider-options">
+    <div className="provider-grid">{(speech.work?[engines[0]]:engines).map(engine=><ProviderTile
+      key={engine.id} icon={engine.id==='windows'?Monitor:engine.id==='piper_local'?Cpu:Globe} title={engine.label}
+      detail={engine.id==='windows'?'Системный синтез':engine.id==='piper_local'?'Локальная модель на CPU':'Подключение через API'}
+      status={engine.id===current?.engine?'Текущий движок':undefined} disabled={recording||active}
+      onClick={()=>{setEnginePicker(false);setDraft({...defaults,name:engine.label,engine:engine.id,pcm_stream:engine.id==='xtts',
+        url:engine.id==='xtts'?ownerURL:'',model:engine.id==='xtts'?'xtts-v2':''})}}/>)}</div>
+      </div>
+    </Dialog>}
     {confirm&&<Confirm title={confirm==='import'||confirm==='record'?'Ваш голос':confirm==='delete'?'Удалить профиль?':'Удалить образцы?'}
       confirm={confirm==='import'?'Согласен, выбрать WAV':confirm==='record'?'Согласен, записать':'Удалить'} onCancel={()=>setConfirm(null)}
       onConfirm={()=>{void send(actions[confirm],confirm==='import'||confirm==='record'?{consent:true}:confirm==='sample'?{id:sample}:{});setConfirm(null)}}>

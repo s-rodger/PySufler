@@ -61,8 +61,7 @@ export function Pronunciation({saved,profile,send,busy,canSpeak,work}: {
         <div className="field"><span className="field-label">Стиль текста для устных ответов</span>
           <Combo label="Стиль текста для устных ответов" value={draft.answer_style} options={styles} disabled={!editable} onChange={answer_style=>patch({answer_style})}/></div>
       </div>
-      <details>
-        <summary>Паузы и совместимость</summary>
+      <section className="editor-group"><h3>Паузы и совместимость</h3>
         {draft.expressive&&<div className="setting-row"><span>JSON Schema у прямого OpenAI-compatible API</span>
           <Toggle label="JSON Schema у прямого OpenAI-compatible API" checked={!!draft.schema_compatible}
             disabled={!editable} onChange={schema_compatible=>patch({schema_compatible})}/></div>}
@@ -73,7 +72,7 @@ export function Pronunciation({saved,profile,send,busy,canSpeak,work}: {
         </Field>
         <p className="hint">Стиль задаёт слова и пунктуацию. Паузы зависят от движка.
           Включайте формат Silero только для сервера, который понимает знак ударения перед гласной.</p>
-      </details>
+      </section>
       <div className="voice-actions pronunciation-tools">
         <Field label="Поиск по словарю"><input value={search} onChange={e=>setSearch(e.target.value)}/></Field>
         <Button disabled={!editable||draft.rules.length>=120} onClick={()=>{setSearch('');patch({rules:[...draft.rules,{...emptyRule}]})}}><Plus size={15}/>Добавить</Button>

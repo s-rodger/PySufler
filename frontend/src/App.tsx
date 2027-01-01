@@ -1,3 +1,4 @@
+import { EditorTabs, EditorTabList, EditorTab, EditorPanel } from './EditorTabs'
 import { GenerationLimit, validGenerationLimit } from './GenerationLimit'
 import { useEffect, useRef, useState } from 'react'
 import { Activity, ArrowLeft, ArrowUpRight, AudioLines, Check, CheckCircle2, ChevronRight, Circle, Copy, Expand,
@@ -81,8 +82,8 @@ function Connections({state, visit, pickAI}: {state:State;visit:(page:Page)=>voi
     <nav className="section-navigation overview-nav" aria-label="Категории подключений">
       {connectionCategories.map(category=><Button key={category.id} variant="ghost" onClick={()=>visit(category.id)}>{category.label}</Button>)}
     </nav>
-    <div className="surface-heading"><h2>Активные сервисы</h2></div>
-    <div className="provider-grid">
+    <section className="catalog-section"><header className="catalog-heading"><h2>Активные сервисы</h2></header>
+    <div className="provider-grid configured-services">
       <ProviderTile icon={AudioLines} title={local?.name||'Распознавание речи'}
         detail={local?.settings.stt_api_type==='tinyasr_local'?'Встроенное распознавание без интернета':'Настройки движка и аудиовхода'}
         status={local?'Выбран':'Не настроено'} tone={local?'ready':'neutral'} onClick={()=>visit('audio')}/>
@@ -91,12 +92,12 @@ function Connections({state, visit, pickAI}: {state:State;visit:(page:Page)=>voi
         status={voice?'Выбран':'Не настроено'} tone={voice?'ready':'neutral'} onClick={()=>visit('voice')}/>
       {!!state.profiles.length&&<ProviderTile icon={Sparkles} title="AI-подключения"
         detail={'Настроенные профили · '+state.profiles.length} onClick={()=>visit('profiles')}/>}
-    </div>
-    <div className="surface-heading"><h2>Добавить AI-подключение</h2></div>
+    </div></section>
+    <section className="catalog-section"><header className="catalog-heading"><h2>Добавить AI-подключение</h2></header>
     <div className="provider-grid" aria-label="Каталог AI-провайдеров">
       {aiCards.map(card=><ProviderTile key={card.id} icon={card.icon} title={card.label} detail={card.detail}
         onClick={()=>card.id==='hub'?visit('hub'):pickAI(card.id)}/>)}
-    </div>
+    </div></section>
   </div>
 }
 
@@ -399,7 +400,7 @@ function Assistant({state,send,question,setQuestion,request,openMemory,openCalen
 function Profiles({state,send,initialProvider}: {state:State;send:Send;initialProvider?:string}) {
   const activeProfile=state.profiles.find(p=>p.id===state.activeProfile)
   const [draft,setDraft] = useState<Profile|null>(null)
-  const [query,setQuery] = useState(''), [advanced,setAdvanced] = useState(false), [wizard,setWizard] = useState(false)
+  const [query,setQuery] = useState(''), [wizard,setWizard] = useState(false)
   const [confirm,setConfirm] = useState<{title:string;action:()=>void}|null>(null)
   const [setup,setSetup]=useState(false)
   const original=state.profiles.find(p=>p.id===draft?.id)
@@ -408,7 +409,6 @@ function Profiles({state,send,initialProvider}: {state:State;send:Send;initialPr
   const pendingNew = useRef<string[] | null>(null)
   useEffect(()=>{
     setDraft(draft=>draft?.id&&activeProfile?clone(activeProfile):draft)
-    setAdvanced(false)
   },[state.activeProfile])
   useEffect(()=>{
     if (draft) document.querySelector('.profile-detail')?.scrollIntoView?.({block:'start'})
@@ -443,7 +443,6 @@ function Profiles({state,send,initialProvider}: {state:State;send:Send;initialPr
     }
     const value:Profile={id:'',name:providerName(provider),scope:'personal',provider,hasKey:false,models:[],checks:{},settings:{llm_api_type:provider,llm_url:local[provider]||'',llm_model:'',temperature:0.2,max_tokens:0,llm_timeout:90,connect_timeout:10,stream_answers:true}}
     setSetup(true)
-    setAdvanced(false)
     setDraft(value)
   }
   useEffect(()=>{
@@ -485,8 +484,13 @@ function Profiles({state,send,initialProvider}: {state:State;send:Send;initialPr
           !listing?.models.length?'Если провайдер требует ключ, задайте его. Затем проверьте соединение и загрузите модели.':
             'Выберите разговорную модель и сохраните профиль.'}
       </div>}
-      <div className="ai-editor-columns">
-      <section className="surface-card ai-connection-card"><h3>Подключение</h3>
+      <EditorTabs defaultValue="connection" key={draft.id || 'new'} className="ai-editor">
+      <EditorTabList aria-label="Настройки AI-профиля">
+        <EditorTab value="connection">Подключение</EditorTab>
+        <EditorTab value="model">Модель</EditorTab>
+        <EditorTab value="answer">Параметры ответа</EditorTab>
+      </EditorTabList>
+      <EditorPanel value="connection">
       <div className="form-grid"><Field label="Название"><input value={draft.name} maxLength={80} onChange={e=>patch({name:e.target.value})}/></Field><Field label="Область"><Combo label="Область профиля" disabled={locked} value={draft.scope} options={[{id:'personal',label:'Личный'},{id:'work',label:'Рабочий'}]} onChange={scope=>patch({scope:scope as Profile['scope']})}/></Field>
       <Field label="Подключение"><Combo label="Способ подключения" disabled={locked} value={viaHub?'hub':'direct'}
         options={accessTypes} onChange={route=>{
@@ -498,7 +502,7 @@ function Profiles({state,send,initialProvider}: {state:State;send:Send;initialPr
         : <Field label="Провайдер"><Combo label="Тип провайдера" disabled={locked} value={draft.settings.llm_api_type}
           options={draft.gateway ? [{id:'corporate', label:'LiteLLM · OpenAI API'}, {id:'openai', label:'OpenAI-compatible'}] : providers}
           onChange={type=>{if(type!==draft.settings.llm_api_type)settings({llm_api_type:type, llm_url:'', llm_model:'', openwebui_chat_id:''})}}/></Field>}
-      <Field label={viaHub?'Адрес Hub':'Базовый URL'} hint={viaHub?'Локальный HTTP или защищённый HTTPS.':'Адрес API без ключа и параметров.'}>
+      <Field label={viaHub?'Адрес Hub':'Базовый URL'} help={viaHub?'Локальный HTTP или защищённый HTTPS.':'Адрес API без ключа и параметров.'}>
         <input aria-label="Адрес AI" readOnly={locked} placeholder={viaHub?'URL AI Agent Hub':'URL провайдера'}
           value={draft.settings.llm_url} onChange={e=>settings({llm_url:e.target.value})}/></Field>
       <Field label="Авторизация"><Combo label="Способ авторизации" value={draft.settings.auth_method||'bearer'}
@@ -511,9 +515,12 @@ function Profiles({state,send,initialProvider}: {state:State;send:Send;initialPr
         onClick={()=>void send('hub:pair')}>Сопрячь повторно</Button></div> :
       <>{draft.gateway ? <p className="hint profile-help">Адрес, формат API и авторизация меняются в защищённом окне.</p>
         : locked && <p className="hint profile-help">Ключ привязан к адресу. Для смены провайдера или адреса удалите ключ и задайте его заново.</p>}
-      <div className="secret-card"><ShieldCheck size={22}/><div><strong>{(original||draft).hasKey?'Ключ защищён Windows DPAPI':'API-ключ не задан'}</strong><p>Ключ вводится в отдельном окне и доступен только вашей учётной записи Windows.</p></div><Button disabled={!draft.id||dirty} title={!draft.id?'Сначала сохраните профиль':undefined} onClick={()=>void (draft.gateway?send('gateway:setup'):send('secret:edit',{id:draft.id}))}>{draft.gateway?'Настроить шлюз':(original||draft).hasKey?'Изменить':'Задать ключ'}</Button>{(original||draft).hasKey&&<IconButton label="Удалить ключ" onClick={()=>setConfirm({title:'Удалить ключ этого профиля?',action:()=>{void send('secret:remove',{id:draft.id});setConfirm(null)}})}><Trash2 size={16}/></IconButton>}</div>
+      <div className="secret-card"><ShieldCheck size={22}/><div><strong>{(original||draft).hasKey?'Ключ защищён Windows DPAPI':'API-ключ не задан'}</strong><p>Хранение в DPAPI для вашей учётной записи Windows.</p></div><Button disabled={!draft.id||dirty} title={!draft.id?'Сначала сохраните профиль':undefined} onClick={()=>void (draft.gateway?send('gateway:setup'):send('secret:edit',{id:draft.id}))}>{draft.gateway?'Настроить шлюз':(original||draft).hasKey?'Изменить':'Задать ключ'}</Button>{(original||draft).hasKey&&<IconButton label="Удалить ключ" onClick={()=>setConfirm({title:'Удалить ключ этого профиля?',action:()=>{void send('secret:remove',{id:draft.id});setConfirm(null)}})}><Trash2 size={16}/></IconButton>}</div>
       </>}
-      <Section title="Модель" description={viaHub?'Модель назначается в Hub.':'Один ключ профиля для всех доступных моделей.'}
+      <Field label="Таймаут подключения, сек"><input type="number" min={1} max={120} value={draft.settings.connect_timeout} onChange={e=>settings({connect_timeout:Number(e.target.value)})}/></Field>
+      </EditorPanel>
+      <EditorPanel value="model">
+      <Section title="Каталог моделей" description={viaHub?'Модель назначается в Hub.':undefined}
         action={<Button disabled={!draft.id||dirty||original?.availability==='busy'} title={dirty?'Сохраните профиль перед запросом моделей':undefined}
           onClick={()=>void send('models:refresh',{id:draft.id})}><RefreshCw size={15}/>{setup?'Проверить и загрузить модели':'Обновить'}</Button>}>
         <div className="form-grid">
@@ -524,27 +531,30 @@ function Profiles({state,send,initialProvider}: {state:State;send:Send;initialPr
         </div>
         <ModelCatalog profile={listing} selected={draft.settings.llm_model} select={model=>settings({llm_model:model})}/>
       </Section>
-      </section>
-      <section className="ai-answer-card">
+      {draft.settings.llm_api_type==='openwebui'&&<Field label="ID существующего чата (необязательно)"><input value={draft.settings.openwebui_chat_id||''} onChange={e=>settings({openwebui_chat_id:e.target.value})}/></Field>}
+      {draft.id&&<Section title="Проверка возможностей" action={<Button disabled={dirty||unsupported||!draft.settings.llm_model.trim()||original?.availability==='busy'} onClick={()=>void send('connection:check',{id:draft.id})}><Activity size={15}/>Проверить API</Button>}><div className="profile-probes"><Button disabled={dirty} onClick={()=>void send('connection:probe',{id:draft.id})}>Доступность</Button><span>{availabilityLabels[original?.availability||'unknown']}</span></div><Checks checks={original?.checks||{}}/></Section>}
+      </EditorPanel>
+      <EditorPanel value="answer">
       <Section title="Параметры ответа"><div className="form-grid"><Field label="Температура"><input type="number" min={0} max={2} step={0.1} value={draft.settings.temperature} onChange={e=>settings({temperature:Number(e.target.value)})}/></Field><Field label="Ожидание данных, сек"><input type="number" min={5} max={1200} value={draft.settings.llm_timeout} onChange={e=>settings({llm_timeout:Number(e.target.value)})}/></Field></div><GenerationLimit key={draft.id+':'+draft.settings.llm_api_type} value={draft.settings.max_tokens}
-        maximum={viaHub?512:undefined} change={max_tokens=>settings({max_tokens})}/><div className="setting-row"><div><strong>Потоковый ответ</strong><p>Показывать текст по мере генерации</p></div><Toggle label="Потоковая генерация" checked={draft.settings.stream_answers} onChange={v=>settings({stream_answers:v})}/></div>
-      <div className="setting-row"><div><strong>Ответ для устной речи</strong><p>Короткие фразы без сложной разметки. Озвучивание включается отдельно.</p></div><Toggle label="Ответ для устной речи" checked={!!draft.settings.spoken_answers} onChange={spoken_answers=>settings({spoken_answers})}/></div>
-      {draft.settings.llm_api_type==='openai'&&<Field label="Бюджет рассуждений API" hint="Режимы none и low требуют поддержки reasoning_effort и max_completion_tokens на сервере.">
+        maximum={viaHub?512:undefined} change={max_tokens=>settings({max_tokens})}/><div className="setting-row"><div><strong>Потоковый ответ</strong></div><Toggle label="Потоковая генерация" checked={draft.settings.stream_answers} onChange={v=>settings({stream_answers:v})}/></div>
+      <div className="setting-row"><div><strong>Ответ для устной речи</strong></div><Toggle title="Короткие фразы без сложной разметки. Озвучивание включается отдельно." label="Ответ для устной речи" checked={!!draft.settings.spoken_answers} onChange={spoken_answers=>settings({spoken_answers})}/></div>
+      {draft.settings.llm_api_type==='openai'&&<Field label="Бюджет рассуждений API" help="Режимы none и low требуют поддержки reasoning_effort и max_completion_tokens на сервере.">
         <select value={draft.settings.openai_reasoning||''} onChange={e=>settings({openai_reasoning:e.target.value as ''|'none'|'low'})}>
           <option value="">По умолчанию у провайдера</option><option value="none">Отключить, если поддерживается</option><option value="low">Низкий</option>
         </select></Field>}
-      <details className="processing-card"><summary>Профиль участника встречи</summary><div className="form-grid">
+      <section className="editor-group"><h3>Профиль участника встречи</h3><div className="form-grid">
         <Field label="Имя для «Что поручили мне?»"><input maxLength={100} value={draft.settings.meeting_owner||''}
           onChange={e=>settings({meeting_owner:e.target.value})}/></Field>
         <Field label="Роль на встрече"><input maxLength={100} value={draft.settings.meeting_role||''}
           onChange={e=>settings({meeting_role:e.target.value})}/></Field>
-        <Field label="Префиксы задач" hint="Например, DEMO, TEST. Пустое поле принимает все префиксы; ссылки вида group/project#12 поддерживаются отдельно."><input
+        <Field label="Префиксы задач" help="Например, DEMO или TEST. Пустое поле принимает все префиксы. Ссылки вида group/project#12 поддерживаются отдельно."><input
           maxLength={400} value={draft.settings.meeting_task_prefixes||''}
           onChange={e=>settings({meeting_task_prefixes:e.target.value})}/></Field>
-      </div></details>
-      <button className="advanced-toggle" onClick={()=>setAdvanced(!advanced)}><SlidersHorizontal size={15}/>Расширенные настройки<ChevronRight size={15} className={advanced?'rotated':''}/></button>{advanced&&<div className="advanced"><Field label="Подключение, сек"><input type="number" min={1} max={120} value={draft.settings.connect_timeout} onChange={e=>settings({connect_timeout:Number(e.target.value)})}/></Field>{draft.settings.llm_api_type==='openwebui'&&<Field label="ID существующего чата (необязательно)"><input value={draft.settings.openwebui_chat_id||''} onChange={e=>settings({openwebui_chat_id:e.target.value})}/></Field>}{draft.settings.llm_api_type==='ollama'&&<div className="setting-row"><div><strong>Рассуждения модели</strong><p>Могут увеличить задержку и расход токенов</p></div><Toggle label="Рассуждения Ollama" checked={!!draft.settings.ollama_think} onChange={v=>settings({ollama_think:v})}/></div>}</div>}</Section>
-      {draft.id&&<Section title="Проверка возможностей" action={<Button disabled={dirty||unsupported||!draft.settings.llm_model.trim()||original?.availability==='busy'} onClick={()=>void send('connection:check',{id:draft.id})}><Activity size={15}/>Проверить API</Button>}><div className="profile-probes"><Button disabled={dirty} onClick={()=>void send('connection:probe',{id:draft.id})}>Доступность</Button><span>{availabilityLabels[original?.availability||'unknown']}</span></div><Checks checks={original?.checks||{}}/></Section>}
-      </section></div>
+      </div></section>
+      {draft.settings.llm_api_type==='ollama'&&<div className="setting-row"><div><strong>Рассуждения модели</strong><p>Могут увеличить задержку и расход токенов</p></div><Toggle label="Рассуждения Ollama" checked={!!draft.settings.ollama_think} onChange={v=>settings({ollama_think:v})}/></div>}
+      </Section>
+      </EditorPanel>
+      </EditorTabs>
     </>:null}</div></div></div>
     {draft&&<div className="editor-footer">{draft.id&&<>{!pairedHub&&<IconButton label="Копировать профиль" onClick={()=>void send('profile:duplicate',{id:draft.id})}><Copy size={17}/></IconButton>}<IconButton label="Удалить профиль" disabled={state.profiles.length<2} onClick={()=>setConfirm({title:'Удалить профиль и его защищённый ключ?',action:()=>{void send('profile:delete',{id:draft.id});setDraft(null);setConfirm(null)}})}><Trash2 size={17}/></IconButton></>}<span className="spacer"/>{draft.id!==state.activeProfile&&draft.id&&<Button disabled={dirty||unsupported||state.audio.recording||!draft.settings.llm_model.trim()} onClick={()=>void send('profile:activate',{id:draft.id})}><Check size={15}/>Использовать</Button>}<Button onClick={()=>{setDraft(null);setSetup(false)}}>Отмена</Button><Button variant="primary" disabled={!dirty||unsupported||!draft.name.trim()||!draft.settings.llm_url.trim()||!validGenerationLimit(draft.settings.max_tokens,viaHub?512:undefined)} onClick={()=>void save()}>{setup&&!draft.id?'Сохранить подключение':'Сохранить профиль'}</Button></div>}
     {wizard&&<Dialog title="Добавить подключение" onClose={()=>setWizard(false)}>

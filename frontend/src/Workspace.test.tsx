@@ -34,6 +34,7 @@ describe('Desktop workspace',()=>{
     expect(card.textContent).toContain('Подключено')
     expect(card.textContent).toContain('HTTP 500')
     fireEvent.click(card)
+    fireEvent.mouseDown(screen.getByRole('tab',{name:'Модель'}),{button:0})
     fireEvent.click(screen.getByText('Модели профиля'))
     expect(screen.getByText('Эмбеддинги')).toBeTruthy()
     expect(screen.getByText('Ранжирование')).toBeTruthy()
@@ -82,8 +83,9 @@ describe('Desktop workspace',()=>{
     fireEvent.click(screen.getByRole('button',{name:'Способ подключения'}))
     fireEvent.click(screen.getByRole('option',{name:'AI Agent Hub v1'}))
     expect(screen.getByLabelText('Адрес AI')).toHaveProperty('value','')
-    expect(screen.getByLabelText('ID модели')).toHaveProperty('value','')
     expect(screen.getByRole('button',{name:'Способ авторизации'})).toHaveProperty('disabled',true)
+    fireEvent.mouseDown(screen.getByRole('tab',{name:'Модель'}),{button:0})
+    expect(screen.getByLabelText('ID модели')).toHaveProperty('value','')
     expect(send).not.toHaveBeenCalledWith('connection:probe')
   })
   it('keeps only native window controls and opens compact About',()=>{
