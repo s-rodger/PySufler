@@ -495,8 +495,8 @@ class ChatProvider:
             raise RuntimeError("Hub v1 принимает текстовый чат. MCP подключается отдельно.")
         payload.pop("chat_id", None)
         # Hub v1 accepts at most 512 tokens for an explicitly configured budget.
-        if "max_tokens" in payload:
-            payload["max_tokens"] = min(512, payload["max_tokens"])
+        if payload.get("max_tokens", 0) > 512:
+            raise RuntimeError("AI Agent Hub принимает до 512 токенов. Выберите меньший лимит или автоматический режим.")
         # Keep system and newest user turn. Drop older context first when
         # the configured Hub's documented request budget would be exceeded.
         while len(payload["messages"]) > 2 and len(json.dumps(payload, ensure_ascii=False).encode()) > 24000:

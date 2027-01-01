@@ -21,7 +21,6 @@ import wave
 
 import httpx
 import numpy as np
-from scipy.signal import resample_poly
 
 from .streaming import CancellationToken, GenerationCancelled
 from .profiles import _atomic_json
@@ -804,6 +803,7 @@ class SpeechService:
             raise ValueError("TTS вернул неполный PCM.")
 
     def _tracked(self, frames, text, token, rate, started=None):
+        from scipy.signal import resample_poly
         handle = None
         factor = gcd(rate, 16000)
         stride = rate // factor

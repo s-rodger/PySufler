@@ -39,7 +39,8 @@ class AgentBridge(QObject):
         self.result.connect(self._receive)
 
     def identity(self):
-        return self.host.profiles.active_id, self.host.settings.get("connection_scope", "personal")
+        return (self.host.profiles.active_id or self.host.settings["active_profile_id"],
+                self.host.settings.get("connection_scope", "personal"))
 
     def cancel(self):
         self.epoch += 1

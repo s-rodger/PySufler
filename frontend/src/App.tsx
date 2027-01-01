@@ -1,3 +1,4 @@
+import { GenerationLimit, validGenerationLimit } from './GenerationLimit'
 import { useEffect, useRef, useState } from 'react'
 import { Activity, ArrowLeft, ArrowUpRight, AudioLines, Check, CheckCircle2, ChevronRight, Circle, Copy, Expand,
   Headphones, History, Layers3, LoaderCircle, MessageSquare, Mic, Monitor, Moon, PanelLeftClose,
@@ -126,7 +127,7 @@ function Assistant({state,send,question,setQuestion,request,openMemory,openCalen
           }else void send('record:voiceQuestion')
         }}><Mic size={15}/>{state.audio.recording?(state.voiceQuestion?'Остановить вопрос':'Последняя реплика MIC'):'Голосовой вопрос'}</Button>}
       {state.dialogue?<span role="status">{state.dialoguePhase||'Слушаю'}</span>:
-        <Button disabled={state.audio.recording} onClick={()=>setDialogConfirm(true)}><Headphones size={15}/>Живой диалог</Button>}
+        <Button disabled={state.audio.recording||!state.profiles.find(p=>p.id===state.activeProfile)?.settings.llm_model.trim()} title="Для живого диалога нужна модель AI" onClick={()=>setDialogConfirm(true)}><Headphones size={15}/>Живой диалог</Button>}
       {(!toolsOpen||compact)&&<div className="compact-sources" aria-label="Состояние источников звука">
         <span>MIC: {captureLabel('mic',sourceState(state.config.mic_enabled,state.audio.micOpen,state.audio.micLevel,state.audio.recording))}</span>
         <span>SYS: {captureLabel('sys',sourceState(state.config.system_audio_enabled,state.audio.sysOpen,state.audio.sysLevel,state.audio.recording))}</span>
@@ -307,7 +308,7 @@ function Assistant({state,send,question,setQuestion,request,openMemory,openCalen
         disabled={!question&&!state.answer&&!state.generating}><Trash2 size={16}/></IconButton>
       <div className="spacer"/>
       {state.generating?<Button variant="danger" onClick={()=>void send('answer:cancel')}>
-        <Square size={14}/>Остановить AI <kbd>Esc</kbd></Button>:<Button variant="primary" disabled={!question.trim()}
+        <Square size={14}/>Остановить AI <kbd>Esc</kbd></Button>:<Button variant="primary" disabled={!question.trim()||source==='llm'&&!state.profiles.find(p=>p.id===state.activeProfile)?.settings.llm_model.trim()}
         onClick={()=>request()}><Sparkles size={17}/>Получить ответ <kbd>Ctrl ↵</kbd></Button>}
     </div>
   </div>
@@ -367,7 +368,7 @@ function Profiles({state,send}: {state:State;send:Send}) {
   const listing = sameSource ? original : undefined
   const unsupported = !!draft && blockedModel(listing, draft.settings.llm_model)
   const save = async () => {
-    if (!draft) return
+    if (!draft || !validGenerationLimit(draft.settings.max_tokens,viaHub?512:undefined)) return
     if (!draft.id) pendingNew.current = state.profiles.map(p => p.id)
     const ok = await send('profile:save', {id:draft.id||undefined, name:draft.name.trim(), scope:draft.scope,
       settings:{...draft.settings, llm_model:draft.settings.llm_model.trim(), llm_url:draft.settings.llm_url.trim()}})
@@ -421,7 +422,8 @@ function Profiles({state,send}: {state:State;send:Send}) {
         </div>
         <ModelCatalog profile={listing} selected={draft.settings.llm_model} select={model=>settings({llm_model:model})}/>
       </Section>
-      <Section title="Параметры ответа"><div className="form-grid three"><Field label="Температура"><input type="number" min={0} max={2} step={0.1} value={draft.settings.temperature} onChange={e=>settings({temperature:Number(e.target.value)})}/></Field><Field label="Бюджет генерации" hint={draft.settings.llm_api_type==='hub'?'0 — бюджет Hub по умолчанию. Максимум Hub — 512 токенов.' : '0 — бюджет по умолчанию у провайдера.'}><input type="number" min={0} step={1} value={draft.settings.max_tokens} onChange={e=>settings({max_tokens:Number(e.target.value)})}/></Field><Field label="Ожидание данных, сек"><input type="number" min={5} max={1200} value={draft.settings.llm_timeout} onChange={e=>settings({llm_timeout:Number(e.target.value)})}/></Field></div><div className="setting-row"><div><strong>Потоковый ответ</strong><p>Показывать текст по мере генерации</p></div><Toggle label="Потоковая генерация" checked={draft.settings.stream_answers} onChange={v=>settings({stream_answers:v})}/></div>
+      <Section title="Параметры ответа"><div className="form-grid three"><Field label="Температура"><input type="number" min={0} max={2} step={0.1} value={draft.settings.temperature} onChange={e=>settings({temperature:Number(e.target.value)})}/></Field><GenerationLimit key={draft.id+':'+draft.settings.llm_api_type} value={draft.settings.max_tokens}
+        maximum={viaHub?512:undefined} change={max_tokens=>settings({max_tokens})}/><Field label="Ожидание данных, сек"><input type="number" min={5} max={1200} value={draft.settings.llm_timeout} onChange={e=>settings({llm_timeout:Number(e.target.value)})}/></Field></div><div className="setting-row"><div><strong>Потоковый ответ</strong><p>Показывать текст по мере генерации</p></div><Toggle label="Потоковая генерация" checked={draft.settings.stream_answers} onChange={v=>settings({stream_answers:v})}/></div>
       <div className="setting-row"><div><strong>Ответ для устной речи</strong><p>Короткие фразы без сложной разметки. Озвучивание включается отдельно.</p></div><Toggle label="Ответ для устной речи" checked={!!draft.settings.spoken_answers} onChange={spoken_answers=>settings({spoken_answers})}/></div>
       {draft.settings.llm_api_type==='openai'&&<Field label="Бюджет рассуждений API" hint="Режимы none и low требуют поддержки reasoning_effort и max_completion_tokens на сервере.">
         <select value={draft.settings.openai_reasoning||''} onChange={e=>settings({openai_reasoning:e.target.value as ''|'none'|'low'})}>
@@ -486,12 +488,14 @@ function Settings({state,draft,setDraft,dirty,save,send}:ConfigPageProps&{send:S
 }
 
 function Diagnostics({state,send}: {state:State;send:Send}) {
-  const active=state.profiles.find(p=>p.id===state.activeProfile)!
-  return <div className="settings-content"><DiagnosticsSummary state={state} send={send}/><Section title="Проверка STT"><ServiceStatus state={state} send={send} check/><p className="hint">Отправляется встроенный синтетический фрагмент, без записи микрофона.</p></Section><Section title="Проверка AI-подключения" description="«Доступность» запрашивает каталог. Проверка генерации отправляет синтетические вопросы." action={<Button variant="primary" disabled={state.connection.state==='busy'} onClick={()=>void send('connection:probe')}><RefreshCw size={16} className={state.connection.state==='busy'?'spin':''}/>Доступность</Button>}><div className="diagnostic-profile"><span className="provider-symbol"><Layers3 size={24}/></span><div><h3>{active.name}</h3><p>{throughHub(active)?'AI Agent Hub v1':`Напрямую · ${providerName(active.provider)}`} <Connection state={state}/></p></div><span className="model-pill" title={active.settings.llm_model}>{active.settings.llm_model}</span></div><Button onClick={()=>void send('connection:check')}>Проверить генерацию, streaming и tools</Button><Checks checks={active.checks}/></Section>
+  const active=state.profiles.find(p=>p.id===state.activeProfile)
+  return <div className="settings-content"><DiagnosticsSummary state={state} send={send}/><Section title="Проверка STT"><ServiceStatus state={state} send={send} check/><p className="hint">Отправляется встроенный синтетический фрагмент, без записи микрофона.</p></Section>{active&&<Section title="Проверка AI-подключения" description="«Доступность» запрашивает каталог. Проверка генерации отправляет синтетические вопросы." action={<Button variant="primary" disabled={state.connection.state==='busy'} onClick={()=>void send('connection:probe')}><RefreshCw size={16} className={state.connection.state==='busy'?'spin':''}/>Доступность</Button>}><div className="diagnostic-profile"><span className="provider-symbol"><Layers3 size={24}/></span><div><h3>{active.name}</h3><p>{throughHub(active)?'AI Agent Hub v1':`Напрямую · ${providerName(active.provider)}`} <Connection state={state}/></p></div><span className="model-pill" title={active.settings.llm_model}>{active.settings.llm_model}</span></div><Button onClick={()=>void send('connection:check')}>Проверить генерацию, streaming и tools</Button><Checks checks={active.checks}/></Section>}
     <Section title="Состояние сессии"><div className="diagnostic-grid"><div><Mic size={20}/><span>Микрофон</span><strong>{state.audio.micOpen?'Поток открыт':'Выключен'}</strong><Meter value={state.audio.micLevel}/></div><div><Monitor size={20}/><span>Системный звук</span><strong>{state.audio.sysOpen?'WASAPI открыт':'Выключен'}</strong><Meter value={state.audio.sysLevel}/></div><div><Activity size={20}/><span>Генерация</span><strong>{state.generating?'AI отвечает':'Нет запроса'}</strong></div></div></Section><div className="notice"><ShieldCheck size={18}/><span>Tool calling проверяется без исполнения функций. Доступность модели не означает поддержку streaming или tools.</span></div></div>
 }
 
 export function Workspace({state,send}: {state:State;send:Send}) {
+  const active=state.profiles.find(p=>p.id===state.activeProfile)
+  const aiReady=!!active?.settings.llm_model.trim() && !!active.settings.llm_url.trim()
   const [calendarFocus,setCalendarFocus]=useState<{id:string}>()
   const [aboutOpen,setAboutOpen]=useState(false)
   const [firstRunOpen,setFirstRunOpen]=useState(!!state.firstRun&&!state.ui.onboardingDone)
@@ -518,7 +522,7 @@ export function Workspace({state,send}: {state:State;send:Send}) {
   },[state.ui.theme])
   const request=(details=false)=>{
     const text=questionRef.current.trim()
-    if(!text||state.generating)return
+    if(!text||state.generating||!aiReady&&(!state.answerSource||state.answerSource==='llm'))return
     if(!state.answerSource||state.answerSource==='llm'||state.answerSource==='auto'||state.answerSource==='current'||state.answerSource==='calendar'){
       void send('answer:request',details?{question:text,details:true}:{question:text})
     }else if((state.answerSource==='sources'||state.answerSource==='copilot')&&
@@ -526,7 +530,7 @@ export function Workspace({state,send}: {state:State;send:Send}) {
       void send('answer:request',{question:text,details}).then(ok=>{if(!ok)setMemoryConsent({question:text,details})})
     }else setMemoryConsent({question:text,details})
   }
-  useEffect(()=>{const keys=(e:KeyboardEvent)=>{if(document.querySelector('[role=dialog],.popover')||e.defaultPrevented)return;if((page==='assistant'||compact)&&e.ctrlKey&&e.key==='Enter'){e.preventDefault();request()}if(e.key==='Escape'&&state.generating){e.preventDefault();void send('answer:cancel')}if(e.ctrlKey&&e.key===','){e.preventDefault();setPage('settings')}};window.addEventListener('keydown',keys);return()=>window.removeEventListener('keydown',keys)},[state.generating,state.answerSource,send,page,compact])
+  useEffect(()=>{const keys=(e:KeyboardEvent)=>{if(document.querySelector('[role=dialog],.popover')||e.defaultPrevented)return;if((page==='assistant'||compact)&&e.ctrlKey&&e.key==='Enter'){e.preventDefault();request()}if(e.key==='Escape'&&state.generating){e.preventDefault();void send('answer:cancel')}if(e.ctrlKey&&e.key===','){e.preventDefault();setPage('settings')}};window.addEventListener('keydown',keys);return()=>window.removeEventListener('keydown',keys)},[state.generating,state.answerSource,send,page,compact,aiReady])
   const archive=state.capture?.active&&!state.capture.paused?state.capture:null
   const updateVersion=state.updates?.available
   const dismissUpdate=()=>{if(updateVersion)void send('update:dismiss',{version:updateVersion})}
@@ -536,7 +540,7 @@ export function Workspace({state,send}: {state:State;send:Send}) {
   const captureStatus=state.audio.recording?
     (archive?'Запись встречи и суфлёр':'Суфлёр слушает'):
     archive?'Запись встречи':state.capture?.paused?'Запись встречи на паузе':state.status
-  const current=pages.find(p=>p.id===page)!,active=state.profiles.find(p=>p.id===state.activeProfile)!
+  const current=pages.find(p=>p.id===page)!
   const save=async()=>{if(await send('settings:save',draft))setDraft(clone(draft))}
   return <><div className={`app-shell ${state.ui.collapsed?'collapsed':''} ${compact?'compact':''}`}>
     {!compact&&<aside className="sidebar"><Brand collapsed={state.ui.collapsed} version={state.about?.version}/><nav aria-label="Основная навигация">{pages.map(item=><TooltipButton key={item.id} aria-current={page===item.id?'page':undefined} title={item.title} aria-label={item.title} className={page===item.id?'active':''} onClick={()=>setPage(item.id)}><item.icon size={19}/><span>{item.title}</span>{dirty&&['settings','audio'].includes(item.id)&&<i className="dirty-dot"/>}</TooltipButton>)}</nav><div className="sidebar-bottom"><TooltipButton className="collapse-button" title={state.ui.collapsed?'Развернуть навигацию':'Свернуть навигацию'} onClick={()=>void send('ui:update',{collapsed:!state.ui.collapsed})} aria-label={state.ui.collapsed?'Развернуть навигацию':'Свернуть навигацию'}>{state.ui.collapsed?<PanelLeftOpen size={18}/>:<PanelLeftClose size={18}/>}<span>Свернуть панель</span></TooltipButton></div></aside>}
@@ -548,13 +552,13 @@ export function Workspace({state,send}: {state:State;send:Send}) {
         <Button onClick={openUpdates}>Что нового</Button><Button onClick={dismissUpdate}>Позже</Button>
       </div></div>}
       {state.capture?.active&&<RecordingBar capture={state.capture} send={send} visit={()=>{setPage('meetings');if(compact)void send('window:mode')}}/>}
-      {(page==='assistant'||compact)&&<div className="connection-bar"><Combo label="Активный AI-профиль" value={state.activeProfile} disabled={state.audio.recording||state.capture?.active} options={state.profiles.filter(p=>p.id===state.activeProfile||(p.settings.llm_model.trim()&&!blockedModel(p,p.settings.llm_model))).map(p=>({id:p.id,label:p.name,description:`${throughHub(p)?'AI Agent Hub':providerName(p.provider)} · ${p.scope==='work'?'рабочий':'личный'} · ${availabilityLabels[p.availability||'unknown']}`}))} onChange={id=>void send('profile:activate',{id})}/><Combo label="Активная модель" searchable value={active.settings.llm_model} disabled={state.audio.recording||state.capture?.active} options={chatOptions(active)} onChange={model=>void send('model:select',{model})}/><Connection state={state}/><IconButton label="Проверить подключение" onClick={()=>void send('connection:probe')} disabled={state.connection.state==='busy'}><RefreshCw size={16} className={state.connection.state==='busy'?'spin':''}/></IconButton></div>}
+      {(page==='assistant'||compact)&&(!active?<div className="connection-bar"><span>AI не настроен</span><Button onClick={()=>{setPage('profiles');if(compact)void send('window:mode')}}>Подключить AI</Button></div>:<div className="connection-bar"><Combo label="Активный AI-профиль" value={state.activeProfile} disabled={state.audio.recording||state.capture?.active} options={[{id:'',label:'Без AI'},...state.profiles.filter(p=>p.id===state.activeProfile||(p.settings.llm_model.trim()&&!blockedModel(p,p.settings.llm_model))).map(p=>({id:p.id,label:p.name,description:`${throughHub(p)?'AI Agent Hub':providerName(p.provider)} · ${p.scope==='work'?'рабочий':'личный'} · ${availabilityLabels[p.availability||'unknown']}`}))]} onChange={id=>void send('profile:activate',{id})}/><Combo label="Активная модель" searchable value={active.settings.llm_model} disabled={state.audio.recording||state.capture?.active} options={chatOptions(active)} onChange={model=>void send('model:select',{model})}/><Connection state={state}/><IconButton label="Проверить подключение" onClick={()=>void send('connection:probe')} disabled={state.connection.state==='busy'}><RefreshCw size={16} className={state.connection.state==='busy'?'spin':''}/></IconButton></div>)}
       {state.error&&<div className="error-banner" role="alert"><XCircle size={18}/><span>{state.error.message}</span>{state.error.retry&&<Button onClick={()=>void send('error:retry')}>Повторить</Button>}<IconButton label="Скрыть ошибку" onClick={()=>void send('error:dismiss')}><X size={16}/></IconButton></div>}
       <div className={`page-content ${page==='assistant'||compact?'is-assistant':''}`} onFocusCapture={e=>{if((e.target as HTMLElement).tagName==='TEXTAREA')editing.current=true}} onBlurCapture={e=>{if((e.target as HTMLElement).tagName==='TEXTAREA')editing.current=false}}>
-        {state.library&&<Meetings key={active.scope+':'+active.id} visible={page==='meetings'&&!compact} calendarFocus={calendarFocus} state={state} send={send}/>}
+        {state.library&&<Meetings key={state.activeProfile} visible={page==='meetings'&&!compact} calendarFocus={calendarFocus} state={state} send={send}/>}
         {(page==='assistant'||compact)?<Assistant state={state} send={send} question={question} setQuestion={setQuestion} request={request} openMemory={()=>{setPage('meetings');if(compact)void send('window:mode')}} openCalendar={id=>{setCalendarFocus({id});setPage('meetings');if(compact)void send('window:mode');void send('library:calendarPrepare',{id})}}/>:page==='meetings'?null:page==='memory'?<MeetingMemory key={state.activeProfile} state={state} send={send} visit={()=>setPage('meetings')}/>:page==='profiles'?<Profiles state={state} send={send}/>:page==='audio'?<Audio state={state} draft={draft} setDraft={setDraft} dirty={dirty} save={()=>void save()} send={send}/>:page==='settings'?<Settings key={updatesNavigation} state={state} draft={draft} setDraft={setDraft} dirty={dirty} save={()=>void save()} send={send}/>:page==='voice'&&state.speech?<Voice key={state.activeProfile} speech={state.speech} send={send} inputs={state.devices.inputs} mic={state.config.input_device} meeting={state.audio.recording||!!state.capture?.active}/>:page==='mcp'?<Integrations key={state.activeProfile} state={state} send={send}/>:page==='history'?<HistoryPanel state={state} send={send} onOpen={()=>setPage('assistant')}/>:<Diagnostics state={state} send={send}/>}
       </div><footer className="status-bar"><span className={`dot ${state.audio.recording||archive?'recording':''}`}/><span title={captureStatus}>{captureStatus}</span><div className="spacer"/><span className={state.audio.micOpen||archive?.sources.includes('mic')?'source-active':''}>MIC</span><span className={state.audio.sysOpen||archive?.sources.includes('sys')?'source-active':''}>SYS</span></footer></main>
-  </div>{firstRunOpen&&<FirstRun state={state} send={send} visit={setPage} close={done=>{setFirstRunOpen(false);if(done)void send('ui:update',{onboardingDone:true})}}/>}
+  </div>{firstRunOpen&&<FirstRun state={state} visit={setPage} close={done=>{setFirstRunOpen(false);if(done)void send('ui:update',{onboardingDone:true})}}/>}
   {memoryConsent&&<Confirm title={state.answerSource==='sources'||state.answerSource==='copilot'?
       'Выполнить поиск Copilot?':'Использовать память встреч?'} variant="primary" onCancel={()=>setMemoryConsent(null)}
     onConfirm={()=>{void send('answer:request',{...memoryConsent,confirmed:true});setMemoryConsent(null)}}>

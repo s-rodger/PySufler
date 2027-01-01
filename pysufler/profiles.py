@@ -46,22 +46,24 @@ class ProfileStore:
         self.path = path or config.APP_DIR / "profiles.json"
         self.document = {"version": 1, "active_id": "", "profiles": []}
 
-    def load(self, legacy_settings, persist_migration=False):
+    def load(self, legacy_settings, persist_migration=False, *, allow_empty=False):
         if self.path.exists():
             try:
                 document = json.loads(self.path.read_text(encoding="utf-8"))
-                if document.get("version") != 1 or not document.get("profiles"):
+                if document.get("version") != 1 or not isinstance(document.get("profiles"), list):
                     raise ValueError("unsupported profiles")
                 ids = [p["id"] for p in document["profiles"]]
-                if len(set(ids)) != len(ids) or document["active_id"] not in ids:
+                if len(set(ids)) != len(ids) or (document["active_id"] not in ids and
+                                                 (not allow_empty or document["active_id"] != "")):
                     raise ValueError("invalid profile identities")
                 self.document = document
             except (ValueError, KeyError, TypeError) as exc:
                 raise OSError("Не удалось прочитать профили. Исходный файл сохранён.") from exc
         else:
-            identifier = self.create("Основной", legacy_settings.get("llm_api_type", "openwebui"),
-                                     scope=legacy_settings.get("connection_scope", "personal"))
-            self.update(identifier, legacy_settings, api_key=legacy_settings.get("openai_api_key", ""))
+            if not allow_empty or any(legacy_settings.get(key) for key in ("llm_model", "openai_api_key")):
+                identifier = self.create("Основной", legacy_settings.get("llm_api_type", "openwebui"),
+                                         scope=legacy_settings.get("connection_scope", "personal"))
+                self.update(identifier, legacy_settings, api_key=legacy_settings.get("openai_api_key", ""))
             if persist_migration:
                 self.persist()
         return self
@@ -122,6 +124,8 @@ class ProfileStore:
             except OSError as exc:
                 raise OSError("Не удалось защитить ключ профиля через Windows DPAPI") from exc
         provider = settings.get("llm_api_type", item["settings"]["llm_api_type"])
+        if provider != item["settings"]["llm_api_type"] and settings.get("llm_model", item["settings"]["llm_model"]) == item["settings"]["llm_model"]:
+            settings["llm_model"] = ""
         if provider not in PROVIDER_TYPES or (scope is not None and scope not in ("personal", "work")):
             raise ValueError("Некорректный тип профиля")
         url = settings.get("llm_url", item["settings"]["llm_url"])
@@ -154,6 +158,8 @@ class ProfileStore:
         if changed:
             item.pop("checks", None)
             item.pop("model_error", None)
+            if settings.get("llm_model", item["settings"]["llm_model"]) != item["settings"]["llm_model"]:
+                item.pop("availability", None)
         if api_key is not None or (scope is not None and scope != item["scope"]) or any(
                                       item["settings"].get(key) != settings.get(key, item["settings"].get(key))
                                       for key in ("llm_api_type", "llm_url", "auth_method")):
@@ -190,11 +196,21 @@ class ProfileStore:
             self.document["active_id"] = self.document["profiles"][0]["id"]
 
     def activate(self, identifier):
-        self.record(identifier)
+        if identifier:
+            self.record(identifier)
         self.document["active_id"] = identifier
 
     def runtime_settings(self, global_settings, identifier=None):
-        item = self.record(identifier or self.active_id)
+        selected = self.active_id if identifier is None else identifier
+        if not selected:
+            result = {key: copy.deepcopy(value) for key, value in global_settings.items()
+                      if key not in PROFILE_KEYS and key not in ("_hub_link", "_hub_space", "_work_gateway")}
+            result.update({key: copy.deepcopy(value) for key, value in config.DEFAULT_SETTINGS.items()
+                           if key in PROFILE_KEYS})
+            result.update(llm_url="", llm_model="", openai_api_key="", connection_scope="personal",
+                          active_profile_id="local", profile_name="На этом компьютере")
+            return result
+        item = self.record(selected)
         try:
             key = config._dpapi_unprotect(item["api_key_dpapi"]) if item.get("api_key_dpapi") else ""
         except (OSError, ValueError) as exc:
@@ -228,7 +244,7 @@ class ProfileStore:
 def save_global_settings(runtime_settings):
     """Keep the old EXE's connection and credential; persist only global options."""
     from .stt_profiles import STT_PROFILE_KEYS
-    legacy = config.load_config()
+    legacy = config.load_config(import_env=False)
     excluded = PROFILE_KEYS | STT_PROFILE_KEYS | {"openai_api_key", "connection_scope", "active_profile_id", "profile_name", "active_stt_profile_id"}
     legacy.update({key: value for key, value in runtime_settings.items() if key not in excluded and not key.startswith("_")})
     config.save_config(legacy)

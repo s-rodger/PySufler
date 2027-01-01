@@ -18,6 +18,7 @@ from .web_backend import WebBackend
 from .app_info import APP_ID
 from .windows_brand import set_app_id, titlebar_theme
 from .instance_guard import InstanceGuard, run_desktop, show_existing
+from .startup_timing import mark
 
 ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
 FRONTEND = ROOT / "frontend" / "dist"
@@ -88,6 +89,7 @@ class WebWindow(QMainWindow):
         except (OSError, ValueError):
             self.preferences = {}
         self.backend = backend_factory(self)
+        mark("backend-created")
         self.backend.ui.update({k: v for k, v in self.preferences.items()
                                 if k in ("theme", "collapsed", "mode", "topmost", "split", "questionFont", "answerFont", "compactQuestionCollapsed", "quickAnswers", "onboardingDone", "dialogueBarge")})
         self.backend.window_action.connect(self._window_action)
@@ -125,6 +127,7 @@ class WebWindow(QMainWindow):
         if not (FRONTEND / "index.html").exists():
             raise RuntimeError("Frontend не собран. Выполните npm ci и npm run build в frontend, либо запустите --classic.")
         self.view.load(QUrl.fromLocalFile(str(FRONTEND / "index.html")))
+        mark("webengine-load-requested")
 
     def _apply_native_theme(self):
         theme=self.backend.ui.get('theme','dark')
@@ -138,6 +141,9 @@ class WebWindow(QMainWindow):
 
     def showEvent(self,event):
         super().showEvent(event)
+        if not getattr(self, "_startup_visible", False):
+            self._startup_visible = True
+            mark("window-shown")
         QTimer.singleShot(0,self._apply_native_theme)
         handle = self.windowHandle()
         if handle and handle is not getattr(self, "_screen_handle", None):
@@ -246,6 +252,7 @@ class WebWindow(QMainWindow):
 def main(*, migration=None, migration_version=""):
     set_app_id(APP_ID)
     app = QApplication.instance() or QApplication(sys.argv)
+    mark("qt-application")
     app.setApplicationName("PySufler")
     app.setWindowIcon(QIcon(str(ROOT / "meeting_helper.ico")))
     def create_window():
@@ -265,6 +272,7 @@ def main(*, migration=None, migration_version=""):
                 if not owner.try_reserve():
                     raise ValueError(f"Исходный профиль занят. Закройте PySufler {migration_version} и повторите запуск.")
                 migrate_profile(migration, config.APP_DIR)
+                mark("migration-completed")
             except (OSError, RuntimeError, SQLiteError, ValueError) as exc:
                 message = str(exc) if isinstance(exc, ValueError) else "Проверьте доступ к файлам и свободное место."
                 QMessageBox.warning(None, "Перенос не завершён", message)

@@ -146,7 +146,7 @@ export function Meetings({state,send,visible,calendarFocus}:{visible:boolean;cal
   const [chosen,setChosen]=useState<Map<string,string>>(new Map()), [prompt,setPrompt]=useState<Dialog|null>(null)
   const [pendingSeek,setPendingSeek]=useState<Seek|null>(null)
   const [unsaved,setUnsaved]=useState(false)
-  const active=state.profiles.find(p=>p.id===state.activeProfile)!
+  const active=state.profiles.find(p=>p.id===state.activeProfile)||{id:'',scope:'personal',name:'На этом компьютере',settings:{llm_model:'',llm_url:''}}
   const meetingAI=state.profiles.find(p=>p.id===lib?.processing?.llm&&p.scope===active.scope)||active
   const initialized=useRef(false), wasRecording=useRef(false)
   const recording=!!state.capture?.active
@@ -307,7 +307,7 @@ function MeetingDetail({visible,item,lib,state,send,confirm,back,setDirty,initia
   const [speakerFilter,setSpeakerFilter]=useState('')
   const [split,setSplit]=useState<{source:string; target:string; indices:number[]}|null>(null)
   const [sendTerms,setSendTerms]=useState(false)
-  const active=state.profiles.find(p=>p.id===state.activeProfile)!
+  const active=state.profiles.find(p=>p.id===state.activeProfile)||{id:'',scope:'personal',name:'На этом компьютере',settings:{llm_model:'',llm_url:''}}
   const config=lib.processing
   const stt=state.sttProfiles?.profiles.find(x=>x.id===(config?.stt||state.sttProfiles?.activeId)&&x.scope===active.scope)
   const llm=state.profiles.find(p=>p.id===config?.llm&&p.scope===active.scope)||active

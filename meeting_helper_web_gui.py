@@ -38,12 +38,15 @@ def main():
         raise SystemExit(diarize(sys.argv[2:]))
     import os
     from pysufler.app_info import appdata_base, appdata_namespace, build_info
+    from pysufler.startup_timing import mark
+
+    mark("python-entry")
 
     base = appdata_base()
     release = build_info()["version"]
     os.environ["APPDATA"] = str(base / appdata_namespace(release))
     migration_option = next((arg for arg in ("--migrate-2.6.1", "--migrate-2.7.0", "--migrate-2.8.0",
-                                            "--migrate-2.9.0") if arg in sys.argv), "")
+                                            "--migrate-2.9.0", "--migrate-3.0.1") if arg in sys.argv), "")
     if migration_option:
         sys.argv.remove(migration_option)
     if "--classic" in sys.argv:
@@ -51,6 +54,7 @@ def main():
         from meeting_helper_modern_gui import main as launch
         return launch()
     from pysufler.web_window import main as launch
+    mark("qt-and-backend-imported")
 
     previous = ""
     if release.startswith("2.7.") and (migration_option == "--migrate-2.6.1" or handoff):
@@ -61,6 +65,8 @@ def main():
         previous = "2.8.0"
     elif release.startswith("3.0.") and (migration_option == "--migrate-2.9.0" or handoff):
         previous = "2.9.0"
+    elif release.startswith("3.1.") and (migration_option == "--migrate-3.0.1" or handoff):
+        previous = "3.0.1"
     legacy = base / appdata_namespace(previous) / "PySufler" if previous else None
     return launch(migration=legacy, migration_version=previous)
 

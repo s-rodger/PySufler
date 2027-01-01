@@ -6,7 +6,10 @@ from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
 
 
 bundle = Path(SPECPATH) / 'dist' / 'native-tinyasr'
-if not (bundle / 'tinyasr.dll').is_file() or not (bundle / 'en-ru-uk.tzf.gz').is_file():
+native_files = ('tinyasr.dll', 'en-ru-uk.tzf.gz', 'silero_vad.onnx.gz', 'Silero-VAD-MIT.txt',
+                'TinyASR-APACHE-2.0.txt', 'TinyASR-weights-APACHE-2.0.txt',
+                'Rust-COPYRIGHT.txt', 'Rust-LICENSE-APACHE.txt', 'Rust-LICENSE-MIT.txt')
+if any(not (bundle / name).is_file() for name in native_files):
     raise SystemExit('Build the pinned TinyASR bundle before freezing PySufler.')
 
 a = Analysis(
@@ -17,7 +20,8 @@ a = Analysis(
            ('assets/stt-probe-ru.wav', 'assets'), ('assets/stt-probe-uk.wav', 'assets'),
            ('LICENSE', 'licenses'), ('docs/third-party-distribution.md', 'licenses'),
            ('dist/build-info.json', '.'), ('pysufler/pyannote_worker.py', 'pysufler')]
-          + [(str(bundle), 'tinyasr'), ('docs/THIRD-PARTY-NOTICES.md', 'tinyasr')] + collect_data_files('tzdata'),
+          + [(str(bundle / name), 'tinyasr') for name in native_files]
+          + [('docs/THIRD-PARTY-NOTICES.md', 'tinyasr')] + collect_data_files('tzdata'),
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

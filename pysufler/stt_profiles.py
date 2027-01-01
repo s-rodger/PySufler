@@ -146,7 +146,8 @@ class SttProfileStore:
             except (ValueError, KeyError, TypeError, AttributeError) as exc:
                 raise OSError("Не удалось прочитать профили STT. Исходный файл сохранён.") from exc
         else:
-            self.create("Основной STT", legacy_settings, scope=legacy_settings.get("connection_scope", "personal"))
+            name = "TinyASR Local" if legacy_settings.get("stt_api_type") == LOCAL else "Основной STT"
+            self.create(name, legacy_settings, scope=legacy_settings.get("connection_scope", "personal"))
             if legacy_settings.get("active_profile_id"):
                 self.bind_ai_profile(legacy_settings["active_profile_id"], self.active_id)
             if persist_migration:

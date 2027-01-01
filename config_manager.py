@@ -239,7 +239,7 @@ def settings_from_env(env_path=".env") -> dict:
     return normalize_settings(settings)
 
 
-def load_config() -> dict:
+def load_config(*, import_env=True) -> dict:
     ensure_app_dirs()
     if CONFIG_PATH.exists():
         try:
@@ -261,7 +261,7 @@ def load_config() -> dict:
         except (OSError, json.JSONDecodeError):
             return normalize_settings({})
 
-    settings = settings_from_env(".env")
+    settings = settings_from_env(".env") if import_env else normalize_settings({"llm_url": "", "whisper_url": ""})
     save_config(settings)
     return settings
 

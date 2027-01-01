@@ -2,6 +2,7 @@ import { Check, Layers3, Network, ShieldCheck } from 'lucide-react'
 import type { Availability, ModelKind, Profile } from './types'
 
 export const availabilityLabels: Record<Availability, string> = {
+  unconfigured: 'Не настроено',
   online: 'Подключено', offline: 'Нет подключения', busy: 'Проверяется…',
   auth: 'Доступ отклонён', reachable: 'Сервер доступен', unknown: 'Не проверено',
 }

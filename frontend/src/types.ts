@@ -1,4 +1,4 @@
-export type Availability = 'unknown' | 'busy' | 'online' | 'offline' | 'auth' | 'reachable'
+export type Availability = 'unconfigured' | 'unknown' | 'busy' | 'online' | 'offline' | 'auth' | 'reachable'
 export type ModelKind = 'chat' | 'unknown' | 'embedding' | 'rerank' | 'speech' | 'image' | 'other'
 export interface ModelEntry { id: string; kind: ModelKind; stream?: boolean }
 export interface Profile {

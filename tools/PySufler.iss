@@ -7,7 +7,13 @@
 #ifndef ReleaseVersion
   #define ReleaseVersion "2.5.0-rc.1"
 #endif
-#ifdef Final30
+#ifdef Preview31
+  #define ProductName "PySufler 3.1 Preview 1"
+  #define ProductFolder "PySufler 3.1 Preview 1"
+  #define ProductId "801C6F1F-7C99-4D56-8215-5A5FF0EB6598"
+  #define ProductNumeric "3.1.0.1"
+  #define DataName "PySufler-3.1-Preview\PySufler"
+#elif defined(Final30)
   #define ProductName "PySufler " + ReleaseVersion
   #define ProductFolder "PySufler 3.0.0"
   #define ProductId "90FBFE22-8F38-4908-9C9C-CA3E9F7DF573"
@@ -171,7 +177,9 @@ Name: "{group}\{#ProductName}"; Filename: "{app}\PySufler.exe"; WorkingDir: "{ap
 Name: "{userdesktop}\{#ProductName}"; Filename: "{app}\PySufler.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
-#if defined(Final30) || defined(Preview30)
+#if defined(Preview31)
+Filename: "{app}\PySufler.exe"; Parameters: "--migrate-3.0.1"; Description: "{cm:LaunchProgram,{#ProductName}}"; Flags: nowait postinstall skipifsilent
+#elif defined(Final30) || defined(Preview30)
 Filename: "{app}\PySufler.exe"; Parameters: "--migrate-2.9.0"; Description: "{cm:LaunchProgram,{#ProductName}}"; Flags: nowait postinstall skipifsilent
 #elif defined(Final29) || defined(Preview29)
 Filename: "{app}\PySufler.exe"; Parameters: "--migrate-2.8.0"; Description: "{cm:LaunchProgram,{#ProductName}}"; Flags: nowait postinstall skipifsilent
@@ -233,7 +241,7 @@ procedure CurUninstallStepChanged(Step: TUninstallStep);
 var
   DataPath, Prompt, Failed: String;
 begin
-  #if defined(Final30) || defined(Preview30) || defined(Final29) || defined(Preview29) || defined(Final28) || defined(Preview28) || defined(Final27) || defined(Preview27) || defined(Preview26) || defined(RC26) || defined(Final26)
+  #if defined(Preview31) || defined(Final30) || defined(Preview30) || defined(Final29) || defined(Preview29) || defined(Final28) || defined(Preview28) || defined(Final27) || defined(Preview27) || defined(Preview26) || defined(RC26) || defined(Final26)
   { Keep the update store and user state available for rollback. }
   Exit;
   #endif

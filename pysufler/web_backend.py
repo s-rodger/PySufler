@@ -20,6 +20,7 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QLineEdit
 import config_manager as config
 from .capabilities import CapabilityChecker
 from .history import HistoryStore
+from .startup_timing import mark
 from .app_info import build_info
 from .diagnostics import diagnostic_event, SessionDiagnostics
 from .meeting_store import atomic_json
@@ -60,12 +61,14 @@ CHECK_FIELDS = ("server", "authorization", "models", "generation", "streaming", 
 
 
 def connection_state(item):
+    if not item or not item["settings"].get("llm_url"):
+        return {"state": "unconfigured", "checks": {}}
     return {"state": item.get("availability", "unknown"),
             "checks": {key: value for key, value in item.get("checks", {}).items() if key in CHECK_FIELDS}}
 
 
 def require_chat(item, name):
-    if not name.strip():
+    if not item or not item["settings"].get("llm_url") or not name.strip():
         raise RuntimeError("Выберите модель и сохраните профиль перед использованием.")
     if selected_kind(item, name) not in CHAT_KINDS:
         raise RuntimeError(NON_CHAT)
@@ -121,14 +124,15 @@ class WebBackend(QObject):
     def __init__(self, parent=None, *, settings=None, profiles=None, history=None, answers=None):
         super().__init__(parent)
         first_run = profiles is None and not (config.APP_DIR / "profiles.json").exists()
-        fresh_stt = first_run and settings is None and not config.CONFIG_PATH.exists()
-        legacy = settings if settings is not None else config.load_config()
-        self.profiles = profiles or ProfileStore().load(legacy, persist_migration=True)
+        legacy = settings if settings is not None else config.load_config(import_env=False)
+        fresh_stt = settings is None and not legacy.get("whisper_url")
+        self.profiles = profiles or ProfileStore().load(legacy, persist_migration=True, allow_empty=settings is None)
         self.settings = self.profiles.runtime_settings(legacy)
         default_stt = {**self.settings, "stt_api_type": LOCAL, "language": "ru"} if fresh_stt else self.settings
         self.stt_profiles = SttProfileStore(self.profiles.path.parent / "stt_profiles.json").load(
             default_stt, persist_migration=True)
         self._apply_stt(self.settings)
+        mark("profiles-and-stt-settings")
         for item in self.profiles.document["profiles"]:
             item.pop("availability", None)  # reachability must be checked again after restart
             item.pop("model_error", None)
@@ -175,12 +179,12 @@ class WebBackend(QObject):
         )
         self.state = {"question": "", "transcript": "", "answer": "", "questionEdited": False,
                       "status": "Готов к работе", "error": None,
-                      "connection": {"state": "unknown", "checks": {}},
+                      "connection": connection_state(self._active_connection()),
                       "devices": {"inputs": [], "loopbacks": []}}
         self.state.update(stt={"state":"idle", "message":"Не проверено", "seconds":None},
-                          ai={"state":"idle", "message":"Готов", "seconds":None})
+                          ai={"state":"idle", "message":"Готов" if self.settings["llm_model"] else "Не настроено", "seconds":None})
         self.state.update(answerSource="llm", memoryAuto=False, memoryAnswer=None, voiceQuestion=False, workspacePlan=False,
-                          preparation=None, firstRun=first_run)
+                          preparation=None, firstRun=first_run or not self.profiles.document["profiles"])
         self.state["dialogue"] = False
         self._dialogue_previous = ""
         self._dialogue_last_answer = ""
@@ -234,6 +238,9 @@ class WebBackend(QObject):
         self.timer.setInterval(100)
         self.timer.timeout.connect(self._tick)
         self.timer.start()
+
+    def _active_connection(self):
+        return self.profiles.record(self.profiles.active_id) if self.profiles.active_id else None
 
     def public_profiles(self):
         result = []
@@ -814,7 +821,7 @@ class WebBackend(QObject):
         self.state["memoryAnswer"] = None
         self._clear_generation_budget()
         try:
-            require_chat(self.profiles.record(self.profiles.active_id), self.settings["llm_model"])
+            require_chat(self._active_connection(), self.settings["llm_model"])
         except RuntimeError as exc:
             if not automatic:
                 raise
@@ -1204,7 +1211,7 @@ class WebBackend(QObject):
             return
         self._pending_answer = None
         self.state["dialogueLookup"] = ""
-        record = self.profiles.record(self.profiles.active_id)
+        record = self._active_connection()
         if kind == "started":
             if dialogue_reply:
                 self._dialogue_speech.start(key)
@@ -1229,7 +1236,7 @@ class WebBackend(QObject):
             if dialogue_reply:
                 self._dialogue_speech.feed(key, text[len(previous)+2:] if previous else text, final=True)
                 self._pump_dialogue_speech()
-            if self.session.answer_from_provider:
+            if self.session.answer_from_provider and record is not None:
                 record["availability"] = "online"
                 record.pop("model_error", None)
                 for entry in record.get("model_catalog", []):
@@ -1264,7 +1271,7 @@ class WebBackend(QObject):
             if self.meeting.mode != "manual":
                 self._meeting_user_edit = True
             failure = self.session.answer_failure
-            if failure:
+            if failure and record is not None:
                 availability, code = failure
                 self._set_availability(record, availability)
                 if availability == "reachable":
@@ -1329,7 +1336,7 @@ class WebBackend(QObject):
             self._job_token.cancel()
         if self.state.get("error"):
             self.state["status"] = "Готов к работе"
-        self.state.update(error=None, connection=connection_state(self.profiles.record(self.profiles.active_id)))
+        self.state.update(error=None, connection=connection_state(self._active_connection()))
         self.state["ai"]={"state":"idle","message":"Готов","seconds":None}
         self.state["answerCanContinue"] = False
         if changed or switched:
@@ -1343,10 +1350,13 @@ class WebBackend(QObject):
         self._pending_answer = self._retry = None
 
     def _background(self, kind, identifier=None):
+        target = identifier or self.profiles.active_id
+        if not target or not self.profiles.record(target)["settings"].get("llm_url"):
+            raise RuntimeError("Настройте AI-подключение, чтобы проверить его.")
         if self.state.get("error"):
             self.state.update(error=None, status="Готов к работе")
         if self.state["connection"]["state"] == "busy":
-            self.state["connection"] = connection_state(self.profiles.record(self.profiles.active_id))
+            self.state["connection"] = connection_state(self._active_connection())
         self._checking = True
         self._job += 1
         self._job_profile = identifier or self.profiles.active_id
@@ -1674,6 +1684,7 @@ class WebBackend(QObject):
         if self.agent.dispatch(action, data):
             return
         if action == "ui:ready":
+            mark("react-ready")
             self.ready.emit()
         elif action == "diagnostics:export":
             destination, _ = QFileDialog.getSaveFileName(
@@ -1917,6 +1928,7 @@ class WebBackend(QObject):
             if self.state["dialogue"]:
                 self._dispatch("record:toggle", {})
                 return
+            require_chat(self._active_connection(), self.settings["llm_model"])
             if (data.get("confirmed") is not True or self.session.audio.running or uses_hub(self.settings)
                     or self.settings.get("connection_scope") != "personal"
                     or not self.settings.get("live_transcription") or has_separate_live(self.settings)
@@ -2028,8 +2040,9 @@ class WebBackend(QObject):
             self.setup_hub()
         elif action == "profile:activate":
             draft = self.profiles.fork()
-            item = draft.record(data["id"])
-            require_chat(item, item["settings"]["llm_model"])
+            if data["id"] != "":
+                item = draft.record(data["id"])
+                require_chat(item, item["settings"]["llm_model"])
             draft.activate(data["id"])
             self._configure(draft.runtime_settings(self.settings), draft)
         elif action == "model:select":

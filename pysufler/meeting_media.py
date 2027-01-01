@@ -7,7 +7,6 @@ import wave
 
 import numpy as np
 from math import gcd
-from scipy.signal import resample_poly
 from PySide6.QtCore import QFile, QIODevice, QEventLoop, QTimer, QUrl
 from PySide6.QtMultimedia import (QAudioBuffer, QAudioBufferInput, QAudioDecoder, QAudioFormat,
                                   QMediaCaptureSession, QMediaFormat, QMediaRecorder)
@@ -90,6 +89,7 @@ def check_local_audio(path):
 
 def decode(source, dest, token):
     """Normalise one local track, never expose a file URL to WebEngine."""
+    from scipy.signal import resample_poly
     check_local_audio(source)
     token.check()
     operation = _Conversion(token)

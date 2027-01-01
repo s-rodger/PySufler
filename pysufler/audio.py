@@ -10,7 +10,6 @@ from math import gcd
 
 import numpy as np
 import sounddevice as sd
-from scipy.signal import correlate, correlation_lags, fftconvolve
 
 try:
     import pyaudiowpatch as pyaudio
@@ -58,6 +57,7 @@ def _playback_projection(signal, reference):
 
 def _refine_echo(signal, direct):
     """Track a changing loudspeaker gain and one room reflection, only when coherent."""
+    from scipy.signal import correlate
     residual = signal - direct
     power = np.sum(residual * residual)
     if not power:
@@ -96,6 +96,7 @@ def _refine_echo(signal, direct):
 
 def _room_residual(signal, reference):
     """Estimate a short room response on alternate blocks and verify it on held-out audio."""
+    from scipy.signal import fftconvolve
     width = 4096
     blocks = min(len(signal) // width, 48)
     if blocks < 4:
@@ -128,6 +129,7 @@ def _room_residual(signal, reference):
 
 def _subtract_spill(mic, system, mic_span, sys_span, *, min_similarity=.68, playback=False):
     """Subtract coherent SYS spill from MIC. Leave unrelated speech in the residual."""
+    from scipy.signal import correlate, correlation_lags
     # A known playback packet may last less than the output latency and
     # arrive entirely after its reference. Search around its scheduled time.
     slack = .4 if playback else 0.
@@ -193,6 +195,7 @@ def _subtract_spill(mic, system, mic_span, sys_span, *, min_similarity=.68, play
 
 def _packet_match(samples, packet):
     """Find a coherent playback packet, allowing partial packets at window edges."""
+    from scipy.signal import correlate
     x = samples[:, 0].astype(np.float32)
     y = packet[:, 0].astype(np.float32, copy=False)
     n, m = len(x), len(y)
