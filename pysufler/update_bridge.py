@@ -11,9 +11,9 @@ import httpx
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtWidgets import QMessageBox
 
-from .app_info import build_info
+from .app_info import appdata_base, appdata_namespace, build_info
 from .meeting_store import atomic_json
-from .updates import GitHubRateLimit, PackageSource, UpdateAuthenticityError, UpdateCancelled, UpdateStore, release_channel, version
+from .updates import GitHubRateLimit, PackageSource, UpdateAuthenticityError, UpdateCancelled, UpdateStore, _regular, release_channel, version
 import json
 import os
 
@@ -115,8 +115,7 @@ class UpdateBridge(QObject):
 
     def public(self):
         available = self.pending[1]["version"] if self.pending else ""
-        versions = [item for item in self.store.installed()
-                    if release_channel(item) == "stable" and version(item) < version(self.current)]
+        versions = sorted(self._rollback_versions(), key=version)
         return {"busy": self.busy, "status": self.status, "message": self.message,
                 "available": available, "notify": bool(available and available != self.feed["dismissed"]),
                 "automatic": self.feed["automatic"], "prepared": self._prepared(), "versions": versions,
@@ -124,6 +123,26 @@ class UpdateBridge(QObject):
                 "notes": self.pending[1].get("notes","") if self.pending else "",
                 "transfer": self.transfer,
                 "retryAt": self._retry_at()}
+
+    def _rollback_versions(self):
+        versions = {item: self.store for item in self.store.installed()
+                    if release_channel(item) == "stable" and version(item) < version(self.current)}
+        if not self.current.startswith("3.1.") or release_channel(self.current) != "stable":
+            return versions
+        # A cross-version migration copies data into the new namespace.
+        # The updater that staged this release kept its runtime in the old one.
+        previous = "3.0.1"
+        profile = appdata_base() / appdata_namespace(previous) / "PySufler"
+        store = UpdateStore(profile / "updates", profile)
+        try:
+            if (profile / "profiles.json").is_file():
+                _regular(profile)
+                _regular(store.root)
+                if previous in store.installed():
+                    versions.setdefault(previous, store)
+        except (OSError, ValueError):
+            pass
+        return versions
 
     def _prepared(self):
         if not self.pending:
@@ -228,8 +247,8 @@ class UpdateBridge(QObject):
         elif action == "update:launch":
             self._idle()
             target_version = data.get("version")
-            earlier = (target_version in self.store.installed() and release_channel(target_version) == "stable"
-                       and version(target_version) < version(self.current))
+            rollback = self._rollback_versions()
+            earlier = isinstance(target_version, str) and target_version in rollback
             if not earlier and not (self._prepared() and target_version == self.pending[1]["version"]):
                 raise RuntimeError("Выбранная версия недоступна.")
             message = f"Закрыть текущий PySufler и запустить сохранённую версию {target_version}?"
@@ -237,8 +256,7 @@ class UpdateBridge(QObject):
                                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                     QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
                 self._idle()
-                target = self.store.select(target_version)
-                from .app_info import appdata_base
+                target = (rollback[target_version] if earlier else self.store).select(target_version)
                 env = {**os.environ,"APPDATA":str(appdata_base())}
                 subprocess.Popen([str(target),"--wait-for-pysufler",str(os.getpid())],cwd=target.parent,env=env)
                 self.host.parent().close()

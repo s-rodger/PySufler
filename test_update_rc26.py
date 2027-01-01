@@ -141,3 +141,14 @@ class UpdateCandidate(unittest.TestCase):
         self.assertEqual(appdata_namespace("2.6.0-rc.1"), "PySufler-2.6-RC1")
         with patch.dict("os.environ", {"APPDATA":str(self.base / "PySufler-2.6-RC1")}):
             self.assertEqual(appdata_base(), self.base)
+
+    def test_stable_31_can_launch_301_saved_in_the_previous_namespace(self):
+        self.bridge.current = "3.1.0"
+        previous = self.base / "PySufler-3.0-Stable/PySufler"
+        (previous / "updates/versions/3.0.1/_internal").mkdir(parents=True)
+        (previous / "profiles.json").write_text("{}")
+        runtime = previous / "updates/versions/3.0.1/PySufler.exe"
+        runtime.touch()
+        with patch.dict("os.environ", {"APPDATA":str(self.base / "PySufler-3.1-Stable")}):
+            self.assertIn("3.0.1", self.bridge.public()["versions"])
+            self.assertEqual(self.bridge._rollback_versions()["3.0.1"].select("3.0.1"), runtime)
