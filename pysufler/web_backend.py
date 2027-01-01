@@ -308,7 +308,7 @@ class WebBackend(QObject):
             safe["settings"]["whisper_url"] = public_url(safe["settings"]["whisper_url"])
             profiles.append(safe)
         selected = self.settings.get("stt_local_model", tinyasr_models.MODEL_ID)
-        return {"activeId": self.stt_profiles.active_for_ai(self.profiles.active_id), "profiles": profiles,
+        return {"activeId": self.stt_profiles.active_for_ai(self.settings["active_profile_id"]), "profiles": profiles,
                 "localStatus": RECOGNIZER.health(selected)["state"], "models": tinyasr_models.public_catalog(),
                 "transfer": self._stt_model_state}
 
@@ -420,9 +420,9 @@ class WebBackend(QObject):
         elif action == "stt:delete":
             draft.delete(identifier)
         elif action == "stt:select":
-            draft.bind_ai_profile(self.profiles.active_id, identifier)
+            draft.bind_ai_profile(self.settings["active_profile_id"], identifier)
         if action == "stt:save" and data.get("activate") is True:
-            draft.bind_ai_profile(self.profiles.active_id,identifier)
+            draft.bind_ai_profile(self.settings["active_profile_id"], identifier)
         if action in ("stt:select", "stt:save") and draft.record(identifier)["settings"].get("stt_api_type") == "idp":
             if scope != "work":
                 raise RuntimeError("STT по HTTPS с токеном доступно для рабочих профилей.")
@@ -433,7 +433,7 @@ class WebBackend(QObject):
 
     def _history_entries(self):
         try:
-            return self.history.list(self.profiles.active_id)
+            return self.history.list(self.settings["active_profile_id"])
         except OSError:
             self.state["error"] = {"message": "Не удалось прочитать историю. Исходные файлы сохранены.", "retry": False}
             return []
@@ -1037,7 +1037,7 @@ class WebBackend(QObject):
             self.state.update(question=question, answer="", memoryAnswer=None, error=None)
         elif source == "history":
             project = explicit or self._dialogue_context.topic()
-            sources = self.history.excerpts(self.profiles.active_id, question, project, limit=8 if details else 4)
+            sources = self.history.excerpts(self.settings["active_profile_id"], question, project, limit=8 if details else 4)
             recap = "**Из сохранённых разговоров**\n\n" + "\n".join(f"- {row['text']}" for row in sources[:3])
             self._local_answer(question, recap if sources else
                                "В сохранённых разговорах этого профиля нет совпадений.", sources)
@@ -1337,7 +1337,7 @@ class WebBackend(QObject):
         if self.state.get("error"):
             self.state["status"] = "Готов к работе"
         self.state.update(error=None, connection=connection_state(self._active_connection()))
-        self.state["ai"]={"state":"idle","message":"Готов","seconds":None}
+        self.state["ai"]={"state":"idle","message":"Готов" if settings["llm_model"] else "Не настроено","seconds":None}
         self.state["answerCanContinue"] = False
         if changed or switched:
             self._new_meeting()
@@ -2029,7 +2029,7 @@ class WebBackend(QObject):
                 stt_draft = self.stt_profiles.fork()
                 if "live_transcription" in stt_updates:
                     stt_updates["stt_processing_mode"] = "live" if stt_updates["live_transcription"] else "final"
-                stt_draft.update(stt_draft.active_for_ai(self.profiles.active_id), stt_updates)
+                stt_draft.update(stt_draft.active_for_ai(self.settings["active_profile_id"]), stt_updates)
                 stt_draft.persist()
                 self.stt_profiles = stt_draft
             self._configure(settings)
@@ -2067,6 +2067,16 @@ class WebBackend(QObject):
             item = draft.record(identifier)
             if item["settings"]["llm_model"].strip():
                 require_chat(item, item["settings"]["llm_model"])
+            if not data.get("id") and not self.profiles.active_id:
+                scope = item["scope"]
+                stt = self.stt_profiles.fork()
+                local_id = next((p["id"] for p in stt.document["profiles"]
+                                 if p["scope"] == scope and p["settings"]["stt_api_type"] == LOCAL), None)
+                if local_id is None:
+                    local_id = stt.create("TinyASR Local", {"stt_api_type": LOCAL}, scope=scope)
+                stt.bind_ai_profile(identifier, local_id, scope=scope)
+                stt.persist()
+                self.stt_profiles = stt
             if identifier == draft.active_id:
                 self._configure(draft.runtime_settings(self.settings), draft)
             else:
@@ -2118,13 +2128,13 @@ class WebBackend(QObject):
         elif action in ("history:copy", "history:delete"):
             entry=next(item for item in self._history_entries() if item["id"]==data["id"])
             if action.endswith("delete"):
-                self.history.delete(self.profiles.active_id,entry["id"])
+                self.history.delete(self.settings["active_profile_id"],entry["id"])
             else:
                 QApplication.clipboard().setText((entry.get("question","")+"\n\n"+entry["text"]).strip() if entry["kind"]=="answer" else entry["text"])
         elif action == "history:clear":
-            self.history.clear(self.profiles.active_id)
+            self.history.clear(self.settings["active_profile_id"])
         elif action == "history:open":
-            entry = next(item for item in self.history.list(self.profiles.active_id) if item["id"] == data["id"])
+            entry = next(item for item in self.history.list(self.settings["active_profile_id"]) if item["id"] == data["id"])
             if self.session.audio.running:
                 raise RuntimeError("Остановите запись перед открытием разговора.")
             if self.library.job == "assistantMemory":

@@ -17,7 +17,7 @@ class HistoryStore:
         self._lock = threading.Lock()
 
     def path(self, identifier):
-        if not re.fullmatch(r"[a-f0-9]{32}", identifier or ""):
+        if identifier != "local" and not re.fullmatch(r"[a-f0-9]{32}", identifier or ""):
             raise OSError("Некорректный профиль истории")
         path = self.root / identifier / "sessions.jsonl"
         if not path.resolve().is_relative_to(self.root.resolve()):
