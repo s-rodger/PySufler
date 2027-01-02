@@ -19,7 +19,8 @@ const intervals = [15,30,60,120,360,1440].map(value=>({id:String(value),label:va
 const empty = {name:'',url:'',user:'',clientId:''}
 type Prompt = {title:string;body:string;action:string;run:()=>void;destructive?:boolean}
 
-export function CalendarAccounts({view,send,confirm}:{view:CalendarSyncView;send:Send;confirm:(value:Prompt)=>void}){
+export function CalendarAccounts({view,send,confirm,startCatalog=false}:{view:CalendarSyncView;send:Send;confirm:(value:Prompt)=>void;startCatalog?:boolean}){
+  const [catalog,setCatalog]=useState(startCatalog&&view.available&&!view.busy&&view.accounts.length<8)
   const [provider,setProvider]=useState<Provider|null>(null)
   const [form,setForm]=useState(empty)
   const [withClientSecret,setWithClientSecret]=useState(false)
@@ -35,12 +36,17 @@ export function CalendarAccounts({view,send,confirm}:{view:CalendarSyncView;send
     if(provider&&await sendSync('Add',{...form,provider:experimental?'caldav':provider,withClientSecret}))close()
   }
   return <section className="calendar-accounts">
-    <div className="surface-heading"><h2>Подключить календарь</h2><p>PySufler получает события с разрешением на чтение.</p></div>
+    <Button variant="primary" disabled={locked||!view.available||view.accounts.length>=8} onClick={()=>setCatalog(true)}>Добавить подключение</Button>
+    {catalog&&<Dialog title="Подключить календарь" onClose={()=>setCatalog(false)}>
+      <div className="modal-content provider-options">
+        <p>PySufler получает события с разрешением на чтение.</p>
     <div className="provider-grid" aria-label="Провайдеры календаря">
       {providers.map(item=><ProviderTile key={item.id} icon={item.icon} title={item.label} detail={item.detail}
         status={'status' in item?item.status:undefined} disabled={locked||!view.available||view.accounts.length>=8}
-        onClick={()=>{setForm({...empty,name:item.label});setWithClientSecret(false);setProvider(item.id)}}/>)}
+        onClick={()=>{setCatalog(false);setForm({...empty,name:item.label});setWithClientSecret(false);setProvider(item.id)}}/>)}
     </div>
+      </div>
+    </Dialog>}
     {!view.available&&<p className="hint" role="status">Синхронизация недоступна для активного профиля.</p>}
     <h2 className="surface-subheading">Подключённые календари</h2>
     {!view.accounts.length&&<p className="hint">Подключений пока нет. Можно также импортировать файл ICS в разделе «Совещания».</p>}

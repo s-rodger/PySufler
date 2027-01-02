@@ -3,6 +3,7 @@ import subprocess
 import sys
 import threading
 import time
+import sqlite3
 from hashlib import sha256
 from pathlib import Path
 from zipfile import BadZipFile
@@ -11,7 +12,7 @@ import httpx
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtWidgets import QMessageBox
 
-from .app_info import appdata_base, appdata_namespace, build_info
+from .app_info import PROFILE_SCHEMA, STABLE_NAMESPACE, appdata_base, appdata_namespace, build_info
 from .meeting_store import atomic_json
 from .updates import GitHubRateLimit, PackageSource, UpdateAuthenticityError, UpdateCancelled, UpdateStore, _regular, release_channel, version
 import json
@@ -55,10 +56,12 @@ class UpdateBridge(QObject):
         self.settings = self.store.root / "feed.json"
         self.check_path = self.store.root / "check-state.json"
         self.current = build_info()["version"]
+        self.shared_profile = appdata_namespace(self.current) == STABLE_NAMESPACE
+        self.confirming_update = False
         # A development harness can supply its own signed source in Python.
         # Neither the profile nor the renderer can select or configure one.
         self.source = package_source if package_source is not None else PackageSource(
-            repo=PUBLIC_REPOSITORY, key=RELEASE_VERIFY_KEY, channel="stable")
+            repo=PUBLIC_REPOSITORY, key=RELEASE_VERIFY_KEY, channel=release_channel(self.current))
         self.source_identity = sha256(json.dumps([PUBLIC_REPOSITORY, RELEASE_VERIFY_KEY, "", "stable", ""]).encode()).hexdigest()
         self.quota_identity = sha256(b"").hexdigest()
         self.testing_source = package_source is not None
@@ -126,8 +129,9 @@ class UpdateBridge(QObject):
 
     def _rollback_versions(self):
         versions = {item: self.store for item in self.store.installed()
-                    if release_channel(item) == "stable" and version(item) < version(self.current)}
-        if not self.current.startswith("3.1.") or release_channel(self.current) != "stable":
+                    if release_channel(item) == release_channel(self.current) and version(item) < version(self.current)
+                    and (not self.shared_profile or self.store.runtime_compatible(item, PROFILE_SCHEMA))}
+        if self.current != "3.1.0":
             return versions
         # A cross-version migration copies data into the new namespace.
         # The updater that staged this release kept its runtime in the old one.
@@ -195,12 +199,29 @@ class UpdateBridge(QObject):
 
     def _idle(self):
         host = self.host
+        if self.confirming_update:
+            raise RuntimeError("Идёт проверка установленного обновления.")
         if (host.library.writer or host.library.token or getattr(host.library,"batch_active",None)
                 or getattr(host.library,"batch_running",False) or host.session.is_generating or host.speech.busy()
                 or host.session.audio.running or host.state.get("dialogue") or host.sample_recorder.active
                 or host.agent.pending or any(row["state"] == "checking" for row in
                                              host.agent.store.snapshot(*host.agent.identity())["connections"])):
             raise RuntimeError("Остановите запись, обработку встречи и разговор перед обновлением.")
+
+    def confirm_started(self):
+        if not self.shared_profile or not getattr(sys, "frozen", False) or self.confirming_update:
+            return
+        self.confirming_update = True
+
+        def verify():
+            try:
+                self.store.confirm(self.current, Path(sys.executable), PROFILE_SCHEMA)
+            except (OSError, ValueError, AttributeError, sqlite3.Error):
+                pass  # Leave the backup and pending receipt for a subsequent launch.
+            finally:
+                self.finished.emit("confirm", None)
+
+        threading.Thread(target=verify, daemon=True, name="pysufler-update-verify").start()
 
     def _prepare(self):
         source, manifest, assets = self.pending
@@ -259,6 +280,8 @@ class UpdateBridge(QObject):
                 target = (rollback[target_version] if earlier else self.store).select(target_version)
                 env = {**os.environ,"APPDATA":str(appdata_base())}
                 subprocess.Popen([str(target),"--wait-for-pysufler",str(os.getpid())],cwd=target.parent,env=env)
+                if earlier and self.shared_profile:
+                    self.store.activate_rollback(target_version)
                 self.host.parent().close()
         else:
             raise ValueError("Неизвестная операция обновления.")
@@ -282,6 +305,11 @@ class UpdateBridge(QObject):
         threading.Thread(target=work,daemon=True,name="pysufler-update").start()
 
     def receive(self, operation, value):
+        if operation == "confirm":
+            self.confirming_update = False
+            if not self.host._closed:
+                self.host._emit({"updates": self.public()})
+            return
         self.busy = ""
         self.cancel = self.transfer = None
         if self.host._closed:

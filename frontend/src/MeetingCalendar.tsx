@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react'
 import { ArrowUpRight, RefreshCw, Sparkles, Upload } from 'lucide-react'
 import { Button, Combo, Dialog } from './components'
-import { CalendarAccounts } from './CalendarAccounts'
 import type { CalendarEvent, CalendarPreparation, CalendarSyncView, MemoryFact, Send } from './types'
 
 type Prompt = {title:string;body:string;action:string;run:()=>void;destructive?:boolean}
@@ -51,9 +50,9 @@ function duration(event:CalendarEvent) {
   return [minutes>=60?Math.floor(minutes/60)+' ч':'',minutes%60?minutes%60+' мин':''].filter(Boolean).join(' ')
 }
 
-export function CalendarPanel({events,sync,busy,send,prepare,brief,confirm}:{
+export function CalendarPanel({events,sync,busy,send,prepare,brief,confirm,connect}:{
   events:CalendarEvent[];sync?:CalendarSyncView;busy:boolean;send:Send;prepare:(event:CalendarEvent)=>void;
-  brief:(event:CalendarEvent)=>void;confirm:(dialog:Prompt)=>void
+  brief:(event:CalendarEvent)=>void;confirm:(dialog:Prompt)=>void;connect?:()=>void
 }){
   const [offset,setOffset]=useState(0),[filter,setFilter]=useState('')
   const [now,setNow]=useState(()=>new Date())
@@ -87,6 +86,7 @@ export function CalendarPanel({events,sync,busy,send,prepare,brief,confirm}:{
   const start=Math.min(offset,Math.max(0,Math.floor((ordered.length-1)/pageSize)*pageSize))
   return <section className="calendar-panel" aria-label="Календарь совещаний">
     <div className="calendar-toolbar rec-buttons">
+      {connect&&<Button variant="primary" onClick={connect}>Подключить календарь</Button>}
       <Button disabled={busy} onClick={()=>void send('library:calendarImport')}><Upload size={15}/>Импортировать ICS</Button>
       {refresh.length>0&&<Button disabled={!!sync?.busy} onClick={()=>void (refresh.length===1?
         send('library:calendarSyncRefresh',{id:refresh[0].id}):send('library:calendarSyncRefreshAll'))}>
@@ -105,7 +105,6 @@ export function CalendarPanel({events,sync,busy,send,prepare,brief,confirm}:{
       {failed.length>0&&<span className="failed">Часть подключений недоступна · {failed.some(a=>a.count>0)?
         'показаны события из сохранённой копии':'сохранённых событий нет'}</span>}
     </div>}
-    {sync&&<CalendarAccounts view={sync} send={send} confirm={confirm}/>}
     {sync?.error&&<p role="alert" className="calendar-connection-error">{sync.error}</p>}
     <nav className="archive-tabs" aria-label="Период календаря">
       {periods.filter(([id])=>id!=='uncertain'||eligible.some(e=>calendarPeriods(e,now).includes('uncertain')))

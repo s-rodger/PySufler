@@ -7,9 +7,12 @@ from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 
-VERSION='3.1.0'
+VERSION='3.1.1'
 APP_ID='PySufler.Modern.Voice26RC'
 ROOT=Path(getattr(sys,'_MEIPASS',Path(__file__).resolve().parents[1]))
+STABLE_NAMESPACE = "PySufler-3.1-Stable"
+PREVIEW_NAMESPACE = "PySufler-3.1-Preview"
+PROFILE_SCHEMA = 1
 
 
 def appdata_base():
@@ -23,8 +26,9 @@ def appdata_base():
 
 
 def appdata_namespace(release):
-    if release.startswith("3.1."):
-        return "PySufler-3.1-Preview" if "-" in release else "PySufler-3.1-Stable"
+    major, minor = (int(part) for part in release.split(".")[:2])
+    if (major, minor) >= (3, 1):
+        return PREVIEW_NAMESPACE if "-" in release else STABLE_NAMESPACE
     if release.startswith("3.0."):
         return "PySufler-3.0-Preview" if "-" in release else "PySufler-3.0-Stable"
     if release.startswith("2.9."):
@@ -45,7 +49,7 @@ def appdata_namespace(release):
 def build_info():
     try:
         data=json.loads((ROOT/'build-info.json').read_text(encoding='utf-8'))
-        return {key:str(data.get(key,'')) for key in ('version','commit','built_at')}
+        return {key:str(data.get(key,'')) for key in ('version','commit','built_at','profile_schema')}
     except (OSError,ValueError,TypeError):
         pass
     commit='unknown'
@@ -58,4 +62,4 @@ def build_info():
         except (OSError,subprocess.SubprocessError):pass
     frontend=ROOT/'frontend'/'dist'/'index.html'
     date=datetime.fromtimestamp(frontend.stat().st_mtime,timezone.utc).isoformat(timespec='seconds') if frontend.exists() else 'not built'
-    return {'version':VERSION,'commit':commit,'built_at':date}
+    return {'version':VERSION,'commit':commit,'built_at':date,'profile_schema':str(PROFILE_SCHEMA)}

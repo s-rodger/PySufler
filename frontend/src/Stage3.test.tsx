@@ -83,7 +83,7 @@ describe('Stage3 STT profiles', () => {
   });
   it('creates a profile in the active AI scope and preserves a failed draft', async () => {
     const send=vi.fn().mockResolvedValue(false);render(<STTProfiles state={fixture()} send={send}/>);
-    click('TinyASR Local');click('Сохранить STT-профиль');
+    click('Добавить подключение');click('TinyASR Local');click('Сохранить STT-профиль');
     await screen.findByRole('alert');
     expect((screen.getByLabelText('Название STT-профиля') as HTMLInputElement).value).toBe('TinyASR Local');
     expect(screen.queryByLabelText('Адрес сервера')).toBeNull();
@@ -106,7 +106,7 @@ describe('Stage3 STT profiles', () => {
     expect((screen.getByLabelText('Язык STT') as HTMLInputElement).value).toBe('en');
     rerender(<STTProfiles state={{...state,audio:{...state.audio,recording:true}}} send={send}/>);
     expect((screen.getByRole('button',{name:'Активный STT-профиль'}) as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByRole('button',{name:'TinyASR Local'}) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button',{name:'Добавить подключение'}) as HTMLButtonElement).disabled).toBe(true);
   });
   it('distinguishes live retention from recording limits and saves the real STT timings', async () => {
     const state=fixture(),send=sender()
@@ -158,7 +158,7 @@ describe('Stage3 MCP and Agent Hub', () => {
     await waitFor(() => expect(send).toHaveBeenCalledWith('mcp:save',{id:'docs',name:'Новые документы',kind:'http',url:'http://localhost/mcp',command:'',args:[],workspace:'',enabled:true,scope:'work'}));
   });
   it('validates stdio arguments before dispatch', async () => {
-    const send=sender();render(<Integrations state={fixture()} send={send}/>);click('HTTP MCP');
+    const send=sender();render(<Integrations state={fixture()} send={send}/>);click('Добавить подключение');click('HTTP MCP');
     click('Тип подключения');fireEvent.click(screen.getByRole('option',{name:'Локальный stdio'}));
     fireEvent.change(screen.getByLabelText('Команда stdio'),{target:{value:'python'}});
     fireEvent.change(screen.getByLabelText('Аргументы команды (JSON-массив строк)'),{target:{value:'[1]'}});

@@ -6,7 +6,7 @@ from datetime import datetime,timezone
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
-from pysufler.app_info import VERSION
+from pysufler.app_info import PROFILE_SCHEMA, VERSION
 
 def prepare(path=None):
     flags=subprocess.CREATE_NO_WINDOW if sys.platform=='win32' else 0
@@ -15,7 +15,8 @@ def prepare(path=None):
     if dirty.strip():raise SystemExit('Commit runtime changes before preparing the final build metadata')
     path = Path(path) if path else ROOT / "dist" / "build-info.json"
     path.parent.mkdir(parents=True, exist_ok=True)
-    value={'version':VERSION,'commit':commit,'built_at':datetime.now(timezone.utc).isoformat(timespec='seconds')}
+    value={'version':VERSION,'commit':commit,'built_at':datetime.now(timezone.utc).isoformat(timespec='seconds'),
+           'profile_schema':PROFILE_SCHEMA}
     path.write_text(json.dumps(value,ensure_ascii=False,indent=2),encoding='utf-8')
     print(json.dumps(value))
 if __name__=='__main__':prepare(sys.argv[1] if len(sys.argv) > 1 else None)

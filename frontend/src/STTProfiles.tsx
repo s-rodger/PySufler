@@ -17,6 +17,7 @@ export function STTProfiles({state, send}: {state: State; send: Send}) {
   const [draft, setDraft] = useState<STTProfile | null>(null)
   const [editorTab, setEditorTab] = useState('connection')
   const [modelsOpen,setModelsOpen]=useState(false)
+  const [catalog,setCatalog]=useState(false)
   const [pending, setPending] = useState(false), [error, setError] = useState('')
   const [key, setKey] = useState<string|null>(null)
   const [confirm, setConfirm] = useState<{title: string; run: () => void} | null>(null)
@@ -96,15 +97,17 @@ export function STTProfiles({state, send}: {state: State; send: Send}) {
       if (dirty) setConfirm({title: 'Отменить изменения и выбрать STT-профиль?', run}); else run()
     }}/></Field>
     </section>
-    <div className="surface-heading"><h2>Движки распознавания</h2></div>
+    <div className="rec-buttons"><Button variant="primary" disabled={locked} onClick={()=>setCatalog(true)}><Plus size={16}/>Добавить подключение</Button></div>
+    {catalog&&<Dialog title="Добавить подключение STT" onClose={()=>setCatalog(false)}><div className="modal-content provider-options">
     <div className="provider-grid">
       <ProviderTile icon={AudioLines} title="TinyASR Local" detail="Встроенная модель на устройстве" status="Встроен" tone="ready"
-        disabled={locked} onClick={()=>{const bundled=profiles.find(p=>p.settings.stt_api_type==='tinyasr_local');if(bundled)edit(bundled);else create('tinyasr_local','TinyASR Local')}}/>
+        disabled={locked} onClick={()=>{setCatalog(false);create('tinyasr_local','TinyASR Local')}}/>
       <ProviderTile icon={Server} title="Whisper" detail="Подключение к серверу распознавания" disabled={locked}
-        onClick={()=>create('whisper','Whisper')}/>
+        onClick={()=>{setCatalog(false);create('whisper','Whisper')}}/>
       <ProviderTile icon={Globe} title={scope==='work'?'STT по HTTPS':'TinyASR Remote'} detail="Внешний сервис с заданным адресом"
-        disabled={locked} onClick={()=>create(scope==='work'?'idp':'tinyasr',scope==='work'?'STT по HTTPS':'TinyASR Remote')}/>
+        disabled={locked} onClick={()=>{setCatalog(false);create(scope==='work'?'idp':'tinyasr',scope==='work'?'STT по HTTPS':'TinyASR Remote')}}/>
     </div>
+    </div></Dialog>}
     {!!models.length&&<div className="rec-buttons"><Button onClick={()=>setModelsOpen(true)}>Управление моделями</Button></div>}
     {modelsOpen&&<Dialog title="Локальные модели TinyASR" onClose={()=>setModelsOpen(false)}><div className="modal-content">
       {models.map(m=>{

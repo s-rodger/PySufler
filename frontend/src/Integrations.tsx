@@ -1,7 +1,7 @@
 import { EditorTabs, EditorTabList, EditorTab, EditorPanel } from './EditorTabs'
 import { useEffect, useRef, useState } from 'react'
 import { Network, RefreshCw, Server, ShieldCheck, Terminal, Trash2 } from 'lucide-react'
-import { Button, Combo, Confirm, Field, Section, Toggle } from './components'
+import { Button, Combo, Confirm, Dialog, Field, Section, Toggle } from './components'
 import type { MCPConnection, Send, State } from './types'
 import { ProviderTile } from './ProviderTile'
 
@@ -12,6 +12,7 @@ const statusName = (value: string) => ({online:'Подключено',ready:'Г�
 
 export function Integrations({state, send}: {state: State; send: Send}) {
   const [draft, setDraft] = useState<MCPConnection | null>(null), [args, setArgs] = useState('[]')
+  const [catalog, setCatalog] = useState(false)
   const [pending, setPending] = useState(false), [error, setError] = useState('')
   const [confirm, setConfirm] = useState<{title: string; message?: string; run: () => void} | null>(null)
   const [tool, setTool] = useState(''), [argumentsText, setArgumentsText] = useState('{}')
@@ -76,13 +77,14 @@ export function Integrations({state, send}: {state: State; send: Send}) {
         <EditorTab value="agent">Agent и журнал</EditorTab>
       </EditorTabList>
       <EditorPanel value="connections">
-    <div className="surface-heading"><h2>Добавить сервер MCP</h2></div>
+    {catalog&&<Dialog title="Добавить подключение MCP" onClose={()=>setCatalog(false)}><div className="modal-content provider-options">
     <div className="provider-grid">
-      <ProviderTile icon={Server} title="HTTP MCP" detail="Сервер с адресом и защищёнными реквизитами" disabled={pending} onClick={()=>create('http')}/>
-      <ProviderTile icon={Terminal} title="Локальный stdio" detail="Доверенная программа на этом компьютере" disabled={pending} onClick={()=>create('stdio')}/>
-      <ProviderTile icon={Network} title="Agent Hub через MCP" detail="Инструменты настроенного пространства" disabled={pending} onClick={()=>create('hub')}/>
+      <ProviderTile icon={Server} title="HTTP MCP" detail="Сервер с адресом и защищёнными реквизитами" disabled={pending} onClick={()=>{setCatalog(false);create('http')}}/>
+      <ProviderTile icon={Terminal} title="Локальный stdio" detail="Доверенная программа на этом компьютере" disabled={pending} onClick={()=>{setCatalog(false);create('stdio')}}/>
+      <ProviderTile icon={Network} title="Agent Hub через MCP" detail="Инструменты настроенного пространства" disabled={pending} onClick={()=>{setCatalog(false);create('hub')}}/>
     </div>
-    <Section title="Подключения MCP" description="HTTP, локальный stdio и Agent Hub.">
+    </div></Dialog>}
+    <Section title="Подключения MCP" action={<Button variant="primary" disabled={pending} onClick={()=>setCatalog(true)}>Добавить подключение</Button>}>
       {!connections.length && <p className="hint">Подключений пока нет. Добавьте сервер и выберите доступные инструменты.</p>}
       <div className="stage3-tools">{connections.map(c => <article key={c.id}><div className="setting-row"><div><strong>{c.name}</strong><p>{kinds.find(k => k.id === c.kind)?.label} · {c.scope === 'work' ? 'Рабочий' : 'Личный'} · {c.enabled ? statusName(c.state) : 'Выключено'} · {c.tools.filter(t => t.enabled).length}/{c.tools.length} инструментов</p></div><Button disabled={pending} onClick={() => edit(c)}>Настроить {c.name}</Button></div>{c.error && <p role="alert" className="failed">{c.error}</p>}</article>)}</div>
       {draft && <form className="stage3-editor" onSubmit={e => {e.preventDefault(); save()}}><fieldset disabled={pending}><legend>{draft.id ? 'Настройки MCP' : 'Новое MCP-подключение'}</legend>

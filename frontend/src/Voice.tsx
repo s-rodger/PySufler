@@ -148,7 +148,7 @@ export function Voice({speech,send,...microphones}: {speech:SpeechState;send:Sen
     {!speech.work&&<div className="voice-entry"><div><strong>Личный голос</strong><p>Запишите 2–3 короткие фразы или послушайте готовый голос.</p></div>
       <div className="voice-actions"><Button disabled={recording||active||!speech.home?.voices?.length} onClick={demo}><Volume2 size={16}/>Демо XTTS</Button>
         <Button disabled={recording||active} variant="primary" onClick={()=>setWizard(true)}><AudioLines size={16}/>Мастер голоса</Button></div></div>}
-    <Section title="Настройки голоса" action={<Button disabled={recording||active} onClick={()=>setEnginePicker(true)}><Plus size={16}/>Добавить голос</Button>}>
+    <Section title="Настройки голоса" action={<Button disabled={recording||active} onClick={()=>setEnginePicker(true)}><Plus size={16}/>Добавить подключение</Button>}>
       <div className="form-grid">
         <Field label="Название"><input value={draft.name} onChange={e=>update({name:e.target.value})} maxLength={100}/></Field>
         <div className="field"><span className="field-label">Движок</span><Combo label="Движок TTS" options={speech.work?[engines[0]]:engines} disabled={speech.work||draft.id==='windows'||recording||!!draft.samples}
@@ -235,7 +235,7 @@ export function Voice({speech,send,...microphones}: {speech:SpeechState;send:Sen
       <Button disabled={recording||changed||current?.id==='windows'} onClick={()=>setConfirm('delete')}><Trash2 size={16}/>Удалить профиль</Button>
       <Button variant="primary" disabled={recording||!changed||!draft.name.trim()||modelMissing||(remote&&!draft.url.trim())} onClick={()=>void send('speech:save',draft)}>Сохранить</Button>
     </div></div>
-    {enginePicker&&<Dialog title="Добавить голос" onClose={()=>setEnginePicker(false)}>
+    {enginePicker&&<Dialog title="Добавить голосовое подключение" onClose={()=>setEnginePicker(false)}>
       <div className="modal-content provider-options">
     <div className="provider-grid">{(speech.work?[engines[0]]:engines).map(engine=><ProviderTile
       key={engine.id} icon={engine.id==='windows'?Monitor:engine.id==='piper_local'?Cpu:Globe} title={engine.label}

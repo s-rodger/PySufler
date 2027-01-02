@@ -37,14 +37,31 @@ def main():
         from pysufler.diarization_worker import run_cli as diarize
         raise SystemExit(diarize(sys.argv[2:]))
     import os
-    from pysufler.app_info import appdata_base, appdata_namespace, build_info
+    from pysufler.app_info import PROFILE_SCHEMA, STABLE_NAMESPACE, appdata_base, appdata_namespace, build_info
     from pysufler.startup_timing import mark
 
     mark("python-entry")
 
     base = appdata_base()
     release = build_info()["version"]
-    os.environ["APPDATA"] = str(base / appdata_namespace(release))
+    namespace = appdata_namespace(release)
+    os.environ["APPDATA"] = str(base / namespace)
+    if namespace == STABLE_NAMESPACE:
+        from pathlib import Path
+        from pysufler.updates import UpdateStore
+        profile = Path(os.environ["APPDATA"]) / "PySufler"
+        store = UpdateStore(profile / "updates", profile)
+        if not store.profile_compatible(PROFILE_SCHEMA):
+            from PySide6.QtWidgets import QApplication, QMessageBox
+            app = QApplication.instance() or QApplication(sys.argv)
+            QMessageBox.warning(None, "PySufler", "Эта версия не поддерживает схему рабочего профиля. Откройте совместимую версию PySufler.")
+            return 2
+        if getattr(sys, "frozen", False) and not handoff and "--classic" not in sys.argv:
+            target = store.active_runtime(release, Path(sys.executable), PROFILE_SCHEMA)
+            if target:
+                import subprocess
+                subprocess.Popen([str(target), *sys.argv[1:]], cwd=target.parent)
+                return 0
     migration_option = next((arg for arg in ("--migrate-2.6.1", "--migrate-2.7.0", "--migrate-2.8.0",
                                             "--migrate-2.9.0", "--migrate-3.0.1") if arg in sys.argv), "")
     if migration_option:
@@ -66,7 +83,7 @@ def main():
         previous = "2.8.0"
     elif release.startswith("3.0.") and (migration_option == "--migrate-2.9.0" or handoff):
         previous = "2.9.0"
-    elif release.startswith("3.1.") and (migration_option == "--migrate-3.0.1" or handoff):
+    elif namespace == STABLE_NAMESPACE and (migration_option == "--migrate-3.0.1" or handoff):
         previous = "3.0.1"
     legacy = base / appdata_namespace(previous) / "PySufler" if previous else None
     return launch(migration=legacy, migration_version=previous)

@@ -20,6 +20,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from .meeting_store import atomic_json
+from .app_info import PROFILE_SCHEMA, STABLE_NAMESPACE, appdata_namespace
 
 MANIFEST = "pysufler-update.json"
 SIGNATURE = "pysufler-update.sig"
@@ -343,19 +344,38 @@ def _io_path(path):
     return path
 
 
-def _backup_database(source, target):
-    from contextlib import closing
-
+def _read_database(path):
     if os.name == "nt":
         # Preserve the extended Windows path in the URI, including the '?'
         # marker. SQLite also needs it for database sidecars.
-        source_uri = "file://" + quote(_io_path(source).as_posix(), safe="/:")
+        source_uri = "file://" + quote(_io_path(path).as_posix(), safe="/:")
         source_uri += "?mode=ro&vfs=win32-longpath"
     else:
-        source_uri = source.resolve().as_uri() + "?mode=ro"
-    with closing(sqlite3.connect(source_uri, uri=True)) as db:
+        source_uri = path.resolve().as_uri() + "?mode=ro"
+    return sqlite3.connect(source_uri, uri=True)
+
+
+def _backup_database(source, target):
+    from contextlib import closing
+
+    with closing(_read_database(source)) as db:
         with closing(sqlite3.connect(_io_path(target))) as copy:
             db.backup(copy, pages=128)
+            if copy.execute("PRAGMA quick_check").fetchone() != ("ok",):
+                raise ValueError("Не удалось проверить резервную копию SQLite.")
+
+
+def _fingerprint(root):
+    """Track only managed trees. Added files or changed content inhibit removal."""
+    digest = hashlib.sha256()
+    _regular(_io_path(root))
+    for path in sorted(_io_path(root).rglob("*")):
+        _regular(path)
+        if path.is_file():
+            digest.update(path.relative_to(_io_path(root)).as_posix().encode("utf-8") + b"\0")
+            with path.open("rb") as stream:
+                digest.update(hashlib.file_digest(stream, "sha256").digest())
+    return digest.hexdigest()
 
 
 class UpdateStore:
@@ -363,6 +383,49 @@ class UpdateStore:
         self.root, self.state = Path(root),Path(state)
         self.versions = self.root / "versions"
         self.path = self.root / "history.json"
+        self.lifecycle = self.root / "managed.json"
+
+    def _managed(self):
+        if not self.lifecycle.exists():
+            return {"schema": PROFILE_SCHEMA, "versions": {}, "backups": {}}
+        _regular(_io_path(self.root))
+        _regular(_io_path(self.lifecycle))
+        with _io_path(self.lifecycle).open(encoding="utf-8") as file:
+            data = json.load(file)
+        if (type(data.get("schema")) is not int or
+                not all(isinstance(data.get(key), dict) for key in ("versions", "backups"))):
+            raise ValueError("Не удалось проверить состояние обновлений.")
+        return data
+
+    def profile_compatible(self, schema):
+        try:
+            return self._managed()["schema"] == schema
+        except (OSError, ValueError, AttributeError):
+            return False
+
+    def runtime_compatible(self, release, schema):
+        try:
+            if appdata_namespace(release) != STABLE_NAMESPACE or not self.profile_compatible(schema):
+                return False
+            directory = self.versions / release
+            for path in (self.root, self.versions, directory, directory / "_internal", directory / "PySufler.exe"):
+                _regular(_io_path(path))
+            identity = _io_path(directory / "_internal/build-info.json")
+            _regular(identity)
+            if identity.stat().st_size > 8192:
+                return False
+            with identity.open(encoding="utf-8") as stream:
+                data = json.load(stream)
+            return data.get("version") == release and data.get("profile_schema", 1 if release == "3.1.0" else None) == schema
+        except (OSError, ValueError, AttributeError):
+            return False
+
+    def active_runtime(self, release, running, schema):
+        active = self._managed().get("active")
+        if not isinstance(active, str) or active == release or not self.runtime_compatible(active, schema):
+            return None
+        target = self.versions / active / "PySufler.exe"
+        return target if target.resolve() != running.resolve() else None
 
     def cached(self, information):
         digest = information["sha256"]
@@ -474,10 +537,16 @@ class UpdateStore:
         self.versions.mkdir(exist_ok=True)
         _regular(self.versions)
         target = self.versions / name
+        shared = appdata_namespace(current) == STABLE_NAMESPACE
+        managed = self._managed() if shared else None
+        if shared and (managed["schema"] != PROFILE_SCHEMA or appdata_namespace(name) != STABLE_NAMESPACE):
+            raise ValueError("Обновление несовместимо с рабочим профилем.")
         if target.exists():
             raise ValueError("Эта версия уже сохранена.")
         with tempfile.TemporaryDirectory(prefix=".staging-", dir=_io_path(self.root)) as scratch:
             draft = Path(scratch)
+            if shared:
+                (draft / ".managed-stage").touch()
             package = draft / "package.zip"
             if not self._copy_download(information, package, cancel):
                 source.download(information, assets, package, cancel=cancel, progress=progress)
@@ -497,15 +566,24 @@ class UpdateStore:
                         with archive.open(member) as original, path.open("xb") as copy:
                             shutil.copyfileobj(original,copy,1024**2)
             identity = candidate / "_internal" / "build-info.json"
-            if (not identity.is_file() or identity.stat().st_size > 8192
-                    or json.loads(identity.read_text(encoding="utf-8")).get("version") != name):
+            build = json.loads(identity.read_text(encoding="utf-8")) if identity.is_file() and identity.stat().st_size <= 8192 else {}
+            if build.get("version") != name:
                 raise UpdateAuthenticityError("Версия внутри пакета не совпадает с подписанным манифестом.")
+            if shared and build.get("profile_schema") != PROFILE_SCHEMA:
+                raise UpdateAuthenticityError("У пакета несовместимая схема рабочего профиля.")
             backup = self.root / "backups"
             backup.mkdir(exist_ok=True)
             _regular(backup)
             snapshot = draft / "snapshot"
             self._backup(snapshot, cancel)
-            if running and not (self.versions / current).exists():
+            baseline_hash = None
+            saved_runtime = self.versions / current
+            if shared and running and running.resolve() == (saved_runtime / "PySufler.exe").resolve():
+                if current not in managed["versions"] and any(
+                    row.get("action") == "staged" and row.get("version") == current for row in self.history()
+                ):
+                    managed["versions"][current] = _fingerprint(saved_runtime)
+            if running and not saved_runtime.exists():
                 baseline = draft / "baseline"
                 baseline.mkdir()
                 for path in (running, running.parent / "_internal"):
@@ -517,13 +595,140 @@ class UpdateStore:
                         shutil.copytree(path, baseline / path.name)
                     else:
                         shutil.copy2(path, baseline / "PySufler.exe")
-                baseline.rename(self.versions / current)
+                if shared:
+                    baseline_hash = _fingerprint(baseline)
+                baseline.rename(saved_runtime)
             _check_cancel(cancel)
-            snapshot.rename(backup / datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f"))
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
+            if shared:
+                managed["versions"][name] = _fingerprint(candidate)
+                if baseline_hash:
+                    managed["versions"][current] = baseline_hash
+                managed["backups"][stamp] = _fingerprint(snapshot)
+                managed["pending"] = {"current": name, "previous": current, "backup": stamp}
+            snapshot.rename(backup / stamp)
             candidate.rename(target)
+            if shared:
+                atomic_json(self.lifecycle, managed)
         self._note("staged",name)
         self.cached(information).unlink(missing_ok=True)
         return target / "PySufler.exe"
+
+    def confirm(self, release, running, schema):
+        """Only a ready executable from the store may rotate its verified copies."""
+        managed = self._managed()
+        pending = managed.get("pending", {})
+        target = self.versions / release / "PySufler.exe"
+        if (not pending or pending.get("current") != release or running.resolve() != target.resolve()
+                or not self.runtime_compatible(release, schema)):
+            return
+        previous, stamp = pending["previous"], pending["backup"]
+        if not self.runtime_compatible(previous, schema):
+            return
+        snapshot = self.root / "backups" / stamp
+        if (not re.fullmatch(r"\d{8}-\d{6}-\d{6}", stamp) or
+                _fingerprint(snapshot) != managed["backups"].get(stamp)):
+            return
+        # A missing original file can signal a failed migration, except transient SQLite sidecars.
+        if not self._live_verified(snapshot):
+            return
+        for directory, records, keep, pattern in (
+            (self.versions, managed["versions"], {release, previous}, _VERSION),
+            (snapshot.parent, managed["backups"], {stamp}, re.compile(r"\d{8}-\d{6}-\d{6}")),
+        ):
+            for name in set(records) - keep:
+                if not pattern.fullmatch(name):
+                    continue
+                path = directory / name
+                try:
+                    _regular(_io_path(directory))
+                    if not path.exists():
+                        del records[name]
+                    elif (_fingerprint(path) == records[name] and
+                          (directory == self.versions or self._snapshot_redundant(path, snapshot))):
+                        shutil.rmtree(_io_path(path))
+                        del records[name]
+                except (OSError, ValueError):
+                    continue
+        managed.update(active=release, previous=previous)
+        managed.pop("pending", None)
+        atomic_json(self.lifecycle, managed)
+        self._clear_finished_cache()
+
+    def _live_verified(self, snapshot):
+        from contextlib import closing
+
+        for saved in _io_path(snapshot).rglob("*"):
+            if not saved.is_file():
+                continue
+            current = _io_path(self.state / saved.relative_to(_io_path(snapshot)))
+            if not current.is_file():
+                return False
+            _regular(current)
+            with saved.open("rb") as stream:
+                if stream.read(16) == b"SQLite format 3\0":
+                    with closing(_read_database(current)) as db:
+                        if db.execute("PRAGMA quick_check").fetchone() != ("ok",):
+                            return False
+        return True
+
+    def _clear_finished_cache(self):
+        for path in _io_path(self.root).glob(".staging-*"):
+            try:
+                marker = path / ".managed-stage"
+                if not marker.is_file() or marker.stat().st_size != 0:
+                    continue
+                _regular(path)
+                for member in path.rglob("*"):
+                    _regular(member)
+                shutil.rmtree(path)
+            except (OSError, ValueError):
+                continue
+        folder = _io_path(self.root / "downloads")
+        if folder.is_dir():
+            _regular(folder)
+            for path in folder.glob("*.zip"):
+                if not re.fullmatch(r"[a-f0-9]{64}", path.stem):
+                    continue
+                try:
+                    _regular(path)
+                    with path.open("rb") as stream:
+                        matches = hashlib.file_digest(stream, "sha256").hexdigest() == path.stem
+                    if matches:
+                        path.unlink()
+                except (OSError, ValueError):
+                    continue
+
+    @staticmethod
+    def _snapshot_redundant(older, latest):
+        # Old WAVs, exports and other extra files can contain the only surviving copy.
+        def protected(value):
+            if isinstance(value, dict):
+                for key, entry in value.items():
+                    if (key.endswith("_dpapi") or key in {"credential", "protected"}) and isinstance(entry, str) and entry:
+                        yield entry
+                    elif isinstance(entry, (dict, list)):
+                        yield from protected(entry)
+            elif isinstance(value, list):
+                for entry in value:
+                    yield from protected(entry)
+
+        for path in _io_path(older).rglob("*"):
+            if not path.is_file():
+                continue
+            relative = path.relative_to(_io_path(older))
+            replacement = _io_path(latest / relative)
+            if not replacement.is_file():
+                return False
+            _regular(replacement)
+            with path.open("rb") as source, replacement.open("rb") as target:
+                if relative.as_posix() in {"profiles.json", "config.json", "ui.json", "stt_profiles.json", "tts_profiles.json"}:
+                    if not set(protected(json.load(source))).issubset(protected(json.load(target))):
+                        return False
+                    continue
+                if hashlib.file_digest(source, "sha256").digest() != hashlib.file_digest(target, "sha256").digest():
+                    return False
+        return True
 
     def select(self, release):
         version(release)
@@ -534,4 +739,10 @@ class UpdateStore:
         _regular(target)
         self._note("launch",release)
         return target
+
+    def activate_rollback(self, release):
+        managed = self._managed()
+        if self.runtime_compatible(release, managed["schema"]):
+            managed["active"] = release
+            atomic_json(self.lifecycle, managed)
 

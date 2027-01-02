@@ -9,9 +9,9 @@
 #endif
 #ifdef Stable31
   #define ProductName "PySufler " + ReleaseVersion
-  #define ProductFolder "PySufler 3.1.0"
+  #define ProductFolder "PySufler " + ReleaseVersion
   #define ProductId "74E8C084-6297-401D-9AE6-64AC61E0DF98"
-  #define ProductNumeric "3.1.0.100"
+  #define ProductNumeric ReleaseVersion + ".100"
   #define DataName "PySufler-3.1-Stable\PySufler"
 #elif defined(Preview31)
   #ifdef RC31

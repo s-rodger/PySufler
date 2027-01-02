@@ -12,6 +12,7 @@ from zipfile import ZipFile
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from pysufler import dialogue_sources, pronunciation
+from pysufler.app_info import appdata_namespace
 from pysufler.providers import ChatProvider
 from pysufler.streaming import CancellationToken
 from pysufler.updates import MANIFEST, SIGNATURE, PackageSource, UpdateStore, _io_path
@@ -32,12 +33,12 @@ class Updates(unittest.TestCase):
     def tearDown(self):
         self.base.cleanup()
 
-    def fixture(self, release, invalid_path=None):
+    def fixture(self, release, invalid_path=None, schema=1):
         name = f"PySufler-{release}-portable.zip"
         path = self.feed / name
         with ZipFile(path,"w") as archive:
             archive.writestr("PySufler.exe",b"fixture")
-            archive.writestr("_internal/build-info.json",json.dumps({"version":release}))
+            archive.writestr("_internal/build-info.json",json.dumps({"version":release,"profile_schema":schema}))
             if invalid_path:
                 archive.writestr(invalid_path,b"untrusted")
         data = {"app":"PySufler","version":release,"package":name,
@@ -93,6 +94,71 @@ class Updates(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"путь"):
             self.store.stage(self.source,*self.source.check(),"2.6.0-preview.1")
         self.assertEqual(self.store.installed(),[])
+
+    def test_confirmed_updates_share_one_profile_and_keep_one_rollback_and_backup(self):
+        self.assertEqual(appdata_namespace("3.1.0"), appdata_namespace("4.0.0"))
+        self.assertNotEqual(appdata_namespace("3.1.0"), appdata_namespace("4.0.0-preview.1"))
+        baseline = self.root / "installed"
+        (baseline / "_internal").mkdir(parents=True)
+        (baseline / "_internal/build-info.json").write_text('{"version":"3.1.0"}')
+        (baseline / "PySufler.exe").write_bytes(b"baseline")
+        (self.state / "profiles.json").write_text('{"fixture":"initial"}')
+        manual = self.store.root / "backups/manual"
+        manual.mkdir(parents=True)
+        (manual / "unique.wav").write_bytes(b"recording retained")
+        running = baseline / "PySufler.exe"
+        current = "3.1.0"
+        for release in ("3.1.1", "3.1.2", "3.2.0"):
+            self.fixture(release)
+            target = self.store.stage(self.source, *self.source.check(), current, running)
+            self.assertIn(current, self.store.installed())
+            self.store.confirm(release, running, 1)
+            self.assertNotEqual(self.store._managed().get("active"), release)
+            self.store.confirm(release, target, 1)
+            self.assertEqual(set(self.store.installed()), {current, release})
+            self.assertEqual(len(self.store._managed()["backups"]), 1)
+            self.assertEqual(self.store.active_runtime(current, running, 1), target)
+            running, current = target, release
+        audio = self.state / "new-meeting.wav"
+        audio.write_bytes(b"created after the update")
+        with closing(sqlite3.connect(self.state / "meetings.sqlite3")) as db, db:
+            db.execute("create table history (text)")
+            db.execute("insert into history values ('after update')")
+        self.store.activate_rollback("3.1.2")
+        self.assertTrue(self.store.profile_compatible(1))
+        self.assertFalse(self.store.profile_compatible(2))
+        self.assertEqual(audio.read_bytes(), b"created after the update")
+        with closing(sqlite3.connect(self.state / "meetings.sqlite3")) as db:
+            self.assertEqual(db.execute("select text from history").fetchone(), ("after update",))
+        self.assertTrue((manual / "unique.wav").exists())
+
+    def test_stable_rejects_incompatible_schema_before_copying(self):
+        self.fixture("3.1.2", schema=2)
+        with self.assertRaisesRegex(ValueError, "схема"):
+            self.store.stage(self.source, *self.source.check(), "3.1.1")
+        self.assertEqual(self.store.installed(), [])
+        self.assertFalse((self.store.root / "backups").exists())
+
+    def test_retention_preserves_the_only_audio_and_an_older_protected_key(self):
+        baseline = self.root / "installed"
+        (baseline / "_internal").mkdir(parents=True)
+        (baseline / "_internal/build-info.json").write_text('{"version":"3.1.0"}')
+        (baseline / "PySufler.exe").write_bytes(b"baseline")
+        profiles = self.state / "profiles.json"
+        profiles.write_text('{"api_key_dpapi":"former envelope"}')
+        audio = self.state / "only-copy.wav"
+        audio.write_bytes(b"fixture")
+        self.fixture("3.1.1")
+        current = self.store.stage(self.source, *self.source.check(), "3.1.0", baseline / "PySufler.exe")
+        self.store.confirm("3.1.1", current, 1)
+        audio.unlink()
+        profiles.write_text('{"api_key_dpapi":"replacement envelope"}')
+        self.fixture("3.1.2")
+        target = self.store.stage(self.source, *self.source.check(), "3.1.1", current)
+        self.store.confirm("3.1.2", target, 1)
+        self.assertEqual(len(self.store._managed()["backups"]), 2)
+        self.assertEqual(len(list((self.store.root / "backups").glob("*/only-copy.wav"))), 1)
+        self.assertEqual(self.store.installed(), ["3.1.2", "3.1.1"])
 
 
 class VoiceContracts(unittest.TestCase):

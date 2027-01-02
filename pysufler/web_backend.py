@@ -1692,6 +1692,7 @@ class WebBackend(QObject):
             return
         if action == "ui:ready":
             mark("react-ready")
+            self.updates.confirm_started()
             self.ready.emit()
         elif action == "diagnostics:export":
             destination, _ = QFileDialog.getSaveFileName(

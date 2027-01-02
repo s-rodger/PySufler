@@ -118,7 +118,7 @@ export function Combo({ value, options, onChange, label, searchable = false, dis
   const [open, setOpen] = useState(false), [query, setQuery] = useState('')
   const trigger = useRef<HTMLButtonElement>(null), popover = useRef<HTMLDivElement>(null)
   const selected = options.find(o => o.id === value)
-  const showSearch = searchable || options.length > 7
+  const showSearch = options.length > 1 && (searchable || options.length > 7)
   const filter = query.trim().toLocaleLowerCase()
   const filtered = filter ? options.filter(o =>
     [o.id,o.label,o.description].some(v=>v?.toLocaleLowerCase().includes(filter))) : options

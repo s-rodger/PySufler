@@ -26,7 +26,11 @@ function setup(current:MeetingFile|null=null) {
   return send
 }
 function button(name:string) {return screen.getByRole('button',{name})}
-function press(name:string) {fireEvent.click(button(name))}
+function press(name:string) {
+  const tab = screen.queryByRole('tab', {name})
+  if (tab) fireEvent.mouseDown(tab,{button:0})
+  else fireEvent.click(button(name))
+}
 
 it('передаёт вопрос к памяти только после подтверждения выбранного профиля',()=>{
   const state=fixture(), send=vi.fn().mockResolvedValue(true)
@@ -380,7 +384,7 @@ describe('Связь встреч с профилями',()=>{
     const s=fixture(),send=vi.fn().mockResolvedValue(true)
     s.sttProfiles={activeId:'',profiles:[]}
     const view=render(<STTProfiles state={s} send={send}/>)
-    press('TinyASR Local')
+    press('Добавить подключение');press('TinyASR Local')
     press('Сервис STT')
     expect(screen.queryByRole('option',{name:/STT по HTTPS с токеном/})).toBeNull()
     expect(screen.getByRole('option',{name:/TinyASR Local/})).toBeTruthy()
@@ -390,7 +394,7 @@ describe('Связь встреч с профилями',()=>{
     s.profiles[0].gateway=true
     s.profiles[0].settings.llm_url='https://gateway.invalid/v1'
     render(<STTProfiles state={s} send={send}/>)
-    press('TinyASR Local')
+    press('Добавить подключение');press('TinyASR Local')
     expect(screen.queryByLabelText('Адрес сервера')).toBeNull()
     press('Сервис STT')
     expect(screen.getByRole('option',{name:/TinyASR Local/})).toBeTruthy()

@@ -93,9 +93,6 @@
 .editor-dialog .editor-actions .button.danger { margin-inline-end: auto; }
 .editor-dialog .editor-fields { display: grid; align-content: start; gap: var(--space-3); min-height: 208px; min-width: 0; padding: 0; margin: 0; border: 0; }
 
-.connection-overview { display: grid; align-content: start; gap: 24px; }
-.catalog-section { display: grid; gap: 12px; }
-.catalog-heading h2 { margin: 0; font-size: var(--ui-heading); }
 .provider-tile {
   min-width: 0;
   min-height: 118px;
@@ -104,8 +101,6 @@
   background: var(--ui-card);
 }
 .provider-tile strong, .provider-tile small { overflow-wrap: anywhere; }
-.configured-services .provider-tile { min-height: 100px; }
-.configured-services .provider-tile-top .surface-icon { background: var(--accent-bg); color: var(--accent); }
 
 .section-card, .text-panel, .library-panel, .calendar-event, .setting-row, .diagnostic-grid > div {
   border-radius: var(--ui-card-radius);
@@ -159,3 +154,9 @@
 .voice-editor .reference-disclosure { margin: 0; }
 
 .editor-error { padding: 8px 20px; margin: 0; border-top: 1px solid var(--line); }
+
+
+.combo:focus-visible { border-color: var(--line); box-shadow: none; }
+.meeting-tabs .archive-head .editor-tabs { margin: 0; }
+.meeting-tabs .archive-head .editor-tab { display: inline-flex; align-items: center; gap: var(--space-2); }
+.connection-nav .button { white-space: normal; }

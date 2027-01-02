@@ -1,3 +1,4 @@
+import { EditorTabs, EditorTabList, EditorTab, EditorPanel } from './EditorTabs'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, ArrowUpRight, AudioLines, BookOpen, CalendarDays, Check, ChevronRight, Circle, Clock3, Download, FileAudio,
   FileText, FolderOpen, Headphones, ListChecks, LoaderCircle, LockKeyhole, MessageSquare, Mic, Monitor,
@@ -163,7 +164,7 @@ function RecorderView({state,send,lib,visible,schedule,clearSchedule}:{state:Sta
   </>
 }
 
-export function Meetings({state,send,visible,calendarFocus}:{visible:boolean;calendarFocus?:{id:string}}&Props){
+export function Meetings({state,send,visible,calendarFocus,connectCalendar}:{visible:boolean;calendarFocus?:{id:string};connectCalendar?:()=>void}&Props){
   const lib=state.library
   const [tab,setTab]=useState<Tab>('record'),[query,setQuery]=useState(''),[question,setQuestion]=useState('')
   const [schedule,setSchedule]=useState<CalendarEvent|null>(null)
@@ -247,12 +248,12 @@ export function Meetings({state,send,visible,calendarFocus}:{visible:boolean;cal
             <span>[{src.ref}] {src.title} · {src.time}</span><span>{src.text}</span></button>)}
         </div>}
       </section>
-  return <div className="archive-page" hidden={!visible}>
+  return <EditorTabs value={tab} onValueChange={value=>change(value as Tab)} className="archive-page meeting-tabs" hidden={!visible}>
     <div className="archive-head">
-      <div className="archive-tabs" aria-label="Работа со встречами">
+      <EditorTabList aria-label="Работа со встречами">
         {([['record','Запись',AudioLines],['library','Мои встречи',BookOpen],['calendar','Календарь',CalendarDays]] as const).map(([id,title,Icon])=>
-          <button key={id} disabled={busy||recording} aria-pressed={tab===id} onClick={()=>change(id)}><Icon size={16}/>{title}</button>)}
-      </div>
+          <EditorTab key={id} value={id} disabled={busy||recording}><Icon size={16}/>{title}</EditorTab>)}
+      </EditorTabList>
       {!!lib.queue?.items.length&&<Button onClick={()=>setQueueOpen(true)}><ListChecks size={16}/>
         Обработка · {lib.queue.items.length}</Button>}
     </div>
@@ -261,23 +262,23 @@ export function Meetings({state,send,visible,calendarFocus}:{visible:boolean;cal
       <span>{lib.error||lib.message}</span>{busy?<Button onClick={()=>void send('library:cancel')}>Отменить</Button>:
         lib.error&&<IconButton label="Скрыть ошибку раздела" onClick={()=>void send('library:dismissNotice')}><X size={15}/></IconButton>}
     </div>}
+    <EditorPanel value={tab}>
     {tab==='record'&&<RecorderView key={schedule?.id||'manual'} state={state} send={send} lib={lib}
       visible={visible&&initialized.current}
       schedule={schedule} clearSchedule={()=>setSchedule(null)}/>}
-    {tab==='calendar'?<CalendarPanel events={lib.calendarEvents||[]} sync={lib.calendarSync} busy={busy} send={send}
+    {tab==='calendar'?<CalendarPanel events={lib.calendarEvents||[]} sync={lib.calendarSync} busy={busy} send={send} connect={connectCalendar}
       prepare={event=>{setSchedule(event);change('record')}} confirm={setPrompt}
       brief={event=>{setBrief(event);void send('library:calendarPrepare',{id:event.id})}}/>:
     tab==='library'&&current&&!recording?<MeetingDetail key={current.id} visible={visible} state={state} send={send} item={current} lib={lib}
       confirm={setPrompt} back={()=>change('library')} setDirty={setUnsaved}
       ask={()=>{setChosen(new Map([[current.id,current.title]]));setAskOpen(true)}} initialSeek={pendingSeek}/>:!recording&&<>
       <div className="archive-list-head"><h2>{tab==='record'?'Недавние встречи':'Мои встречи'}</h2>
-        {tab==='record'?<Button variant="ghost" disabled={busy} onClick={()=>change('library')}>Все встречи<ChevronRight size={14}/></Button>:
-        <form className="library-search" onSubmit={e=>{e.preventDefault();if(!busy){setListPage(0);void send('library:search',{query})}}}>
+        {tab==='library'&&(lib.items.length>0||!!query||!!lib.query)&&<form className="library-search" onSubmit={e=>{e.preventDefault();if(!busy){setListPage(0);void send('library:search',{query})}}}>
           <input aria-label="Поиск по встречам" placeholder="Название, дата, участники или поручения" value={query} onChange={e=>setQuery(e.target.value)}/>
           {query&&<IconButton label="Сбросить поиск" disabled={busy} onClick={()=>{setQuery('');setListPage(0);void send('library:search',{query:''})}} type="button"><X size={16}/></IconButton>}
           <IconButton label="Найти встречи" type="submit" disabled={busy}><Search size={16}/></IconButton>
         </form>}
-        {tab==='library'&&<div className="rec-buttons meeting-list-tools">
+        {tab==='library'&&lib.items.length>0&&<div className="rec-buttons meeting-list-tools">
           <Combo label="Фильтр встреч" value={filter} onChange={value=>{setFilter(value);setListPage(0)}}
             options={[{id:'all',label:'Все состояния'},{id:'audio',label:'Аудио'},{id:'transcript',label:'Расшифровано'},{id:'minutes',label:'Есть протокол'}]}/>
           <Button disabled={!lib.items.some(item=>item.transcribed)} aria-pressed={askOpen}
@@ -300,7 +301,6 @@ export function Meetings({state,send,visible,calendarFocus}:{visible:boolean;cal
         </div>})}
         {!busy&&!(tab==='record'?lib.items:rows).length&&<div className="archive-empty library-empty"><BookOpen size={30}/>
           <p>{(lib.query||filter!=='all')?'Подходящих встреч нет.':'В библиотеке пока нет встреч.'}</p>
-          {!lib.query&&filter==='all'&&tab!=='record'&&<Button onClick={()=>change('record')}><AudioLines size={15}/>Открыть запись и импорт</Button>}
         </div>}
       </div>
       {tab!=='record'&&rows.length>pageSize&&<div className="rec-buttons">
@@ -309,6 +309,7 @@ export function Meetings({state,send,visible,calendarFocus}:{visible:boolean;cal
         <Button disabled={(page+1)*pageSize>=rows.length||busy} onClick={()=>setListPage(page+1)}>Следующие встречи</Button>
       </div>}
     </>}
+    </EditorPanel>
     {visible&&askOpen&&current&&tab==='library'&&<Modal title="Вопрос по встрече" onClose={()=>setAskOpen(false)}>{askPanel}</Modal>}
     {visible&&queueOpen&&lib.queue&&!!lib.queue.items.length&&<Modal className="queue-dialog" title="Обработка встреч" onClose={()=>setQueueOpen(false)}>
       <MeetingQueue queue={lib.queue} send={send} visit={id=>{setQueueOpen(false);go(id)}} disabled={busy}/>
@@ -327,7 +328,7 @@ export function Meetings({state,send,visible,calendarFocus}:{visible:boolean;cal
           }),
         }):undefined}/>}
     {visible&&prompt&&<Confirm title={prompt.title} variant={prompt.destructive?'danger':'primary'} onCancel={()=>setPrompt(null)} confirm={prompt.action} onConfirm={()=>{setPrompt(null);prompt.run()}}>{prompt.body}</Confirm>}
-  </div>
+  </EditorTabs>
 }
 
 type DetailTab='transcript'|'minutes'|'export'

@@ -16,6 +16,18 @@ function openAI() {
 }
 
 describe('Desktop workspace',()=>{
+  it('omits model search for a single option and shows one stop action for a voice question',()=>{
+    const state=fixture(), send=vi.fn().mockResolvedValue(true)
+    const view=render(<Workspace state={state} send={send}/>)
+    fireEvent.click(screen.getByRole('button',{name:'Активная модель'}))
+    expect(screen.queryByRole('textbox',{name:'Поиск: Активная модель'})).toBeNull()
+    fireEvent.keyDown(document,{key:'Escape'})
+    view.rerender(<Workspace state={{...state,voiceQuestion:true,audio:{...state.audio,recording:true,micOpen:true}}} send={send}/>)
+    expect(screen.queryByRole('button',{name:/Стоп записи/})).toBeNull()
+    fireEvent.click(screen.getByRole('button',{name:'Остановить вопрос'}))
+    expect(send).toHaveBeenLastCalledWith('record:voiceQuestion')
+  })
+
   it('keeps chat selection separate from specialized models and errors',()=>{
     const state=fixture(), send=vi.fn().mockResolvedValue(true)
     state.profiles[0]={...state.profiles[0], route:'direct', availability:'online', modelError:500,
